@@ -8,7 +8,7 @@ The workspace is **many small crates**. Unreal **modules** map to Cargo **crates
 
 | Area | Crates | Role |
 |------|--------|------|
-| **Mythic utilities** | `mythic_math`, `mythic_dice`, `mythic_distribution` | Vectors, RNG, shuffle/select. From Unreal Mythic / MythicSimulation feature areas—not world-gen. |
+| **Mythic utilities** | `mythic_math`, `mythic_dice`, `mythic_distribution`, `mythic_resourceful` | Vectors, RNG, shuffle/select, attributes/resources. From Unreal Mythic / MythicSimulation / Resourceful feature areas—not world-gen. |
 | **Generation** | `margen_generation`, `margen_generation_graphing`, `margen_generation_structure`, `margen_generation_graphing_analysis`, `margen_generation_population`, `margen_generation_surfacing` | UE Generation* modules, one crate each (DAG enforced by Cargo). |
 | **RSP (experimental)** | `margen_rsp`, `margen_rsp_generation` | Relative Space Partitioning model + generators (parallel to hex pipeline). See [`docs/rsp.md`](docs/rsp.md). |
 | **C ABI** | `margen_ffi` | `cdylib` / `staticlib`; header [`include/margen.h`](include/margen.h). |

@@ -4,6 +4,7 @@ members = [
     "crates/mythic_math",
     "crates/mythic_dice",
     "crates/mythic_distribution",
+    "crates/mythic_resourceful",
     "crates/margen_generation",
     "crates/margen_generation_graphing",
     "crates/margen_generation_structure",

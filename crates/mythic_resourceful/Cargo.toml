@@ -1,0 +1,8 @@
+[package]
+name = "mythic_resourceful"
+version = "0.1.0"
+edition = "2021"
+description = "Data-defined f64 attributes and bounded resources with derived modifiers (Resourceful port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]

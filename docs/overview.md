@@ -17,7 +17,7 @@ Margen generates congruent, maze-like game worlds from atomic parts with organic
 
 | Layer | Crates | Purpose |
 |-------|--------|---------|
-| **Mythic** | `mythic_math`, `mythic_dice`, `mythic_distribution` | General utilities. See [mythic.md](mythic.md). |
+| **Mythic** | `mythic_math`, `mythic_dice`, `mythic_distribution`, `mythic_resourceful` | General utilities. See [mythic.md](mythic.md). |
 | **Generation** | `margen_generation` → `margen_generation_graphing` → `margen_generation_structure` → `margen_generation_graphing_analysis` → `margen_generation_population` → `margen_generation_surfacing` | World generation pipeline (UE Generation* modules as separate crates). |
 | **C ABI** | `margen_ffi` | C ABI (`include/margen.h`) for engine hosts (margen-godot / Marloth). Prefer bulk exports (`margen_world_faces_bulk`) over chatty getters. |
 
