@@ -7,4 +7,4 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 margen_generation = { path = "../margen_generation" }
-mythic_math = { path = "../mythic_math" }
+mythic_math = { workspace = true }

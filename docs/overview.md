@@ -17,7 +17,7 @@ Margen generates congruent, maze-like game worlds from atomic parts with organic
 
 | Layer | Crates | Purpose |
 |-------|--------|---------|
-| **Mythic** | `mythic_math`, `mythic_dice`, `mythic_distribution`, `mythic_resourceful` | General utilities. See [mythic.md](mythic.md). |
+| **Mythic** (sibling repo **mythic-rs**) | `mythic_math`, `mythic_dice`, `mythic_distribution` | General utilities, path dependencies on `../mythic-rs`. See mythic-rs [docs/overview.md](../../mythic-rs/docs/overview.md). |
 | **Generation** | `margen_generation` → `margen_generation_graphing` → `margen_generation_structure` → `margen_generation_graphing_analysis` → `margen_generation_population` → `margen_generation_surfacing` | World generation pipeline (UE Generation* modules as separate crates). |
 | **C ABI** | `margen_ffi` | C ABI (`include/margen.h`) for engine hosts (margen-godot / Marloth). Prefer bulk exports (`margen_world_faces_bulk`) over chatty getters. |
 
@@ -44,7 +44,7 @@ Historical C++ near-copy: branch **`archive/cpp-port`** (superseded; not the sty
 
 | Stage | Unreal modules | Status |
 |-------|----------------|--------|
-| 0 | MythicSimulation subset + GenerationGraphing (DAG/story, `sectors_to_dag`) | **Done** (`mythic_*`, `margen_generation_graphing`) |
+| 0 | MythicSimulation subset + GenerationGraphing (DAG/story, `sectors_to_dag`) | **Done** (`mythic_*`, since moved to mythic-rs; `margen_generation_graphing`) |
 | 1 | Generation core types + story → `CellGrid` | **Done** (`margen_generation`, `margen_generation_structure` + C ABI) |
 | 1–2 | GenerationStructure (rasterization, optional cluster connect, Block/congruence, Biome type, spatial `BiomeDistribution`, prefab-seed `windingPath` / `generate_world_grid`) | **Done** (nested sub-biomes deferred) |
 | 2 | GenerationGraphingAnalysis + Population (math) | **Done** (GraphingAnalysis); Population **Started** (player-spawn placements; slots/distribution later) |

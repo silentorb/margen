@@ -1,10 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/mythic_math",
-    "crates/mythic_dice",
-    "crates/mythic_distribution",
-    "crates/mythic_resourceful",
     "crates/margen_generation",
     "crates/margen_generation_graphing",
     "crates/margen_generation_structure",
@@ -16,3 +12,9 @@ members = [
     "crates/margen_rsp_skinning",
     "crates/margen_ffi",
 ]
+
+[workspace.dependencies]
+# Sibling mythic-rs repo (mounted at /opt/mythic-rs next to /opt/margen in every build container).
+mythic_math = { path = "../mythic-rs/crates/mythic_math" }
+mythic_dice = { path = "../mythic-rs/crates/mythic_dice" }
+mythic_distribution = { path = "../mythic-rs/crates/mythic_distribution" }

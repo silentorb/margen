@@ -6,4 +6,4 @@ description = "Relative Space Partitioning (RSP) core model"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-mythic_math = { path = "../mythic_math" }
+mythic_math = { workspace = true }

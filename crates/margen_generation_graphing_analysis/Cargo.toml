@@ -9,5 +9,5 @@ license = "MIT OR Apache-2.0"
 margen_generation = { path = "../margen_generation" }
 margen_generation_graphing = { path = "../margen_generation_graphing" }
 margen_generation_structure = { path = "../margen_generation_structure" }
-mythic_math = { path = "../mythic_math" }
-mythic_dice = { path = "../mythic_dice" }
+mythic_math = { workspace = true }
+mythic_dice = { workspace = true }

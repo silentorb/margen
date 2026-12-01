@@ -7,8 +7,8 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 margen_rsp = { path = "../margen_rsp" }
-mythic_math = { path = "../mythic_math" }
+mythic_math = { workspace = true }
 
 [dev-dependencies]
 margen_rsp_generation = { path = "../margen_rsp_generation" }
-mythic_dice = { path = "../mythic_dice" }
+mythic_dice = { workspace = true }

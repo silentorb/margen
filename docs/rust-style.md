@@ -1,6 +1,6 @@
 # Rust style guide
 
-Living style for margen and mythic Rust crates. C++ hosts that only call the C ABI (e.g. margen-godot) follow their own host conventions; see the archived [cpp-style.md](cpp-style.md) pointer.
+Living style for margen Rust crates (the Mythic crates in sibling **mythic-rs** follow the same principles; see its `docs/rust-style.md`). C++ hosts that only call the C ABI (e.g. margen-godot) follow their own host conventions; see the archived [cpp-style.md](cpp-style.md) pointer.
 
 ## Orientation
 
@@ -42,6 +42,6 @@ Prefer **lowest-common-denominator FP**: plain data, free functions, and many **
 
 ## Naming and layout
 
-- Crates live under `crates/` with **snake_case** package names (`mythic_dice`, `margen_generation_graphing`, `margen_ffi`, …).
+- Crates live under `crates/` with **snake_case** package names (`margen_rsp`, `margen_generation_graphing`, `margen_ffi`, …).
 - Public C header: [`include/margen.h`](../include/margen.h).
 - Unix (LF) line endings; follow `.editorconfig`.

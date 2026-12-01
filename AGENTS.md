@@ -8,10 +8,11 @@ The workspace is **many small crates**. Unreal **modules** map to Cargo **crates
 
 | Area | Crates | Role |
 |------|--------|------|
-| **Mythic utilities** | `mythic_math`, `mythic_dice`, `mythic_distribution`, `mythic_resourceful` | Vectors, RNG, shuffle/select, attributes/resources. From Unreal Mythic / MythicSimulation / Resourceful feature areas—not world-gen. |
 | **Generation** | `margen_generation`, `margen_generation_graphing`, `margen_generation_structure`, `margen_generation_graphing_analysis`, `margen_generation_population`, `margen_generation_surfacing` | UE Generation* modules, one crate each (DAG enforced by Cargo). |
 | **RSP (experimental)** | `margen_rsp`, `margen_rsp_generation` | Relative Space Partitioning model + generators (parallel to hex pipeline). See [`docs/rsp.md`](docs/rsp.md). |
 | **C ABI** | `margen_ffi` | `cdylib` / `staticlib`; header [`include/margen.h`](include/margen.h). |
+
+**Mythic** utilities (`mythic_math`, `mythic_dice`, `mythic_distribution`, …) live in the sibling repo **mythic-rs** (`../mythic-rs`), a suite of engine-agnostic game libraries. margen takes Cargo path dependencies on them through the root `[workspace.dependencies]`, and crates use `{ workspace = true }`. General-purpose utilities belong there, not here.
 
 Godot integration: sibling repo **margen-godot** (GDExtension calling the C ABI). Game-specific generation glue for Marloth belongs in the **marloth** Godot repo (likely C#) when needed—not here early.
 
@@ -19,7 +20,6 @@ Godot integration: sibling repo **margen-godot** (GDExtension calling the C ABI)
 
 | Path | Purpose |
 |------|---------|
-| [`crates/mythic_*/`](crates/) | Focused Mythic utility crates |
 | [`crates/margen_generation*/`](crates/) | Generation pipeline crates |
 | [`crates/margen_rsp*`](crates/) | Experimental RSP model + generation |
 | [`crates/margen_ffi/`](crates/margen_ffi/) | C ABI |
@@ -29,11 +29,11 @@ Godot integration: sibling repo **margen-godot** (GDExtension calling the C ABI)
 ## Conventions
 
 - **Rust style:** Follow [docs/rust-style.md](docs/rust-style.md) — plain data, free functions, flat pipeline steps.
-- **Crate policy:** Unreal module ≡ at least one Cargo crate. Prefer more focused crates over catch-alls. **Forbidden:** collapsing multiple UE modules into one crate, or inventing umbrella/facade crates (`mythic`, `margen`).
+- **Crate policy:** Unreal module ≡ at least one Cargo crate. Prefer more focused crates over catch-alls. **Forbidden:** collapsing multiple UE modules into one crate, or inventing umbrella/facade crates (`margen`).
 - **Line endings:** Unix (LF). See [`.gitattributes`](.gitattributes) and [`.editorconfig`](.editorconfig).
 - Prefer a **late engine boundary**: generation outputs datasets; engines convert later via the C ABI.
 - **Coordinates:** Rust and the C ABI use **right-handed Z-up** (+X right, +Y north/forward, +Z up). See [docs/coordinates.md](docs/coordinates.md). Hosts convert at the boundary.
-- Dice lives in **`mythic_dice`**; generation crates must not own RNG utilities.
+- Dice lives in **`mythic_dice`** (mythic-rs); generation crates must not own RNG utilities.
 - **Friction:** If an Unreal construct would force awkward Rust, redesign with existing margen types—or stop and report (see rust-style). Do not copy UE patterns just to stay close to the reference source.
 
 ## Unreal reference policy
@@ -68,6 +68,8 @@ Historical C++ near-copy: git branch **`archive/cpp-port`** (superseded policy; 
 
 ## Build
 
+Requires the sibling **mythic-rs** checkout at `../mythic-rs`.
+
 ```bash
 cargo test
 cargo build -p margen_ffi --release
@@ -80,5 +82,5 @@ cargo build -p margen_ffi --release
 - [docs/coordinates.md](docs/coordinates.md) — right-handed Z-up contract and host maps
 - [docs/surfacing.md](docs/surfacing.md) — face IR through `RenderFace`
 - [docs/population.md](docs/population.md) — placeables and actor placements
-- [docs/mythic.md](docs/mythic.md) — Mythic crates and UE plugin scope
+- mythic-rs [docs/overview.md](../mythic-rs/docs/overview.md) — Mythic crates and UE plugin scope
 - [docs/cpp-style.md](docs/cpp-style.md) — archived C++ pointer
