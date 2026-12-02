@@ -16,7 +16,7 @@ mod validate;
 pub use layout::{
 	layout_rsp_metric_2d, RspLayout, RspLayoutConfig, RspLayoutStats, CELL_CLAMP_SCALE,
 };
-pub use partition::{polygon_area, polygon_centroid, seed_cell};
+pub use partition::{polygon_area, polygon_centroid, seed_cell, wedge_area};
 pub use validate::{
 	count_edge_conflicts, measure_clearance, validate_rsp_embedding, RspClearance,
 	RspEmbeddingError,
@@ -24,10 +24,12 @@ pub use validate::{
 
 use margen_rsp::{
 	angle_between_points, RspCell, RspConstraint, RspGraph, RspHistory, RspLayer, RspNode,
-	RspNodeId, RspPartition, RspPoint,
+	RspNodeId, RspPartition, RspPoint, RspRoomRadius,
 };
 use mythic_dice::Dice;
-use partition::split_by_rays;
+use partition::{
+	clamped_shares, split_by_rays, weighted_chord_midpoint, weighted_ternary_directions,
+};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
@@ -42,6 +44,16 @@ pub enum RspSplitForm {
 	Binary,
 	TernaryOpen,
 	TernaryClosed,
+}
+
+impl RspSplitForm {
+	/// Number of children this form produces.
+	pub fn child_count(self) -> usize {
+		match self {
+			RspSplitForm::Binary => 2,
+			RspSplitForm::TernaryOpen | RspSplitForm::TernaryClosed => 3,
+		}
+	}
 }
 
 const POOL_FORMS: [RspSplitForm; 3] = [
@@ -130,25 +142,54 @@ pub fn seed_rsp_layer(level: i32) -> RspLayer {
 			points: BTreeMap::from([(id, point)]),
 			doorways: Vec::new(),
 		},
+		radii: BTreeMap::new(),
 	}
+}
+
+/// Share bounds for a binary leaf split weighted by room radii.
+pub const BINARY_SHARE_RANGE: (f64, f64) = (0.2, 0.8);
+
+/// Share bounds for a ternary leaf split weighted by room radii. The upper bound stays
+/// below 4/9 so every wedge from the centroid spans less than π.
+pub const TERNARY_SHARE_RANGE: (f64, f64) = (0.2, 0.4);
+
+fn roll_radius(dice: &mut Dice, range: RspRoomRadius) -> f64 {
+	f64::from(dice.get_float_range(range.min as f32, range.max as f32))
 }
 
 /// One node at `level = subdivisions` (clamped `>= 0`), fully subdivided to level 0.
 ///
 /// Returns an [`RspHistory`] whose first layer is the seed and whose last layer is leaves.
 /// `loop_weight` is clamped to `[0, 1]` (non-finite → [`DEFAULT_LOOP_WEIGHT`]).
-pub fn generate_skeletal_rsp(dice: &mut Dice, subdivisions: i32, loop_weight: f32) -> RspHistory {
-	subdivide_rsp_fully(seed_rsp_layer(subdivisions), dice, clamp_loop_weight(loop_weight))
+/// Every leaf rolls a room radius from `room_radius` when it is created (see
+/// [`subdivide_rsp_pass`]).
+pub fn generate_skeletal_rsp(
+	dice: &mut Dice,
+	subdivisions: i32,
+	loop_weight: f32,
+	room_radius: RspRoomRadius,
+) -> RspHistory {
+	let room_radius = room_radius.sanitize();
+	let mut seed = seed_rsp_layer(subdivisions);
+	if subdivisions <= 0 {
+		seed.radii.insert(RspNodeId(0), roll_radius(dice, room_radius));
+	}
+	subdivide_rsp_fully(seed, dice, clamp_loop_weight(loop_weight), room_radius)
 }
 
 /// Repeatedly run [`subdivide_rsp_pass`] until every node has `level == 0`.
 ///
 /// Layer `[0]` is the input; each subsequent layer is the result of one pass.
-pub fn subdivide_rsp_fully(mut layer: RspLayer, dice: &mut Dice, loop_weight: f32) -> RspHistory {
+pub fn subdivide_rsp_fully(
+	mut layer: RspLayer,
+	dice: &mut Dice,
+	loop_weight: f32,
+	room_radius: RspRoomRadius,
+) -> RspHistory {
 	let loop_weight = clamp_loop_weight(loop_weight);
 	let mut layers = vec![layer.clone()];
 	while layer.graph.nodes.values().any(|node| node.level > 0) {
-		layer = subdivide_rsp_pass(&layer, dice, loop_weight);
+		layer = subdivide_rsp_pass(&layer, dice, loop_weight, room_radius);
 		layers.push(layer.clone());
 	}
 	RspHistory { layers }
@@ -184,8 +225,18 @@ pub struct Split {
 /// Each parent connection is inherited by the child whose cell holds the edge's doorway
 /// (lowest child id when the doorway sits on a split wall). Inherited and sibling angles
 /// are the directions between the resulting node points.
-pub fn subdivide_rsp_pass(layer: &RspLayer, dice: &mut Dice, loop_weight: f32) -> RspLayer {
+///
+/// Children created at level 0 are leaves: each rolls its room radius from `room_radius`
+/// before the cut, and the cut gives the siblings cell areas in proportion to `r²`
+/// (clamped by [`BINARY_SHARE_RANGE`] / [`TERNARY_SHARE_RANGE`]).
+pub fn subdivide_rsp_pass(
+	layer: &RspLayer,
+	dice: &mut Dice,
+	loop_weight: f32,
+	room_radius: RspRoomRadius,
+) -> RspLayer {
 	let loop_weight = clamp_loop_weight(loop_weight);
+	let room_radius = room_radius.sanitize();
 	let graph = &layer.graph;
 	let mut parents_by_level: BTreeMap<i32, Vec<RspNodeId>> = BTreeMap::new();
 	for node in graph.nodes.values() {
@@ -214,11 +265,22 @@ pub fn subdivide_rsp_pass(layer: &RspLayer, dice: &mut Dice, loop_weight: f32) -
 		.saturating_add(1);
 
 	let mut splits: BTreeMap<RspNodeId, Split> = BTreeMap::new();
-	for parents in parents_by_level.values() {
+	let mut radii = layer.radii.clone();
+	for (level, parents) in &parents_by_level {
 		let forms = allocate_split_forms(parents.len(), dice, loop_weight);
 		for (parent_id, form) in parents.iter().zip(forms.into_iter()) {
 			let cell = &layer.partition.cells[parent_id];
-			let split = materialize_split(cell, form, &mut next_id, dice);
+			let child_radii: Option<Vec<f64>> = (*level == 1).then(|| {
+				(0..form.child_count())
+					.map(|_| roll_radius(dice, room_radius))
+					.collect()
+			});
+			let split = materialize_split(cell, form, &mut next_id, dice, child_radii.as_deref());
+			if let Some(child_radii) = child_radii {
+				for (child, radius) in split.children.iter().zip(child_radii) {
+					radii.insert(child.id, radius);
+				}
+			}
 			splits.insert(*parent_id, split);
 		}
 	}
@@ -275,6 +337,7 @@ pub fn subdivide_rsp_pass(layer: &RspLayer, dice: &mut Dice, loop_weight: f32) -
 			points,
 			doorways,
 		},
+		radii,
 	}
 }
 
@@ -286,17 +349,38 @@ pub fn subdivide_rsp_pass(layer: &RspLayer, dice: &mut Dice, loop_weight: f32) -
 ///   TernaryOpen drops one sibling edge (and its doorway) at random.
 ///
 /// Dice usage matches the forms: one angle per split, plus one drop roll for TernaryOpen.
+///
+/// `child_radii` (one per child, in child order) weights the cut so child `k` gets an
+/// area share of about `r_k² / Σr²`, clamped by the form's share range:
+///
+/// - **Binary:** the line keeps the rolled angle but is offset to hit the share; the split
+///   centre and sibling doorway are the midpoint of its chord (strictly inside the parent).
+/// - **Ternary:** rays stay rooted at the centroid; rays 1 and 2 turn until the wedges hit
+///   their shares. Shares below 4/9 keep every wedge under π, so cells stay convex.
 pub fn materialize_split(
 	parent_cell: &RspCell,
 	form: RspSplitForm,
 	next_id: &mut u32,
 	dice: &mut Dice,
+	child_radii: Option<&[f64]>,
 ) -> Split {
 	let center = polygon_centroid(parent_cell);
+	let weights: Option<Vec<f64>> = child_radii.map(|radii| {
+		assert_eq!(radii.len(), form.child_count(), "one radius per child");
+		radii.iter().map(|r| r * r).collect()
+	});
 	match form {
 		RspSplitForm::Binary => {
 			let split_angle = f64::from(dice.get_float_range(0.0, TAU));
 			let u = RspPoint::new(split_angle.cos(), split_angle.sin());
+			let center = match &weights {
+				Some(weights) => {
+					let (lo, hi) = BINARY_SHARE_RANGE;
+					let shares = clamped_shares(weights, lo, hi);
+					weighted_chord_midpoint(parent_cell, u, shares[0])
+				}
+				None => center,
+			};
 			let rays = split_by_rays(parent_cell, center, &[u, u * -1.0], &[false, false]);
 			let children = make_children(rays.cells, next_id);
 			let edge = SiblingEdge {
@@ -311,12 +395,20 @@ pub fn materialize_split(
 		}
 		RspSplitForm::TernaryOpen | RspSplitForm::TernaryClosed => {
 			let base = f64::from(dice.get_float_range(0.0, TAU));
-			let directions: Vec<RspPoint> = (0..3)
-				.map(|k| {
-					let angle = base + (k as f64) * std::f64::consts::TAU / 3.0;
-					RspPoint::new(angle.cos(), angle.sin())
-				})
-				.collect();
+			let directions: Vec<RspPoint> = match &weights {
+				Some(weights) => {
+					let (lo, hi) = TERNARY_SHARE_RANGE;
+					let shares = clamped_shares(weights, lo, hi);
+					weighted_ternary_directions(parent_cell, center, base, [shares[0], shares[1], shares[2]])
+						.to_vec()
+				}
+				None => (0..3)
+					.map(|k| {
+						let angle = base + (k as f64) * std::f64::consts::TAU / 3.0;
+						RspPoint::new(angle.cos(), angle.sin())
+					})
+					.collect(),
+			};
 			// Side (i, j = i + 1) joins wedges i and j across wall (ray) j.
 			let mut sides = vec![(0usize, 1usize), (1, 2), (2, 0)];
 			if form == RspSplitForm::TernaryOpen {
@@ -442,7 +534,7 @@ mod tests {
 	#[test]
 	fn skeletal_subdivisions_zero_is_single_leaf() {
 		let mut dice = Dice::new(0);
-		let history = generate_skeletal_rsp(&mut dice, 0, DEFAULT_LOOP_WEIGHT);
+		let history = generate_skeletal_rsp(&mut dice, 0, DEFAULT_LOOP_WEIGHT, RspRoomRadius::default());
 		assert_eq!(history.layers.len(), 1);
 		let graph = history.final_graph();
 		assert_eq!(graph.nodes.len(), 1);
@@ -455,7 +547,7 @@ mod tests {
 	#[test]
 	fn skeletal_graph_subdivides_to_level_zero() {
 		let mut dice = Dice::new(0);
-		let history = generate_skeletal_rsp(&mut dice, 2, DEFAULT_LOOP_WEIGHT);
+		let history = generate_skeletal_rsp(&mut dice, 2, DEFAULT_LOOP_WEIGHT, RspRoomRadius::default());
 		assert_eq!(history.layers.len(), 3);
 		let graph = history.final_graph();
 		assert!(graph.nodes.values().all(|node| node.level == 0));
@@ -483,7 +575,7 @@ mod tests {
 	#[test]
 	fn children_tile_parent_cell() {
 		let mut dice = Dice::new(4);
-		let history = generate_skeletal_rsp(&mut dice, 3, DEFAULT_LOOP_WEIGHT);
+		let history = generate_skeletal_rsp(&mut dice, 3, DEFAULT_LOOP_WEIGHT, RspRoomRadius::default());
 		for i in 1..history.layers.len() {
 			let prev = &history.layers[i - 1].partition;
 			let layer = &history.layers[i];
@@ -506,7 +598,7 @@ mod tests {
 			let mut dice = Dice::new(seed);
 			let mut next_id = 1;
 			let parent = seed_cell();
-			let split = materialize_split(&parent, RspSplitForm::Binary, &mut next_id, &mut dice);
+			let split = materialize_split(&parent, RspSplitForm::Binary, &mut next_id, &mut dice, None);
 			assert_eq!(split.children.len(), 2);
 			assert_eq!(split.sibling_edges.len(), 1);
 			for child in &split.children {
@@ -521,13 +613,13 @@ mod tests {
 		let parent = seed_cell();
 		let mut next_id = 1u32;
 		let mut dice = Dice::new(3);
-		let closed = materialize_split(&parent, RspSplitForm::TernaryClosed, &mut next_id, &mut dice);
+		let closed = materialize_split(&parent, RspSplitForm::TernaryClosed, &mut next_id, &mut dice, None);
 		assert_eq!(closed.children.len(), 3);
 		assert_eq!(closed.sibling_edges.len(), 3);
 
 		let mut next_id = 1u32;
 		let mut dice = Dice::new(3);
-		let open = materialize_split(&parent, RspSplitForm::TernaryOpen, &mut next_id, &mut dice);
+		let open = materialize_split(&parent, RspSplitForm::TernaryOpen, &mut next_id, &mut dice, None);
 		assert_eq!(open.children.len(), 3);
 		assert_eq!(open.sibling_edges.len(), 2);
 
@@ -575,6 +667,7 @@ mod tests {
 				cells: BTreeMap::from([(west, west_cell), (east, east_cell)]),
 				doorways: vec![p(0.0, 0.0)],
 			},
+			radii: BTreeMap::new(),
 		}
 	}
 
@@ -585,7 +678,7 @@ mod tests {
 		let east = RspNodeId(1);
 		for seed in 0..20 {
 			let mut dice = Dice::new(seed);
-			let out = subdivide_rsp_pass(&layer, &mut dice, 1.0 / 3.0);
+			let out = subdivide_rsp_pass(&layer, &mut dice, 1.0 / 3.0, RspRoomRadius::default());
 			assert_eq!(validate_rsp_embedding(&out), Ok(()), "seed {seed}");
 			let inherited: Vec<(usize, &RspConstraint)> = out
 				.graph
@@ -681,7 +774,7 @@ mod tests {
 			for subdivisions in 1..=5 {
 				for loop_weight in [0.0, 1.0 / 3.0, DEFAULT_LOOP_WEIGHT, 1.0] {
 					let mut dice = Dice::new(seed);
-					let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight);
+					let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight, RspRoomRadius::default());
 					for (i, layer) in history.layers.iter().enumerate() {
 						assert_eq!(
 							validate_rsp_embedding(layer),
@@ -701,7 +794,7 @@ mod tests {
 			for subdivisions in 1..=5 {
 				for loop_weight in [0.0, DEFAULT_LOOP_WEIGHT, 1.0] {
 					let mut dice = Dice::new(seed);
-					let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight);
+					let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight, RspRoomRadius::default());
 					let layout = layout_rsp_metric_2d(history.final_layer(), &config);
 					let label = format!("seed {seed} subdivisions {subdivisions} loop {loop_weight}");
 					assert_eq!(validate_rsp_embedding(&layout.layer), Ok(()), "{label}");
@@ -726,15 +819,73 @@ mod tests {
 	#[test]
 	fn metric_layout_scales_to_preferred_length() {
 		let mut dice = Dice::new(0);
-		let history = generate_skeletal_rsp(&mut dice, 3, DEFAULT_LOOP_WEIGHT);
+		let history = generate_skeletal_rsp(&mut dice, 3, DEFAULT_LOOP_WEIGHT, RspRoomRadius::default());
 		let config = RspLayoutConfig {
 			max_iterations: 0,
 			min_separation: 0.0,
 			..RspLayoutConfig::default()
 		};
-		let layout = layout_rsp_metric_2d(history.final_layer(), &config);
-		assert!((layout.stats.mean_edge_length - config.preferred_edge_length).abs() < 1e-2);
+		let layer = history.final_layer();
+		let layout = layout_rsp_metric_2d(layer, &config);
+		let mean_target = layer
+			.graph
+			.constraints
+			.iter()
+			.map(|c| layer.radii[&c.subject] + layer.radii[&c.reference])
+			.sum::<f64>()
+			/ layer.graph.constraints.len() as f64
+			+ f64::from(config.preferred_pathway_length);
+		assert!((f64::from(layout.stats.mean_edge_length) - mean_target).abs() < 1e-3 * mean_target);
 		assert_eq!(layout.stats.max_angle_residual, 0.0);
+	}
+
+	#[test]
+	fn every_leaf_rolls_a_radius_in_range() {
+		let range = RspRoomRadius { min: 10.0, max: 50.0 };
+		for subdivisions in 0..=4 {
+			let mut dice = Dice::new(9);
+			let history = generate_skeletal_rsp(&mut dice, subdivisions, DEFAULT_LOOP_WEIGHT, range);
+			let layer = history.final_layer();
+			assert_eq!(layer.radii.len(), layer.graph.nodes.len(), "depth {subdivisions}");
+			for id in layer.graph.nodes.keys() {
+				let r = layer.radii[id];
+				assert!((range.min..=range.max).contains(&r), "depth {subdivisions}: {r}");
+			}
+			let mut again = Dice::new(9);
+			assert_eq!(
+				generate_skeletal_rsp(&mut again, subdivisions, DEFAULT_LOOP_WEIGHT, range),
+				history
+			);
+		}
+	}
+
+	#[test]
+	fn leaf_siblings_split_area_by_radius_squared() {
+		for seed in 0..20 {
+			let mut dice = Dice::new(seed);
+			let history =
+				generate_skeletal_rsp(&mut dice, 2, DEFAULT_LOOP_WEIGHT, RspRoomRadius::default());
+			let layer = history.final_layer();
+			let mut siblings: BTreeMap<RspNodeId, Vec<RspNodeId>> = BTreeMap::new();
+			for node in layer.graph.nodes.values() {
+				siblings.entry(node.parent.unwrap()).or_default().push(node.id);
+			}
+			for children in siblings.values() {
+				let (lo, hi) = if children.len() == 2 {
+					BINARY_SHARE_RANGE
+				} else {
+					TERNARY_SHARE_RANGE
+				};
+				let weights: Vec<f64> = children.iter().map(|id| layer.radii[id].powi(2)).collect();
+				let shares = clamped_shares(&weights, lo, hi);
+				let areas: Vec<f64> =
+					children.iter().map(|id| polygon_area(&layer.partition.cells[id])).collect();
+				let total: f64 = areas.iter().sum();
+				for (area, share) in areas.iter().zip(&shares) {
+					assert!((area / total - share).abs() < 1e-6, "seed {seed}: {area} {share}");
+				}
+			}
+		}
 	}
 
 	#[test]

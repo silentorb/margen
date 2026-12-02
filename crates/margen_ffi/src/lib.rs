@@ -15,7 +15,7 @@ use margen_generation_structure::{
 	StoryGridResult, WorldGridConfig,
 };
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
-use margen_rsp::RspPoint;
+use margen_rsp::{RspPoint, RspRoomRadius};
 use margen_rsp_skinning::{
 	sanitize_config, skin_rsp_layer, validate_floor_plan, RspPieceKind, RspSkinConfig, RspSkinError,
 };
@@ -841,7 +841,8 @@ const RSP_NO_PARENT: u32 = u32::MAX;
 
 fn rsp_graph_from_skeletal(seed: i32, subdivisions: i32, loop_weight: f32) -> MargenRspGraph {
 	let mut dice = Dice::new(seed);
-	let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight);
+	let history =
+		generate_skeletal_rsp(&mut dice, subdivisions, loop_weight, RspRoomRadius::default());
 	let realized = layout_rsp_metric_2d(history.final_layer(), &RspLayoutConfig::default());
 	debug_assert_eq!(validate_rsp_embedding(&realized.layer), Ok(()));
 	let graph = &realized.layer.graph;
@@ -992,32 +993,45 @@ pub unsafe extern "C" fn margen_rsp_graph_geometry(
 
 /// Skinning parameters (layout units). Values that are not finite and positive fall back
 /// to the defaults; `target_sides` below 3 falls back to the default.
+///
+/// - `room_radius_min` / `room_radius_max`: range each room's radius is rolled from when
+///   its node is created (it shapes the cell split and the layout too).
+/// - `composite_threshold`: rooms at most this far apart merge into one composite; `0`
+///   means the default and a negative value disables merging.
+/// - `composite_width_ratio`: neck width as a fraction of the smaller merged room's
+///   diameter (clamped to `[0, sin 60°]`; `0` means the default).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MargenRspSkinConfig {
 	pub pathway_width: f32,
 	pub gap: f32,
-	pub room_min_radius: f32,
-	pub room_preferred_radius: f32,
+	pub room_radius_min: f32,
+	pub room_radius_max: f32,
 	pub floor_thickness: f32,
 	pub angular_gap: f32,
+	pub composite_threshold: f32,
+	pub composite_width_ratio: f32,
 	pub target_sides: i32,
 }
 
-/// Triangle range of one floor piece. `kind` is [`MARGEN_RSP_PIECE_ROOM`] (`id` = node id)
-/// or [`MARGEN_RSP_PIECE_PATHWAY`] (`id` = constraint index, `node` = the room it leaves).
+/// Triangle range of one floor piece. `kind` is [`MARGEN_RSP_PIECE_ROOM`] (`id` = node id),
+/// [`MARGEN_RSP_PIECE_PATHWAY`] or [`MARGEN_RSP_PIECE_NECK`] (`id` = constraint index,
+/// `node` = the room it leaves). `group` is the composite the piece belongs to: the lowest
+/// node id of its merged rooms (the room's own id when it is not merged).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MargenRspSkinPiece {
 	pub kind: u32,
 	pub id: u32,
 	pub node: u32,
+	pub group: u32,
 	pub index_begin: u32,
 	pub index_count: u32,
 }
 
 pub const MARGEN_RSP_PIECE_ROOM: u32 = 0;
 pub const MARGEN_RSP_PIECE_PATHWAY: u32 = 1;
+pub const MARGEN_RSP_PIECE_NECK: u32 = 2;
 
 /// Opaque skinned RSP handle: slab mesh plus room circles.
 pub struct MargenRspSkin {
@@ -1029,6 +1043,18 @@ pub struct MargenRspSkin {
 	room_centers: Vec<MargenVec2>,
 	room_radii: Vec<f32>,
 	scale: f32,
+	composite_count: u32,
+}
+
+fn room_radius_from_ffi(config: Option<&MargenRspSkinConfig>) -> RspRoomRadius {
+	let Some(c) = config else {
+		return RspRoomRadius::default();
+	};
+	RspRoomRadius {
+		min: f64::from(c.room_radius_min),
+		max: f64::from(c.room_radius_max),
+	}
+	.sanitize()
 }
 
 fn skin_config_from_ffi(config: Option<&MargenRspSkinConfig>) -> RspSkinConfig {
@@ -1036,11 +1062,23 @@ fn skin_config_from_ffi(config: Option<&MargenRspSkinConfig>) -> RspSkinConfig {
 	let Some(c) = config else {
 		return defaults;
 	};
+	let composite_threshold = if c.composite_threshold < 0.0 {
+		0.0
+	} else if c.composite_threshold > 0.0 && c.composite_threshold.is_finite() {
+		c.composite_threshold
+	} else {
+		defaults.composite_threshold
+	};
+	let composite_width_ratio = if c.composite_width_ratio > 0.0 {
+		c.composite_width_ratio
+	} else {
+		defaults.composite_width_ratio
+	};
 	sanitize_config(&RspSkinConfig {
 		pathway_width: c.pathway_width,
 		gap: c.gap,
-		room_min_radius: c.room_min_radius,
-		room_preferred_radius: c.room_preferred_radius,
+		composite_threshold,
+		composite_width_ratio,
 		floor_thickness: c.floor_thickness,
 		target_sides: if c.target_sides >= 3 {
 			c.target_sides as u32
@@ -1055,10 +1093,11 @@ fn rsp_skin_from_skeletal(
 	seed: i32,
 	subdivisions: i32,
 	loop_weight: f32,
+	room_radius: RspRoomRadius,
 	config: &RspSkinConfig,
 ) -> Result<MargenRspSkin, RspSkinError> {
 	let mut dice = Dice::new(seed);
-	let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight);
+	let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight, room_radius);
 	let realized = layout_rsp_metric_2d(history.final_layer(), &RspLayoutConfig::default());
 	let (plan, mesh) = skin_rsp_layer(&realized.layer, config)?;
 	debug_assert_eq!(validate_floor_plan(&plan), Ok(()));
@@ -1077,11 +1116,15 @@ fn rsp_skin_from_skeletal(
 				RspPieceKind::Pathway { constraint, node } => {
 					(MARGEN_RSP_PIECE_PATHWAY, constraint as u32, node.0)
 				}
+				RspPieceKind::Neck { constraint, node } => {
+					(MARGEN_RSP_PIECE_NECK, constraint as u32, node.0)
+				}
 			};
 			MargenRspSkinPiece {
 				kind,
 				id,
 				node,
+				group: piece.group.0,
 				index_begin: piece.index_begin,
 				index_count: piece.index_count,
 			}
@@ -1096,6 +1139,7 @@ fn rsp_skin_from_skeletal(
 		room_centers: plan.rooms.iter().map(|r| rsp_vec2(r.center)).collect(),
 		room_radii: plan.rooms.iter().map(|r| r.radius as f32).collect(),
 		scale: plan.scale as f32,
+		composite_count: plan.composites.len() as u32,
 	})
 }
 
@@ -1116,8 +1160,9 @@ pub unsafe extern "C" fn margen_generate_rsp_skin(
 		return MARGEN_ERR_INVALID_ARGUMENT;
 	}
 	*out_handle = ptr::null_mut();
+	let room_radius = room_radius_from_ffi(config.as_ref());
 	let config = skin_config_from_ffi(config.as_ref());
-	match rsp_skin_from_skeletal(seed, subdivisions, loop_weight, &config) {
+	match rsp_skin_from_skeletal(seed, subdivisions, loop_weight, room_radius, &config) {
 		Ok(skin) => {
 			*out_handle = Box::into_raw(Box::new(skin));
 			MARGEN_OK
@@ -1211,6 +1256,16 @@ pub unsafe extern "C" fn margen_rsp_skin_scale(handle: *const MargenRspSkin) -> 
 		return 0.0;
 	}
 	(*handle).scale
+}
+
+/// Number of composite rooms (two or more rooms merged through necks). Returns 0 for a
+/// NULL handle.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_skin_composite_count(handle: *const MargenRspSkin) -> u32 {
+	if handle.is_null() {
+		return 0;
+	}
+	(*handle).composite_count
 }
 
 #[cfg(test)]
@@ -1630,7 +1685,10 @@ mod tests {
 			for i in 0..piece_count {
 				let piece = *pieces.add(i);
 				assert_eq!(piece.index_begin, covered);
-				assert!(piece.kind == MARGEN_RSP_PIECE_ROOM || piece.kind == MARGEN_RSP_PIECE_PATHWAY);
+				assert!(piece.kind <= MARGEN_RSP_PIECE_NECK);
+				if piece.kind == MARGEN_RSP_PIECE_ROOM {
+					assert!(piece.group <= piece.node, "a composite is named by its lowest node");
+				}
 				covered += piece.index_count;
 			}
 			assert_eq!(covered as usize, index_count);
@@ -1656,10 +1714,12 @@ mod tests {
 			let config = MargenRspSkinConfig {
 				pathway_width: 0.0,
 				gap: -1.0,
-				room_min_radius: f32::NAN,
-				room_preferred_radius: 0.0,
+				room_radius_min: f32::NAN,
+				room_radius_max: 0.0,
 				floor_thickness: 0.0,
 				angular_gap: 0.0,
+				composite_threshold: f32::NAN,
+				composite_width_ratio: -1.0,
 				target_sides: 0,
 			};
 			let mut defaults: *mut MargenRspSkin = ptr::null_mut();
@@ -1669,6 +1729,39 @@ mod tests {
 				"invalid values fall back to defaults"
 			);
 			margen_rsp_skin_free(defaults);
+
+			// A huge threshold merges every room into one composite: necks, no pathways.
+			let merge_all = MargenRspSkinConfig {
+				composite_threshold: 1.0e9,
+				..config
+			};
+			let mut merged: *mut MargenRspSkin = ptr::null_mut();
+			assert_eq!(
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_all, &mut merged),
+				MARGEN_OK
+			);
+			assert_eq!(margen_rsp_skin_composite_count(merged), 1);
+			let skin = &*merged;
+			assert!(skin.pieces.iter().all(|p| p.kind != MARGEN_RSP_PIECE_PATHWAY));
+			assert!(skin.pieces.iter().any(|p| p.kind == MARGEN_RSP_PIECE_NECK));
+			let group = skin.pieces[0].group;
+			assert!(skin.pieces.iter().all(|p| p.group == group));
+			margen_rsp_skin_free(merged);
+
+			// A negative threshold disables merging.
+			let merge_none = MargenRspSkinConfig {
+				composite_threshold: -1.0,
+				..config
+			};
+			let mut plain: *mut MargenRspSkin = ptr::null_mut();
+			assert_eq!(
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_none, &mut plain),
+				MARGEN_OK
+			);
+			assert_eq!(margen_rsp_skin_composite_count(plain), 0);
+			assert!((*plain).pieces.iter().all(|p| p.kind != MARGEN_RSP_PIECE_NECK));
+			margen_rsp_skin_free(plain);
+
 			assert_eq!(
 				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), ptr::null_mut()),
 				MARGEN_ERR_INVALID_ARGUMENT

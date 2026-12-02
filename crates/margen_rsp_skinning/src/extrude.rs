@@ -48,6 +48,7 @@ pub fn extrude_piece(mesh: &mut RspMesh, piece: &RspFloorPiece, skinner: RspPiec
 	}
 	mesh.pieces.push(RspMeshPiece {
 		kind: piece.kind,
+		group: piece.group,
 		index_begin,
 		index_count: mesh.indices.len() as u32 - index_begin,
 	});
@@ -111,6 +112,7 @@ mod tests {
 				RspPoint::new(-1.0, 1.0),
 			],
 			joins: vec![1, 3],
+			group: RspNodeId(0),
 		};
 		let mut mesh = RspMesh::default();
 		extrude_piece(&mut mesh, &piece, RspPieceSkinner::Slab { thickness: 0.5 });
@@ -132,6 +134,7 @@ mod tests {
 				RspPoint::new(0.0, 1.0),
 			],
 			joins: vec![],
+			group: RspNodeId(0),
 		};
 		let mut mesh = RspMesh::default();
 		extrude_piece(&mut mesh, &piece, RspPieceSkinner::Slab { thickness: 1.0 });

@@ -296,30 +296,45 @@ typedef struct MargenRspSkin MargenRspSkin;
  * back to its default (pathway_width 24, gap 2.4, room radii 18 / 30, floor_thickness 6,
  * angular_gap 2 degrees in radians); target_sides < 3 falls back to 6.
  */
+/*
+ * room_radius_min / room_radius_max: range each room's radius is rolled from when its node
+ * is created; the radii also weight the final cell split and the layout. A room shrinks
+ * below its rolled radius only when its cell cannot hold it.
+ * composite_threshold: connected rooms whose circles are at most this far apart merge into
+ * one composite room joined by a wide neck (0 = default, negative = never merge).
+ * composite_width_ratio: neck width as a fraction of the smaller merged room's diameter,
+ * clamped to [0, sin 60 deg] (0 = default).
+ */
 typedef struct MargenRspSkinConfig {
 	float pathway_width;
 	float gap;
-	float room_min_radius;
-	float room_preferred_radius;
+	float room_radius_min;
+	float room_radius_max;
 	float floor_thickness;
 	float angular_gap;
+	float composite_threshold;
+	float composite_width_ratio;
 	int32_t target_sides;
 } MargenRspSkinConfig;
 
 enum {
 	MARGEN_RSP_PIECE_ROOM = 0,
-	MARGEN_RSP_PIECE_PATHWAY = 1
+	MARGEN_RSP_PIECE_PATHWAY = 1,
+	MARGEN_RSP_PIECE_NECK = 2
 };
 
 /*
  * Triangle range of one floor piece: [index_begin, index_begin + index_count) in the
- * index buffer. Rooms: id = node id. Pathways: id = constraint index, node = the room the
- * half-pathway leaves (each pathway is two pieces joined at its door).
+ * index buffer. Rooms: id = node id. Pathways and necks: id = constraint index, node = the
+ * room the half leaves (each is two pieces joined at its door). A neck is the wide join
+ * of a composite room and belongs to its floor. group = composite id: the lowest node id
+ * of the merged rooms (the room's own id when it is not merged).
  */
 typedef struct MargenRspSkinPiece {
 	uint32_t kind;
 	uint32_t id;
 	uint32_t node;
+	uint32_t group;
 	uint32_t index_begin;
 	uint32_t index_count;
 } MargenRspSkinPiece;
@@ -365,6 +380,9 @@ MargenStatus margen_rsp_skin_rooms(
 
 /* Uniform scale applied to the layout (>= 1); 0 for a NULL handle. */
 float margen_rsp_skin_scale(const MargenRspSkin *handle);
+
+/* Number of composite rooms (two or more rooms merged through necks); 0 for NULL. */
+uint32_t margen_rsp_skin_composite_count(const MargenRspSkin *handle);
 
 #ifdef __cplusplus
 }

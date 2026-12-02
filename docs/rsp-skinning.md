@@ -2,8 +2,9 @@
 
 `margen_rsp_skinning` turns a laid-out RSP layer ([rsp.md](rsp.md)) into floor slabs:
 
-- every node becomes a **room**: a low-poly cylinder, flat on top;
-- every constraint becomes a **pathway** of width `w`, attached to a room side that faces it.
+- every node becomes a **room**: a low-poly cylinder, flat on top, with the radius it rolled at creation ([rsp.md](rsp.md#room-radii-and-weighted-leaf-splits));
+- every constraint becomes a **pathway** of width `w`, attached to a room side that faces it;
+- connected rooms that end up close together merge into one **composite room**: their pathway becomes a wide **neck** that is part of the floor (see [Composite rooms](#composite-rooms)).
 
 Floors have depth, all tops are at z = 0, and there are no walls or ceilings yet.
 
@@ -20,7 +21,7 @@ Skinning therefore fits the footprints into the partition with explicit margins,
 1. **`center_rooms`** moves each node point to the centre of the largest circle inscribed in its cell.
    - That point is strictly inside the cell, so every partition invariant still holds.
    - This gives each room the most space its cell allows. It cuts the scale needed at depth 3 from a median of about 4.4 to about 1.
-2. **`fit_floor_plan`** finds a uniform scale `s ≥ 1` and builds the footprints at that scale (see below).
+2. **`fit_floor_plan`** finds a uniform scale `s ≥ 1` and builds the footprints at that scale (see below). It runs twice when rooms merge into composites.
 3. **`assign_skinners`** picks a skinner per floor piece. This is the delegation seam for region- or biome-specific meshing. Today every piece gets `RspPieceSkinner::Slab`.
 4. **`skin_floor_plan`** emits triangles.
 
@@ -28,7 +29,7 @@ Skinning therefore fits the footprints into the partition with explicit margins,
 
 ## Construction at a fixed scale
 
-Inputs: convex counter-clockwise cells `C_v` with disjoint interiors, node points `x_v` strictly inside them, and one doorway per constraint on the wall its two cells share. All lengths below are at scale `s`.
+Inputs: convex counter-clockwise cells `C_v` with disjoint interiors, node points `x_v` strictly inside them, rolled radii `r_v`, and one doorway per constraint on the wall its two cells share. Each realised constraint `e` has a door width `w_e`: `w` for a pathway, wider for a neck. All lengths below are at scale `s`, except the radii, which are absolute.
 
 1. **Shared walls.**
    - Two cells with disjoint interiors meet in a convex set, so their shared wall `S_ab` is one segment.
@@ -36,8 +37,8 @@ Inputs: convex counter-clockwise cells `C_v` with disjoint interiors, node point
    - If the cells only touch at a point → `NoSharedWall`.
 2. **Door slots.**
    - The `k` constraints between one cell pair split `S_ab` into `k` equal slots, ordered by their old doorways.
-   - Each constraint's **door** `D_e` is the middle `w` of its slot.
-   - Requires: slot length ≥ `w + 2·gap` (`SlotTooShort`).
+   - Each constraint's **door** `D_e` is the middle `w_e` of its slot.
+   - Requires: slot length ≥ `w_e + 2·gap` (`SlotTooShort`).
    - The door centre becomes the new doorway and is inserted as a collinear vertex of both cells. The RSP invariants still hold, so `validate_rsp_embedding` passes on the fitted layer.
 3. **Sectors.**
    - Seen from `x_v`, each door covers an angular interval around its centre direction `θ_e`. Those directions are distinct, because a ray from an interior point leaves a convex cell exactly once.
@@ -45,13 +46,13 @@ Inputs: convex counter-clockwise cells `C_v` with disjoint interiors, node point
    - Requires: every gap ≥ `angular_gap` (`DoorsTooClose`).
    - A node with one exit gets the whole circle.
 4. **Room radius.**
-   - A side of width `w` on a circle of radius `R` spans `2α`, with `α = asin(w / 2R)`.
-   - `R_req` is the smallest radius ≥ `room_min_radius` whose side fits every sector.
-   - `R = max(R_req, min(room_preferred_radius, d_v − gap))`, where `d_v` is the distance from `x_v` to the cell boundary.
-   - Requires: `R + gap ≤ d_v` (`RoomTooLarge`).
+   - A side of width `w_e` on a circle of radius `R` spans `2α_e`, with `α_e = asin(w_e / 2R)`.
+   - `R_req` is the smallest radius ≥ `0.51·w` whose side `w_e` fits each exit's sector.
+   - `R = max(R_req, min(r_v, d_v − gap))`, where `d_v` is the distance from `x_v` to the cell boundary. A room keeps its rolled radius unless its cell is too thin for it, and grows only where its exits crowd it.
+   - Requires: `R + gap ≤ d_v` (`RoomTooLarge`), i.e. `R_req` fits.
 5. **Faces.**
-   - Each exit gets the chord `φ_e ± α` of the room circle, where `φ_e` is `θ_e` clamped so the chord stays inside its sector.
-   - That chord is exactly `w` wide and perpendicular to `φ_e`.
+   - Each exit gets the chord `φ_e ± α_e` of the room circle, where `φ_e` is `θ_e` clamped so the chord stays inside its sector.
+   - That chord is exactly `w_e` wide and perpendicular to `φ_e`.
    - Requires: both door ends lie at least `gap` beyond the chord's line (`DoorBehindFace`).
    - Requires: the angular hull of chord and door is narrower than π (`WedgeTooWide`).
 6. **Room polygon.** Face chords, with arc points filling each gap at least every `2π / target_sides`. There is no cap on the vertex count. All vertices lie on one circle, so the polygon is convex. A node with no exits is a regular `target_sides`-gon.
@@ -75,6 +76,28 @@ All pieces are convex.
 
 Pieces therefore have disjoint interiors and touch only along declared joins: room side ↔ half-pathway, and half-pathway ↔ half-pathway at the door. Join edges share bit-identical endpoints. Slabs emit side walls only on non-join edges, so the whole mesh is a closed, consistently oriented surface (tested).
 
+None of the arguments above uses a common width: they hold for any per-constraint `w_e`.
+
+## Composite rooms
+
+Rooms that sit close together read better as one room than as two rooms and a short corridor.
+
+1. Fit once with every constraint a plain pathway.
+2. For each cell pair `(a, b)` joined by constraints, measure the gap between the room circles in that plan: `|x_a − x_b| − R_a − R_b`.
+   - Merge the pair when the gap is at most `composite_threshold`.
+   - Merged pairs form composites by union-find (chains merge). A composite is named by its lowest node id.
+3. Fit again (`composite_links` → `fit_floor_plan_with`):
+   - the lowest constraint of each merged pair becomes a **neck** of width `max(w, composite_width_ratio · 2·min(r_a, r_b))`;
+   - any other constraint between the same pair is **absorbed**: it keeps its old doorway in the layer but gets no door or pieces.
+
+The second fit uses the same construction with wider doors, so every guarantee above still holds. It can only need a larger scale, so a merged pair may end up a little farther apart than the threshold; it stays merged.
+
+`composite_width_ratio` is capped at sin 60°. Every room radius is at least the smaller rolled radius, so `α_e ≤ 60°` for every neck side, and the sector and wedge margins stay reachable by scaling.
+
+Necks are emitted as `RspPieceKind::Neck` pieces. Every piece carries `group`, the composite id of its room. Neck sides and doors are joins like any pathway's, so slabs emit no walls there, and a composite is one closed, seamless slab.
+
+**Trade-off.** Merges are decided on the final geometry. A map that needed a large skin scale (see below) has long gaps everywhere, so it merges few rooms or none.
+
 ## Choosing the scale
 
 `fit_floor_plan` tries `s = 1, 2, 4, …`, then bisects 8 steps between the last failure and the first success. Only scales whose construction succeeded are returned.
@@ -88,14 +111,16 @@ The search always terminates. As `s` grows:
 
 Every requirement therefore holds at some finite scale. Past `MAX_SKIN_SCALE` (2²⁰) the result is `ScaleLimit { blocker }`, carrying the last requirement that failed.
 
-Scale needed with defaults (60 seeds, loop weight 2/3):
+Scale needed with defaults (loop weight 2/3; 60 seeds, 20 at depth 5). The last columns count rooms shrunk below their rolled radius, and maps with at least one composite:
 
-| depth | median | p90 | max |
-|---|---|---|---|
-| 2 | 1.00 | 1.00 | 9.3 |
-| 3 | 1.05 | 1.86 | 5.9 |
-| 4 | 1.78 | 3.11 | 3.8 |
-| 5 | 2.27 | 4.83 | 7.4 |
+| depth | median | p90 | max | rooms shrunk | maps with composites |
+|---|---|---|---|---|---|
+| 2 | 1.00 | 1.00 | 1.2 | 10 / 480 | 38 / 60 |
+| 3 | 1.34 | 2.03 | 5.9 | 31 / 1320 | 39 / 60 |
+| 4 | 2.27 | 5.55 | 9.3 | 19 / 3720 | 14 / 60 |
+| 5 | 3.11 | 5.52 | 9.9 | 3 / 3500 | 0 / 20 |
+
+The scale is uniform, so one crowded room (many exits, so a large `R_req`) or one short slot spreads the whole map.
 
 ## Defaults (layout units; `preferred_edge_length` = 120)
 
@@ -103,24 +128,29 @@ Scale needed with defaults (60 seeds, loop weight 2/3):
 |---|---|
 | `pathway_width` | 24 |
 | `gap` | 2.4 |
-| `room_min_radius` | 18 |
-| `room_preferred_radius` | 30 |
+| room radius range (`RspRoomRadius`, rolled in generation) | 18–42 |
+| `composite_threshold` | 30 (`0` disables) |
+| `composite_width_ratio` | 0.85 (max sin 60°) |
 | `floor_thickness` | 6 |
 | `target_sides` | 6 |
 | `angular_gap` | 2° |
 
-`sanitize_config` replaces values that are not finite and positive. It also keeps `room_min_radius` above `w/2` and `room_preferred_radius ≥ room_min_radius`.
+`sanitize_config` replaces values that are not finite and positive, clamps `composite_threshold` to ≥ 0, and clamps `composite_width_ratio` to `[0, sin 60°]`.
 
 ## C ABI
 
 - `margen_generate_rsp_skin(seed, subdivisions, loop_weight, config, out_handle)` takes the same graph and layout as `margen_generate_rsp_skeletal`, then skins it.
   - `config` may be NULL.
+  - `room_radius_min` / `room_radius_max` set the range radii are rolled from during generation.
+  - `composite_threshold`: `0` means the default, and a negative value disables merging.
   - Failure → `MARGEN_ERR_GENERATION_FAILED` plus `margen_last_error`.
 - `margen_rsp_skin_mesh` returns positions and normals in margen XYZ (Z up, flat shaded), CCW-outward triangle indices, and `MargenRspSkinPiece` triangle ranges.
-  - Rooms: `id` = node.
-  - Pathways: `id` = constraint and `node` = the room each half leaves.
+  - Rooms (`MARGEN_RSP_PIECE_ROOM`): `id` = node.
+  - Pathways (`MARGEN_RSP_PIECE_PATHWAY`) and necks (`MARGEN_RSP_PIECE_NECK`): `id` = constraint and `node` = the room each half leaves.
+  - Every piece: `group` = composite id (lowest merged node id, or the room's own id).
 - `margen_rsp_skin_rooms` returns room node ids, centres and radii (for spawn points and annotations).
 - `margen_rsp_skin_scale` returns the scale that was applied.
+- `margen_rsp_skin_composite_count` returns the number of composites.
 - Free the handle with `margen_rsp_skin_free`.
 - Debug builds assert `validate_floor_plan` and `validate_rsp_embedding` before export.
 

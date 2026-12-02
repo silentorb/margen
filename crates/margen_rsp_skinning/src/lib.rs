@@ -1,7 +1,8 @@
 //! RSP skinning: turn a laid-out RSP layer into floor slabs.
 //!
-//! Each node becomes a low-poly cylindrical room and each constraint a pathway of fixed
-//! width. The flow has two stages:
+//! Each node becomes a low-poly cylindrical room of (at least) its rolled radius and each
+//! constraint a pathway of fixed width. Rooms within `composite_threshold` of each other
+//! merge into one composite room joined by a wide neck instead. The flow has two stages:
 //!
 //! 1. [`fit_floor_plan`] scales the partition and fits room and pathway footprints into it
 //!    with margins. Every footprint lies inside its node's cell and pathways cross walls
@@ -17,7 +18,10 @@ mod validate;
 mod walls;
 
 pub use extrude::{assign_skinners, extrude_piece, skin_floor_plan, RspPieceSkinner};
-pub use fit::{center_rooms, fit_floor_plan, fit_floor_plan_at_scale, inscribed_circle};
+pub use fit::{
+	center_rooms, composite_links, fit_floor_plan, fit_floor_plan_at_scale, fit_floor_plan_with,
+};
+pub use margen_rsp::inscribed_circle;
 pub use validate::{validate_floor_plan, RspFloorPlanError};
 
 use margen_rsp::{RspLayer, RspNodeId, RspPoint};
@@ -30,10 +34,13 @@ pub struct RspSkinConfig {
 	pub pathway_width: f32,
 	/// Clearance kept between a room and its cell wall, and around door slots.
 	pub gap: f32,
-	/// Smallest room radius; rooms grow above this only where pathways crowd them.
-	pub room_min_radius: f32,
-	/// Room radius used when the cell has space for it.
-	pub room_preferred_radius: f32,
+	/// Rooms whose circles are at most this far apart (after a first fit) merge into one
+	/// composite room. `0` (or less) disables merging.
+	pub composite_threshold: f32,
+	/// Neck width as a fraction of the smaller merged room's rolled diameter (never
+	/// narrower than `pathway_width`). Clamped to `[0, sin 60°]`, so a neck side spans at
+	/// most ±60° of its room circle.
+	pub composite_width_ratio: f32,
 	/// Depth of every floor slab.
 	pub floor_thickness: f32,
 	/// Arc resolution: room outlines get a vertex at least every `2π / target_sides`.
@@ -48,8 +55,8 @@ impl Default for RspSkinConfig {
 		Self {
 			pathway_width,
 			gap: pathway_width * 0.1,
-			room_min_radius: pathway_width * 0.75,
-			room_preferred_radius: pathway_width * 1.25,
+			composite_threshold: pathway_width * 1.25,
+			composite_width_ratio: 0.85,
 			floor_thickness: pathway_width * 0.25,
 			target_sides: 6,
 			angular_gap: 2.0_f32.to_radians(),
@@ -62,6 +69,8 @@ impl Default for RspSkinConfig {
 pub enum RspSkinError {
 	/// A graph node has no cell or point.
 	MissingGeometry(RspNodeId),
+	/// A graph node has no rolled room radius in `RspLayer::radii`.
+	MissingRadius(RspNodeId),
 	/// The endpoint cells of a constraint touch only at a point, so there is no wall to
 	/// cut a door into.
 	NoSharedWall { constraint: usize },
@@ -73,7 +82,7 @@ pub enum RspSkinError {
 /// A margin requirement that fails at a particular scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RspSkinBlocker {
-	/// The constraint's door slot is shorter than `pathway_width + 2·gap`.
+	/// The constraint's door slot is shorter than its door width plus `2·gap`.
 	SlotTooShort { constraint: usize },
 	/// Two doors seen from the node are closer than `angular_gap`.
 	DoorsTooClose { node: RspNodeId },
@@ -85,6 +94,10 @@ pub enum RspSkinBlocker {
 	WedgeTooWide { node: RspNodeId, constraint: usize },
 }
 
+/// Largest `composite_width_ratio`: sin 60°, so a neck side spans at most ±60° of a room
+/// circle at least as large as the smaller rolled radius.
+pub const MAX_COMPOSITE_WIDTH_RATIO: f32 = 0.866_025_4;
+
 /// Largest uniform scale [`fit_floor_plan`] tries before giving up.
 pub const MAX_SKIN_SCALE: f64 = (1u64 << 20) as f64;
 
@@ -94,6 +107,42 @@ pub enum RspPieceKind {
 	Room(RspNodeId),
 	/// The half of `constraint`'s pathway inside `node`'s cell (room side to door).
 	Pathway { constraint: usize, node: RspNodeId },
+	/// The half of a composite's neck inside `node`'s cell: like a pathway, but wide and
+	/// part of the composite room's floor.
+	Neck { constraint: usize, node: RspNodeId },
+}
+
+/// How one constraint is realised.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RspLink {
+	/// A pathway of `pathway_width`.
+	Pathway,
+	/// The wide neck of a composite room (layout units).
+	Neck { width: f64 },
+	/// Another constraint between the same merged pair; its neck realises it.
+	Absorbed,
+}
+
+impl RspLink {
+	/// Door width, or `None` when absorbed.
+	pub fn width(self, pathway_width: f32) -> Option<f64> {
+		match self {
+			RspLink::Pathway => Some(f64::from(pathway_width)),
+			RspLink::Neck { width } => Some(width),
+			RspLink::Absorbed => None,
+		}
+	}
+}
+
+/// Rooms merged through necks into one composite room.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RspComposite {
+	/// Lowest node id of the composite.
+	pub id: RspNodeId,
+	/// Member nodes, ascending.
+	pub nodes: Vec<RspNodeId>,
+	/// Constraints realised by necks (including absorbed ones), ascending.
+	pub constraints: Vec<usize>,
 }
 
 /// Convex counter-clockwise footprint at floor level.
@@ -104,6 +153,9 @@ pub struct RspFloorPiece {
 	/// Indices `i` of polygon edges `polygon[i] → polygon[i + 1]` that join another piece
 	/// (a room side or a door). Joined edges share bit-identical endpoints.
 	pub joins: Vec<usize>,
+	/// Composite of the room this piece belongs to or leaves: its lowest node id (the
+	/// room's own id when it is not merged).
+	pub group: RspNodeId,
 }
 
 /// Room circle (all room vertices lie on it).
@@ -116,20 +168,24 @@ pub struct RspRoom {
 
 /// Footprints fitted into a scaled partition.
 ///
-/// `layer` is the input layer scaled by `scale`, with each doorway moved to the centre of
-/// its door; its partition invariants still hold.
+/// `layer` is the input layer scaled by `scale`, with each realised doorway moved to the
+/// centre of its door; its partition invariants still hold.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspFloorPlan {
 	pub layer: RspLayer,
 	pub scale: f64,
 	pub rooms: Vec<RspRoom>,
 	pub pieces: Vec<RspFloorPiece>,
+	/// Composites of two or more rooms, by id.
+	pub composites: Vec<RspComposite>,
 }
 
 /// Triangle range of one floor piece in an [`RspMesh`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspMeshPiece {
 	pub kind: RspPieceKind,
+	/// See [`RspFloorPiece::group`].
+	pub group: RspNodeId,
 	/// First index into [`RspMesh::indices`] (a multiple of 3).
 	pub index_begin: u32,
 	pub index_count: u32,
@@ -168,16 +224,21 @@ pub fn sanitize_config(config: &RspSkinConfig) -> RspSkinConfig {
 	};
 	let pathway_width = positive(config.pathway_width, defaults.pathway_width);
 	let gap = positive(config.gap, pathway_width * 0.1);
-	// A room side of width `w` needs a circle of radius above `w / 2`.
-	let room_min_radius =
-		positive(config.room_min_radius, pathway_width * 0.75).max(pathway_width * 0.51);
-	let room_preferred_radius =
-		positive(config.room_preferred_radius, pathway_width * 1.25).max(room_min_radius);
+	let composite_threshold = if config.composite_threshold.is_finite() {
+		config.composite_threshold.max(0.0)
+	} else {
+		pathway_width * 1.25
+	};
+	let composite_width_ratio = if config.composite_width_ratio.is_finite() {
+		config.composite_width_ratio.clamp(0.0, MAX_COMPOSITE_WIDTH_RATIO)
+	} else {
+		defaults.composite_width_ratio
+	};
 	RspSkinConfig {
 		pathway_width,
 		gap,
-		room_min_radius,
-		room_preferred_radius,
+		composite_threshold,
+		composite_width_ratio,
 		floor_thickness: positive(config.floor_thickness, pathway_width * 0.25),
 		target_sides: config.target_sides.max(3),
 		angular_gap: positive(config.angular_gap, defaults.angular_gap).min(0.5),

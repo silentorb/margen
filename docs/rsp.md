@@ -62,6 +62,19 @@ Integer slot counts use largest-remainder (Hamilton) allocation; remainder ties 
 
 Default `loop_weight` is **`2/3`** (`DEFAULT_LOOP_WEIGHT`) — double the original equal-share `1/3`. Hosts such as `MargenRspGraphView` expose this as an inspector property.
 
+### Room radii and weighted leaf splits
+
+Absolute size enters as early as possible: every leaf rolls a **room radius** (layout units, uniform in `RspRoomRadius { min, max }`, default `[18, 42]`) at the moment the final pass creates it. The radii live in `RspLayer::radii`. Unlike the partition they are absolute, so scaling the partition never changes them.
+
+The final pass uses them to shape its cuts: each child gets an area share of about `r_k² / Σr²`. Shares are blended toward equal until they fit `BINARY_SHARE_RANGE` (`[0.2, 0.8]`) or `TERNARY_SHARE_RANGE` (`[0.2, 0.4]`).
+
+- **Binary:** the line keeps its rolled angle but is offset (bisection) until the left side holds its share. The split centre and the sibling doorway are the **midpoint of that chord**, strictly inside the parent.
+- **Ternary:** the rays stay rooted at the centroid. Ray 0 keeps the rolled base angle, and rays 1 and 2 turn (bisection) until wedges 0 and 1 hold their shares; wedge 2 takes the rest.
+
+Higher passes are unweighted (centroid cuts, 120° rays), since a node's eventual rooms are unknown when it splits.
+
+**Outcome change:** the radius rolls consume dice, so every seeded graph differs from the previous algorithm's.
+
 ### Inheritance
 
 When a parent is replaced, each of its connections is inherited by **exactly one child: the one whose cell holds the edge’s doorway**. When the doorway lies exactly on a new split wall, both children hold it and the lowest child id wins. The doorway itself is unchanged.
@@ -92,7 +105,9 @@ If I1–I3 hold, no two nodes coincide, and two edge drawings meet only at a nod
 The proof is by induction from the seed, which is one cell with no edges.
 
 - **Binary:** a line through the centroid yields two convex halves. Each keeps at least 4/9 of the parent’s area (Grünbaum), so neither is degenerate. The sibling doorway is the centroid itself: it lies on the wall and strictly inside the parent.
+- **Weighted binary (final pass):** the offset line still cuts the parent into two convex halves, each holding at least 0.2 of its area. The sibling doorway is the chord midpoint, which lies on the wall and strictly inside the parent.
 - **Ternary:** each child is the parent intersected with a 120° wedge (two half-planes), so it is convex. Its interior is non-empty because the centroid is interior. The sibling doorways are the wall midpoints, inserted as vertices of both adjacent children.
+- **Weighted ternary (final pass):** each share is at most 0.4 < 4/9. A wedge spanning π or more would contain a half-plane through the centroid, which holds at least 4/9 of the area. So every wedge spans less than π, and the children are convex as before.
 - **Inherited doorways:** these are parent vertices, and splits copy boundary vertices into children verbatim. Each ray’s exit point is computed once and shared by both adjacent wedges. Ownership is therefore decided by construction (a bit-identical vertex), never by a separate point-in-polygon test.
 - **New doorways** lie strictly inside the parent. Every older doorway lies on the parent’s boundary or outside it, so the new ones are distinct.
 - **Child node points** are cell centroids, which are strictly interior.
@@ -103,17 +118,17 @@ The proof is stated in exact arithmetic. Geometry runs in `f64`, and `validate_r
 
 ## Skeletal generator
 
-`generate_skeletal_rsp(dice, subdivisions, loop_weight)` seeds one node (`id = 0`, `level = subdivisions.max(0)`, `parent = None`), then fully subdivides until all nodes are level 0, returning the full [`RspHistory`](#subdivision-history). Leaf count depends on depth and how many ternary splits appear. The relative `RspGraph` stores no positions; the geometry lives beside it in each layer’s `RspPartition`, in the scale-free seed square.
+`generate_skeletal_rsp(dice, subdivisions, loop_weight, room_radius)` seeds one node (`id = 0`, `level = subdivisions.max(0)`, `parent = None`), then fully subdivides until all nodes are level 0, returning the full [`RspHistory`](#subdivision-history). Leaf count depends on depth and how many ternary splits appear. The relative `RspGraph` stores no positions; the geometry lives beside it in each layer’s `RspPartition`, in the scale-free seed square.
 
 ## Metric layout
 
 `layout_rsp_metric_2d(layer, config)` produces a derived `RspLayout` (the realized layer + stats) for pipeline and preview use. Every step preserves I1–I3:
 
-1. **Scale** the whole partition uniformly so the mean straight edge length equals `preferred_edge_length`.
+1. **Scale** the whole partition uniformly so the mean straight edge length equals the mean spring length (below).
 2. **Relax** node points from their cell centroids:
    - soft angle bands (force only outside `angle_tolerance`);
-   - length springs toward `preferred_edge_length`;
-   - soft repulsion within `min_separation`.
+   - length springs toward `r_a + r_b + preferred_pathway_length` (default 60), or `preferred_edge_length` when an endpoint has no radius;
+   - soft repulsion within `max(min_separation, r_a + r_b)`.
 3. **Clamp** after every step: each point moves toward its cell centroid until it is inside the cell shrunk to `CELL_CLAMP_SCALE` (0.8). That keeps it strictly inside its cell (I2).
 4. **Clearance:** scale up uniformly once more, only if needed. Afterwards node points are at least `min_separation` apart, and every node point is at least `min_separation / 2` from any edge drawing it is not part of. This is a hard guarantee, so drawn node markers of radius ≤ `min_separation / 2` never overlap each other or a foreign edge.
 
@@ -127,11 +142,13 @@ Stats report:
 - `clearance_scale`
 - `crossings` (validator conflicts; always 0)
 
-Defaults: `preferred_edge_length = 120`, `min_separation = 60` (preview markers are radius 27). The C ABI runs this layout when it builds an opaque `MargenRspGraph`. It exports positions through `margen_rsp_graph_bulk`, and cells and doorways through `margen_rsp_graph_geometry`.
+The layout does **not** scale further to fit every room in its cell. Doing so let one thin cell spread the whole map 1–4×. Skinning shrinks the few rooms whose cells are too thin instead ([rsp-skinning.md](rsp-skinning.md)).
+
+Defaults: `preferred_edge_length = 120`, `preferred_pathway_length = 60`, `min_separation = 60` (preview markers are radius 27). The C ABI runs this layout when it builds an opaque `MargenRspGraph`. It exports positions through `margen_rsp_graph_bulk`, and cells and doorways through `margen_rsp_graph_geometry`.
 
 ## C ABI
 
-- `margen_generate_rsp_skeletal(seed, subdivisions, loop_weight, out_handle)` → opaque `MargenRspGraph` (final layer only)
+- `margen_generate_rsp_skeletal(seed, subdivisions, loop_weight, out_handle)` → opaque `MargenRspGraph` (final layer only; default room radius range, radii not exported yet)
 - Bulk node ids, immediate parent ids (parallel; `UINT32_MAX` = no parent), constraints (`float angle`), and metric layout positions
 - `margen_rsp_graph_geometry`:
   - Doorways, parallel to constraints. Hosts draw `subject → doorway → reference`.

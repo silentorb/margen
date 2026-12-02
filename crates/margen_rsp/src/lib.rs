@@ -106,10 +106,48 @@ pub struct RspPartition {
 }
 
 /// One subdivision stage: the relative graph plus its partition.
+///
+/// `radii` holds the metric room radius (layout units) of every level-0 node, rolled when
+/// the node was created. Unlike the partition it is absolute: scaling the partition never
+/// changes it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspLayer {
 	pub graph: RspGraph,
 	pub partition: RspPartition,
+	pub radii: BTreeMap<RspNodeId, f64>,
+}
+
+/// Range room radii are rolled from (layout units, inclusive).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RspRoomRadius {
+	pub min: f64,
+	pub max: f64,
+}
+
+impl Default for RspRoomRadius {
+	fn default() -> Self {
+		Self {
+			min: 18.0,
+			max: 42.0,
+		}
+	}
+}
+
+impl RspRoomRadius {
+	/// Replace values that are not finite and positive with defaults and keep `max ≥ min`.
+	pub fn sanitize(self) -> Self {
+		let defaults = Self::default();
+		let positive = |value: f64, fallback: f64| {
+			if value.is_finite() && value > 0.0 {
+				value
+			} else {
+				fallback
+			}
+		};
+		let min = positive(self.min, defaults.min);
+		let max = positive(self.max, defaults.max.max(min)).max(min);
+		Self { min, max }
+	}
 }
 
 /// Subdivision snapshots: `[0]` is the pre-subdivision input, then one layer after each pass.
@@ -168,6 +206,90 @@ pub fn dot2(a: Vector2, b: Vector2) -> f32 {
 	a.x * b.x + a.y * b.y
 }
 
+/// Largest circle inside a convex counter-clockwise polygon: `(centre, radius)`.
+///
+/// This is the linear program "maximise r subject to every edge line being at least r
+/// away". It is bounded, so some optimum has three linearly independent active
+/// constraints; every circle tangent to three edge lines is tried and the largest
+/// feasible one kept. `None` only for a degenerate polygon.
+pub fn inscribed_circle(cell: &RspCell) -> Option<(RspPoint, f64)> {
+	// Edge lines as (unit inward normal n, offset c): distance of p is n·p − c.
+	let mut lines: Vec<(RspPoint, f64)> = Vec::new();
+	let n = cell.vertices.len();
+	for i in 0..n {
+		let a = cell.vertices[i];
+		let b = cell.vertices[(i + 1) % n];
+		let len = length_point(b - a);
+		if len == 0.0 {
+			continue;
+		}
+		let normal = RspPoint::new(-(b.y - a.y) / len, (b.x - a.x) / len);
+		let line = (normal, dot_point(normal, a));
+		// Collinear runs (doorway vertices) repeat the same line.
+		let duplicate = lines.iter().any(|(m, c)| {
+			cross_point(*m, normal).abs() <= 1e-12
+				&& dot_point(*m, normal) > 0.0
+				&& (c - line.1).abs() <= 1e-9 * len.max(1.0)
+		});
+		if !duplicate {
+			lines.push(line);
+		}
+	}
+	let distance = |p: RspPoint| {
+		lines
+			.iter()
+			.map(|(m, c)| dot_point(*m, p) - c)
+			.fold(f64::INFINITY, f64::min)
+	};
+	let mut best: Option<(RspPoint, f64)> = None;
+	for i in 0..lines.len() {
+		for j in (i + 1)..lines.len() {
+			for k in (j + 1)..lines.len() {
+				// Solve m·p − r = c for the three lines.
+				let rows = [lines[i], lines[j], lines[k]];
+				let Some((p, r)) = solve_tangent(rows) else {
+					continue;
+				};
+				if r <= 0.0 {
+					continue;
+				}
+				// Feasible when no other line is closer than r (relative slack for rounding).
+				let actual = distance(p);
+				if actual < r * (1.0 - 1e-9) {
+					continue;
+				}
+				if best.map_or(true, |(_, radius)| actual > radius) {
+					best = Some((p, actual));
+				}
+			}
+		}
+	}
+	best
+}
+
+fn solve_tangent(rows: [(RspPoint, f64); 3]) -> Option<(RspPoint, f64)> {
+	// [mx my -1] [x y r]^T = c, by Cramer's rule.
+	let det3 = |m: [[f64; 3]; 3]| {
+		m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+			- m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+			+ m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+	};
+	let a = rows.map(|(m, _)| [m.x, m.y, -1.0]);
+	let c = rows.map(|(_, c)| c);
+	let det = det3(a);
+	if det.abs() <= 1e-12 {
+		return None;
+	}
+	let column = |col: usize| {
+		let mut m = a;
+		for row in 0..3 {
+			m[row][col] = c[row];
+		}
+		det3(m) / det
+	};
+	Some((RspPoint::new(column(0), column(1)), column(2)))
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -218,5 +340,29 @@ mod tests {
 		assert!((graph.constraints[0].angle - FRAC_PI_2).abs() < 1e-5);
 		assert_eq!(graph.constraints[0].subject, a);
 		assert_eq!(graph.constraints[0].reference, b);
+	}
+
+	#[test]
+	fn inscribed_circle_of_right_triangle_and_rectangle() {
+		let triangle = RspCell {
+			vertices: vec![RspPoint::new(0.0, 0.0), RspPoint::new(4.0, 0.0), RspPoint::new(0.0, 3.0)],
+		};
+		let (center, radius) = inscribed_circle(&triangle).expect("circle");
+		assert!((radius - 1.0).abs() < 1e-12);
+		assert!(length_point(center - RspPoint::new(1.0, 1.0)) < 1e-12);
+
+		// Collinear extra vertex on the bottom edge must not change the answer.
+		let rectangle = RspCell {
+			vertices: vec![
+				RspPoint::new(0.0, 0.0),
+				RspPoint::new(1.5, 0.0),
+				RspPoint::new(4.0, 0.0),
+				RspPoint::new(4.0, 2.0),
+				RspPoint::new(0.0, 2.0),
+			],
+		};
+		let (center, radius) = inscribed_circle(&rectangle).expect("circle");
+		assert!((radius - 1.0).abs() < 1e-12);
+		assert!((center.y - 1.0).abs() < 1e-12 && center.x >= 1.0 && center.x <= 3.0);
 	}
 }

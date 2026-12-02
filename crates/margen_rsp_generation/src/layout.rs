@@ -6,7 +6,10 @@
 //! centroid, so points stay strictly inside their cells and the edge drawings
 //! (`subject → doorway → reference`) stay overlap-free.
 
-use margen_rsp::{length_point, RspCell, RspLayer, RspNodeId, RspPartition, RspPoint};
+use margen_rsp::{
+	length_point, RspCell, RspConstraint, RspLayer, RspNodeId, RspPartition,
+	RspPoint,
+};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
@@ -16,7 +19,11 @@ use crate::validate::{count_edge_conflicts, measure_clearance};
 /// Parameters for [`layout_rsp_metric_2d`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspLayoutConfig {
+	/// Preferred centre-to-centre edge length when an endpoint has no room radius.
 	pub preferred_edge_length: f32,
+	/// Preferred room-to-room clearance along an edge whose endpoints both have radii: the
+	/// edge's spring length is `r_a + r_b + preferred_pathway_length`.
+	pub preferred_pathway_length: f32,
 	/// Hard minimum distance between node points, and twice the hard minimum distance
 	/// from a node point to any edge drawing it is not part of. Enforced after relaxation
 	/// by uniform scaling (which preserves every partition invariant); also used as the
@@ -31,6 +38,7 @@ impl Default for RspLayoutConfig {
 		let preferred_edge_length = 120.0;
 		Self {
 			preferred_edge_length,
+			preferred_pathway_length: preferred_edge_length * 0.5,
 			min_separation: preferred_edge_length * 0.5,
 			angle_tolerance: 5.0_f32.to_radians(),
 			max_iterations: 250,
@@ -67,12 +75,23 @@ pub const CELL_CLAMP_SCALE: f64 = 0.8;
 /// Pipeline layout: scale the partition, then relax points inside their cells.
 pub fn layout_rsp_metric_2d(layer: &RspLayer, config: &RspLayoutConfig) -> RspLayout {
 	let preferred = f64::from(config.preferred_edge_length.max(1e-3));
+	let pathway = f64::from(config.preferred_pathway_length.max(0.0));
 	let min_sep = f64::from(config.min_separation.max(0.0));
 	let angle_tol = f64::from(config.angle_tolerance.max(0.0));
+	let radii = &layer.radii;
+	let target = |c: &RspConstraint| match (radii.get(&c.subject), radii.get(&c.reference)) {
+		(Some(a), Some(b)) => a + b + pathway,
+		_ => preferred,
+	};
+	let separation = |a: RspNodeId, b: RspNodeId| match (radii.get(&a), radii.get(&b)) {
+		(Some(ra), Some(rb)) => min_sep.max(ra + rb),
+		_ => min_sep,
+	};
 
 	let mut layer = RspLayer {
 		graph: layer.graph.clone(),
-		partition: scale_partition(&layer.partition, scale_factor(layer, preferred)),
+		partition: scale_partition(&layer.partition, scale_factor(layer, &target, preferred)),
+		radii: layer.radii.clone(),
 	};
 
 	let mut centers: BTreeMap<RspNodeId, RspPoint> = BTreeMap::new();
@@ -117,18 +136,19 @@ pub fn layout_rsp_metric_2d(layer: &RspLayer, config: &RspLayoutConfig) -> RspLa
 				add_force(&mut forces, constraint.reference, force);
 			}
 
-			let length_force = radial * ((dist - preferred) * LENGTH_STRENGTH);
+			let length_force = radial * ((dist - target(constraint)) * LENGTH_STRENGTH);
 			add_force(&mut forces, constraint.subject, length_force * -1.0);
 			add_force(&mut forces, constraint.reference, length_force);
 		}
 
-		if min_sep > 0.0 {
+		{
 			for i in 0..ids.len() {
 				for j in (i + 1)..ids.len() {
+					let sep = separation(ids[i], ids[j]);
 					let delta = positions[&ids[j]] - positions[&ids[i]];
 					let dist = length_point(delta);
-					if dist > 1e-12 && dist < min_sep {
-						let force = delta * ((min_sep - dist) * SEP_STRENGTH / dist);
+					if dist > 1e-12 && dist < sep {
+						let force = delta * ((sep - dist) * SEP_STRENGTH / dist);
 						add_force(&mut forces, ids[i], force * -1.0);
 						add_force(&mut forces, ids[j], force);
 					}
@@ -168,9 +188,9 @@ pub fn layout_rsp_metric_2d(layer: &RspLayer, config: &RspLayoutConfig) -> RspLa
 	RspLayout { layer, stats }
 }
 
-/// Uniform scale that makes the mean straight edge length `preferred`
+/// Uniform scale that makes the mean straight edge length the mean spring `target`
 /// (seed side `preferred` when there are no edges).
-fn scale_factor(layer: &RspLayer, preferred: f64) -> f64 {
+fn scale_factor(layer: &RspLayer, target: &dyn Fn(&RspConstraint) -> f64, preferred: f64) -> f64 {
 	let points = &layer.partition.points;
 	let lengths: Vec<f64> = layer
 		.graph
@@ -179,8 +199,10 @@ fn scale_factor(layer: &RspLayer, preferred: f64) -> f64 {
 		.filter_map(|c| Some(length_point(*points.get(&c.subject)? - *points.get(&c.reference)?)))
 		.collect();
 	let mean = lengths.iter().sum::<f64>() / lengths.len().max(1) as f64;
+	let mean_target = layer.graph.constraints.iter().map(target).sum::<f64>()
+		/ layer.graph.constraints.len().max(1) as f64;
 	if mean > 0.0 {
-		preferred / mean
+		mean_target / mean
 	} else {
 		preferred
 	}

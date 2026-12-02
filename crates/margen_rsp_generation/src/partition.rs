@@ -92,6 +92,154 @@ pub fn clamp_into_cell(point: RspPoint, center: RspPoint, shrunk: &RspCell) -> R
 	center + (point - center) * t
 }
 
+/// Part of a convex counter-clockwise polygon on the side `dot(normal, p − origin) ≥ 0`
+/// (convex, counter-clockwise; empty when nothing remains).
+pub fn clip_half_plane(polygon: &[RspPoint], origin: RspPoint, normal: RspPoint) -> Vec<RspPoint> {
+	let n = polygon.len();
+	let mut out = Vec::with_capacity(n + 1);
+	for i in 0..n {
+		let a = polygon[i];
+		let b = polygon[(i + 1) % n];
+		let sa = dot_point(normal, a - origin);
+		let sb = dot_point(normal, b - origin);
+		if sa >= 0.0 {
+			out.push(a);
+		}
+		if (sa >= 0.0) != (sb >= 0.0) {
+			out.push(a + (b - a) * (sa / (sa - sb)));
+		}
+	}
+	out
+}
+
+/// Signed area of a counter-clockwise vertex list.
+fn area_of(vertices: &[RspPoint]) -> f64 {
+	let n = vertices.len();
+	if n < 3 {
+		return 0.0;
+	}
+	let origin = vertices[0];
+	let mut twice = 0.0;
+	for i in 1..n - 1 {
+		twice += cross_point(vertices[i] - origin, vertices[i + 1] - origin);
+	}
+	0.5 * twice
+}
+
+/// Area of the convex `cell` inside the wedge swept counter-clockwise from `from` to `to`
+/// (unit directions from the interior `center`, at most π apart).
+pub fn wedge_area(cell: &RspCell, center: RspPoint, from: RspPoint, to: RspPoint) -> f64 {
+	// Left of `from` and right of `to`.
+	let left = clip_half_plane(&cell.vertices, center, RspPoint::new(-from.y, from.x));
+	area_of(&clip_half_plane(&left, center, RspPoint::new(to.y, -to.x)))
+}
+
+/// Area shares for children weighted `weights`, blended toward equal shares just enough
+/// that every share lies in `[lo, hi]` (`lo ≤ 1/n ≤ hi`).
+pub fn clamped_shares(weights: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+	let n = weights.len() as f64;
+	let equal = 1.0 / n;
+	let total: f64 = weights.iter().sum();
+	let raw: Vec<f64> = if total.is_finite() && total > 0.0 {
+		weights.iter().map(|w| w / total).collect()
+	} else {
+		vec![equal; weights.len()]
+	};
+	// Largest λ in [0, 1] with equal + λ·(raw − equal) inside [lo, hi] for every child.
+	let mut lambda = 1.0f64;
+	for share in &raw {
+		let delta = share - equal;
+		if delta > 0.0 {
+			lambda = lambda.min((hi - equal) / delta);
+		} else if delta < 0.0 {
+			lambda = lambda.min((lo - equal) / delta);
+		}
+	}
+	let lambda = lambda.clamp(0.0, 1.0);
+	raw.iter().map(|share| equal + lambda * (share - equal)).collect()
+}
+
+/// Bisection steps for area-matching cuts (well below `f64` resolution of the share).
+const AREA_BISECTION_STEPS: u32 = 80;
+
+/// Point on the line `{p : dot(u⊥, p) = offset}` (direction `u`, normal `u⊥ = (−u.y, u.x)`)
+/// halfway along its chord through the convex `cell`, whose left side (the `u⊥` side)
+/// holds `share` of the cell area. `share` must be in `(0, 1)`.
+pub fn weighted_chord_midpoint(cell: &RspCell, u: RspPoint, share: f64) -> RspPoint {
+	let normal = RspPoint::new(-u.y, u.x);
+	let total = polygon_area(cell);
+	let (mut low, mut high) = cell
+		.vertices
+		.iter()
+		.map(|v| dot_point(normal, *v))
+		.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
+	let left_area = |offset: f64| {
+		area_of(&clip_half_plane(&cell.vertices, normal * offset, normal))
+	};
+	// Left area falls from `total` to 0 as the offset rises.
+	for _ in 0..AREA_BISECTION_STEPS {
+		let mid = 0.5 * (low + high);
+		if left_area(mid) > share * total {
+			low = mid;
+		} else {
+			high = mid;
+		}
+	}
+	let offset = 0.5 * (low + high);
+	// Chord endpoints: where the boundary crosses the line.
+	let n = cell.vertices.len();
+	let (mut t_min, mut t_max) = (f64::INFINITY, f64::NEG_INFINITY);
+	for i in 0..n {
+		let a = cell.vertices[i];
+		let b = cell.vertices[(i + 1) % n];
+		let sa = dot_point(normal, a) - offset;
+		let sb = dot_point(normal, b) - offset;
+		if (sa >= 0.0) != (sb >= 0.0) {
+			let p = a + (b - a) * (sa / (sa - sb));
+			let t = dot_point(u, p);
+			t_min = t_min.min(t);
+			t_max = t_max.max(t);
+		}
+	}
+	assert!(
+		t_min < t_max,
+		"an area-splitting line strictly inside the cell crosses its boundary twice"
+	);
+	normal * offset + u * (0.5 * (t_min + t_max))
+}
+
+/// Ray directions from the interior `center` for a three-way split whose wedges (ray `k`
+/// to ray `k + 1`, counter-clockwise) hold `shares` of the cell area, starting at angle
+/// `base`. Each share must be below 4/9 when `center` is the centroid: any half-plane
+/// through the centroid holds at least 4/9 of the area (Grünbaum), so every wedge then
+/// spans less than π.
+pub fn weighted_ternary_directions(
+	cell: &RspCell,
+	center: RspPoint,
+	base: f64,
+	shares: [f64; 3],
+) -> [RspPoint; 3] {
+	let total = polygon_area(cell);
+	let unit = |angle: f64| RspPoint::new(angle.cos(), angle.sin());
+	// Angle after `start` (within π, and before `limit`) whose wedge holds `share`.
+	let solve = |start: f64, limit: f64, share: f64| {
+		let (mut low, mut high) = (start, limit.min(start + std::f64::consts::PI));
+		for _ in 0..AREA_BISECTION_STEPS {
+			let mid = 0.5 * (low + high);
+			if wedge_area(cell, center, unit(start), unit(mid)) < share * total {
+				low = mid;
+			} else {
+				high = mid;
+			}
+		}
+		0.5 * (low + high)
+	};
+	let end = base + std::f64::consts::TAU;
+	let first = solve(base, end, shares[0]);
+	let second = solve(first, end, shares[1]);
+	[unit(base), unit(first), unit(second)]
+}
+
 /// Result of [`split_by_rays`].
 pub struct RaySplit {
 	/// Child `k` is the wedge from ray `k` to ray `k + 1` (counter-clockwise).
@@ -305,6 +453,56 @@ mod tests {
 		);
 		assert!(split.cells[0].vertices.contains(&P::new(0.5, 0.0)));
 		assert!(split.cells[1].vertices.contains(&P::new(0.5, 0.0)));
+	}
+
+	#[test]
+	fn clamped_shares_blend_toward_equal() {
+		let shares = clamped_shares(&[1.0, 1.0], 0.2, 0.8);
+		assert_eq!(shares, vec![0.5, 0.5]);
+		let shares = clamped_shares(&[1.0, 99.0], 0.2, 0.8);
+		assert!((shares[0] - 0.2).abs() < 1e-12 && (shares[1] - 0.8).abs() < 1e-12);
+		let shares = clamped_shares(&[1.0, 2.0, 30.0], 0.2, 0.4);
+		assert!(shares.iter().all(|s| *s >= 0.2 - 1e-12 && *s <= 0.4 + 1e-12));
+		assert!((shares.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+		assert!(shares[0] < shares[1] && shares[1] < shares[2]);
+	}
+
+	#[test]
+	fn weighted_binary_chord_hits_share() {
+		let cell = RspCell {
+			vertices: vec![P::new(0.0, 0.0), P::new(3.0, 0.0), P::new(4.0, 2.0), P::new(0.5, 3.0)],
+		};
+		let total = polygon_area(&cell);
+		for (angle, share) in [(0.3, 0.25), (2.0, 0.7), (4.0, 0.5)] {
+			let u = unit(angle);
+			let mid = weighted_chord_midpoint(&cell, u, share);
+			let split = split_by_rays(&cell, mid, &[u, u * -1.0], &[false, false]);
+			assert!((polygon_area(&split.cells[0]) - share * total).abs() < 1e-9 * total);
+			assert!((polygon_area(&split.cells[1]) - (1.0 - share) * total).abs() < 1e-9 * total);
+		}
+	}
+
+	#[test]
+	fn weighted_ternary_wedges_hit_shares_and_stay_convex() {
+		let cell = RspCell {
+			vertices: vec![P::new(0.0, 0.0), P::new(5.0, 0.0), P::new(5.0, 1.0), P::new(0.0, 2.0)],
+		};
+		let center = polygon_centroid(&cell);
+		let total = polygon_area(&cell);
+		for (base, shares) in [(0.0, [0.2, 0.4, 0.4]), (1.7, [0.4, 0.2, 0.4]), (4.0, [0.3, 0.3, 0.4])] {
+			let dirs = weighted_ternary_directions(&cell, center, base, shares);
+			let split = split_by_rays(&cell, center, &dirs, &[true, true, true]);
+			for (k, child) in split.cells.iter().enumerate() {
+				assert!((polygon_area(child) - shares[k] * total).abs() < 1e-9 * total);
+				let n = child.vertices.len();
+				for i in 0..n {
+					let a = child.vertices[i];
+					let b = child.vertices[(i + 1) % n];
+					let c = child.vertices[(i + 2) % n];
+					assert!(cross_point(b - a, c - b) >= -1e-12, "wedge {k} not convex");
+				}
+			}
+		}
 	}
 
 	#[test]

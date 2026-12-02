@@ -9,14 +9,16 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use margen_rsp::{cross_point, dot_point, length_point, RspCell, RspLayer, RspNodeId, RspPoint};
+use margen_rsp::{
+	cross_point, dot_point, inscribed_circle, length_point, RspCell, RspLayer, RspNodeId, RspPoint,
+};
 
 use crate::walls::{
 	insert_boundary_vertex, shared_wall, slot_interval, snap_to_vertex, wall_param, wall_point,
 };
 use crate::{
-	RspFloorPiece, RspFloorPlan, RspPieceKind, RspRoom, RspSkinBlocker, RspSkinConfig,
-	RspSkinError, MAX_SKIN_SCALE,
+	RspComposite, RspFloorPiece, RspFloorPlan, RspLink, RspPieceKind, RspRoom, RspSkinBlocker,
+	RspSkinConfig, RspSkinError, MAX_SKIN_SCALE,
 };
 
 /// Bisection steps after the doubling search has bracketed the smallest fitting scale.
@@ -25,17 +27,81 @@ const BISECTION_STEPS: u32 = 8;
 /// Relative tolerance (fraction of the layout diagonal) for on-wall tests.
 const RELATIVE_EPS: f64 = 1e-9;
 
-/// Smallest scale `s ≥ 1` (up to bisection precision) at which every footprint fits.
+/// Smallest scale `s ≥ 1` (up to bisection precision) at which every footprint fits, with
+/// close rooms merged into composites.
 ///
 /// Node points are first moved to the centres of their cells' largest inscribed circles
 /// ([`center_rooms`]), which gives every room the most space its cell allows.
+///
+/// Composites take two fits. The first gives every constraint a plain pathway. Each cell
+/// pair whose room circles are then at most `composite_threshold` apart is merged
+/// ([`composite_links`]), and the layer is fitted again with those pathways widened into
+/// necks. The second fit can only need a larger scale, so merged pairs may end up a little
+/// farther apart than the threshold; they stay merged.
 pub fn fit_floor_plan(
 	layer: &RspLayer,
 	config: &RspSkinConfig,
 ) -> Result<RspFloorPlan, RspSkinError> {
 	let centered = center_rooms(layer)?;
-	let layer = &centered;
-	let mut blocker = match fit_floor_plan_at_scale(layer, config, 1.0)? {
+	let plain = vec![RspLink::Pathway; layer.graph.constraints.len()];
+	let first = fit_floor_plan_with(&centered, config, &plain)?;
+	let links = composite_links(&first, config);
+	if links == plain {
+		return Ok(first);
+	}
+	fit_floor_plan_with(&centered, config, &links)
+}
+
+/// How each constraint is realised when the rooms of `plan` are measured against
+/// `config.composite_threshold`.
+///
+/// For every merged cell pair the lowest constraint becomes a [`RspLink::Neck`] of width
+/// `max(pathway_width, composite_width_ratio · 2·min(r_a, r_b))` (rolled radii); any other
+/// constraint between the same pair is [`RspLink::Absorbed`] by it.
+pub fn composite_links(plan: &RspFloorPlan, config: &RspSkinConfig) -> Vec<RspLink> {
+	let constraints = &plan.layer.graph.constraints;
+	let mut links = vec![RspLink::Pathway; constraints.len()];
+	let threshold = f64::from(config.composite_threshold);
+	if !(threshold > 0.0) {
+		return links;
+	}
+	let rooms: BTreeMap<RspNodeId, &RspRoom> = plan.rooms.iter().map(|r| (r.node, r)).collect();
+	let ratio = f64::from(config.composite_width_ratio);
+	let width = f64::from(config.pathway_width);
+	let mut seen: BTreeMap<(RspNodeId, RspNodeId), usize> = BTreeMap::new();
+	for (index, c) in constraints.iter().enumerate() {
+		let key = (c.subject.min(c.reference), c.subject.max(c.reference));
+		if let Some(neck) = seen.get(&key) {
+			if matches!(links[*neck], RspLink::Neck { .. }) {
+				links[index] = RspLink::Absorbed;
+			}
+			continue;
+		}
+		seen.insert(key, index);
+		let (Some(a), Some(b)) = (rooms.get(&key.0), rooms.get(&key.1)) else {
+			continue;
+		};
+		let gap = length_point(a.center - b.center) - a.radius - b.radius;
+		if gap <= threshold {
+			let rolled = |node: RspNodeId| plan.layer.radii.get(&node).copied().unwrap_or(0.0);
+			let smaller = rolled(key.0).min(rolled(key.1));
+			links[index] = RspLink::Neck {
+				width: width.max(ratio * 2.0 * smaller),
+			};
+		}
+	}
+	links
+}
+
+/// [`fit_floor_plan`] for fixed `links` on an already centred layer: the smallest fitting
+/// scale `s ≥ 1`.
+pub fn fit_floor_plan_with(
+	layer: &RspLayer,
+	config: &RspSkinConfig,
+	links: &[RspLink],
+) -> Result<RspFloorPlan, RspSkinError> {
+	let fit = |scale: f64| fit_floor_plan_at_scale(layer, config, links, scale);
+	let mut blocker = match fit(1.0)? {
 		Ok(plan) => return Ok(plan),
 		Err(blocker) => blocker,
 	};
@@ -45,7 +111,7 @@ pub fn fit_floor_plan(
 		if high > MAX_SKIN_SCALE {
 			return Err(RspSkinError::ScaleLimit { blocker });
 		}
-		match fit_floor_plan_at_scale(layer, config, high)? {
+		match fit(high)? {
 			Ok(plan) => break plan,
 			Err(next) => {
 				blocker = next;
@@ -56,7 +122,7 @@ pub fn fit_floor_plan(
 	};
 	for _ in 0..BISECTION_STEPS {
 		let mid = 0.5 * (low + high);
-		match fit_floor_plan_at_scale(layer, config, mid)? {
+		match fit(mid)? {
 			Ok(plan) => {
 				best = plan;
 				high = mid;
@@ -86,101 +152,19 @@ pub fn center_rooms(layer: &RspLayer) -> Result<RspLayer, RspSkinError> {
 	Ok(centered)
 }
 
-/// Largest circle inside a convex counter-clockwise polygon: `(centre, radius)`.
-///
-/// This is the linear program "maximise r subject to every edge line being at least r
-/// away". It is bounded, so some optimum has three linearly independent active
-/// constraints; every circle tangent to three edge lines is tried and the largest
-/// feasible one kept. `None` only for a degenerate polygon.
-pub fn inscribed_circle(cell: &RspCell) -> Option<(RspPoint, f64)> {
-	// Edge lines as (unit inward normal n, offset c): distance of p is n·p − c.
-	let mut lines: Vec<(RspPoint, f64)> = Vec::new();
-	let n = cell.vertices.len();
-	for i in 0..n {
-		let a = cell.vertices[i];
-		let b = cell.vertices[(i + 1) % n];
-		let len = length_point(b - a);
-		if len == 0.0 {
-			continue;
-		}
-		let normal = RspPoint::new(-(b.y - a.y) / len, (b.x - a.x) / len);
-		let line = (normal, dot_point(normal, a));
-		// Collinear runs (doorway vertices) repeat the same line.
-		let duplicate = lines.iter().any(|(m, c)| {
-			cross_point(*m, normal).abs() <= 1e-12
-				&& dot_point(*m, normal) > 0.0
-				&& (c - line.1).abs() <= 1e-9 * len.max(1.0)
-		});
-		if !duplicate {
-			lines.push(line);
-		}
-	}
-	let distance = |p: RspPoint| {
-		lines
-			.iter()
-			.map(|(m, c)| dot_point(*m, p) - c)
-			.fold(f64::INFINITY, f64::min)
-	};
-	let mut best: Option<(RspPoint, f64)> = None;
-	for i in 0..lines.len() {
-		for j in (i + 1)..lines.len() {
-			for k in (j + 1)..lines.len() {
-				// Solve m·p − r = c for the three lines.
-				let rows = [lines[i], lines[j], lines[k]];
-				let Some((p, r)) = solve_tangent(rows) else {
-					continue;
-				};
-				if r <= 0.0 {
-					continue;
-				}
-				// Feasible when no other line is closer than r (relative slack for rounding).
-				let actual = distance(p);
-				if actual < r * (1.0 - 1e-9) {
-					continue;
-				}
-				if best.map_or(true, |(_, radius)| actual > radius) {
-					best = Some((p, actual));
-				}
-			}
-		}
-	}
-	best
-}
-
-fn solve_tangent(rows: [(RspPoint, f64); 3]) -> Option<(RspPoint, f64)> {
-	// [mx my -1] [x y r]^T = c, by Cramer's rule.
-	let det3 = |m: [[f64; 3]; 3]| {
-		m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-			- m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-			+ m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-	};
-	let a = rows.map(|(m, _)| [m.x, m.y, -1.0]);
-	let c = rows.map(|(_, c)| c);
-	let det = det3(a);
-	if det.abs() <= 1e-12 {
-		return None;
-	}
-	let column = |col: usize| {
-		let mut m = a;
-		for row in 0..3 {
-			m[row][col] = c[row];
-		}
-		det3(m) / det
-	};
-	Some((RspPoint::new(column(0), column(1)), column(2)))
-}
-
-/// One door: the middle `pathway_width` of a constraint's slot on its shared wall.
+/// One door: the middle `width` of a constraint's slot on its shared wall.
 #[derive(Clone, Copy)]
 struct Door {
 	center: RspPoint,
 	ends: [RspPoint; 2],
+	width: f64,
 }
 
-/// A pathway leaving a room, seen from the room centre.
+/// A pathway (or neck) leaving a room, seen from the room centre.
 struct Exit {
 	constraint: usize,
 	door: Door,
+	neck: bool,
 	/// Direction of the door centre.
 	theta: f64,
 	/// Angular extent of the door (`lo ≤ theta ≤ hi`, unwrapped around `theta`).
@@ -190,27 +174,42 @@ struct Exit {
 
 /// Build footprints at `scale`. The outer error is scale-independent; the inner one names
 /// the margin that fails at this scale.
+///
+/// `links` (parallel to the constraints) says how each constraint is realised; its widths
+/// are in layout units like the config. Room radii come from `layer.radii` and, unlike the
+/// partition, are not scaled.
 pub fn fit_floor_plan_at_scale(
 	layer: &RspLayer,
 	config: &RspSkinConfig,
+	links: &[RspLink],
 	scale: f64,
 ) -> Result<Result<RspFloorPlan, RspSkinBlocker>, RspSkinError> {
+	assert_eq!(links.len(), layer.graph.constraints.len(), "one link per constraint");
 	for id in layer.graph.nodes.keys() {
 		if !layer.partition.cells.contains_key(id) || !layer.partition.points.contains_key(id) {
 			return Err(RspSkinError::MissingGeometry(*id));
 		}
+		if !layer.radii.contains_key(id) {
+			return Err(RspSkinError::MissingRadius(*id));
+		}
 	}
 	let mut scaled = scale_layer(layer, scale);
 	let eps = tolerance(&scaled);
-	let width = f64::from(config.pathway_width);
 	let gap = f64::from(config.gap);
+	let widths: Vec<Option<f64>> = links
+		.iter()
+		.map(|link| link.width(config.pathway_width))
+		.collect();
 
-	let doors = match place_doors(&scaled, width, gap)? {
+	let doors = match place_doors(&scaled, &widths, gap)? {
 		Ok(doors) => doors,
 		Err(blocker) => return Ok(Err(blocker)),
 	};
 	let mut doors = doors;
 	for (index, door) in doors.iter_mut().enumerate() {
+		let Some(door) = door else {
+			continue;
+		};
 		let constraint = scaled.graph.constraints[index];
 		let cells = &scaled.partition.cells;
 		door.center = snap_to_vertex(
@@ -234,12 +233,16 @@ pub fn fit_floor_plan_at_scale(
 	let mut exits: BTreeMap<RspNodeId, Vec<Exit>> =
 		scaled.graph.nodes.keys().map(|id| (*id, Vec::new())).collect();
 	for (index, constraint) in scaled.graph.constraints.iter().enumerate() {
+		let Some(door) = doors[index] else {
+			continue;
+		};
+		let neck = matches!(links[index], RspLink::Neck { .. });
 		for node in [constraint.subject, constraint.reference] {
 			let center = scaled.partition.points[&node];
 			exits
 				.get_mut(&node)
 				.expect("every constraint endpoint is a node")
-				.push(exit_from(center, index, doors[index]));
+				.push(exit_from(center, index, door, neck));
 		}
 	}
 
@@ -248,8 +251,9 @@ pub fn fit_floor_plan_at_scale(
 	for (node, mut node_exits) in exits {
 		let center = scaled.partition.points[&node];
 		let cell = &scaled.partition.cells[&node];
+		let rolled = scaled.radii[&node];
 		node_exits.sort_by(|a, b| a.theta.total_cmp(&b.theta).then(a.constraint.cmp(&b.constraint)));
-		match fit_room(node, center, cell, &node_exits, config) {
+		match fit_room(node, center, cell, rolled, &node_exits, config) {
 			Ok((room, room_piece, pathway_pieces)) => {
 				rooms.push(room);
 				pieces.push(room_piece);
@@ -259,23 +263,95 @@ pub fn fit_floor_plan_at_scale(
 		}
 	}
 
+	let composites = assign_groups(&scaled, links, &mut pieces);
 	Ok(Ok(RspFloorPlan {
 		layer: scaled,
 		scale,
 		rooms,
 		pieces,
+		composites,
 	}))
 }
 
-/// Door for every constraint: shared walls split into equal slots per cell pair.
+/// Union the endpoints of every neck, set each piece's `group` to the composite of the
+/// room it belongs to (lowest node id), and list the composites of two or more rooms.
+fn assign_groups(
+	layer: &RspLayer,
+	links: &[RspLink],
+	pieces: &mut [RspFloorPiece],
+) -> Vec<RspComposite> {
+	let mut parent: BTreeMap<RspNodeId, RspNodeId> =
+		layer.graph.nodes.keys().map(|id| (*id, *id)).collect();
+	fn find(parent: &mut BTreeMap<RspNodeId, RspNodeId>, id: RspNodeId) -> RspNodeId {
+		let mut root = id;
+		while parent[&root] != root {
+			root = parent[&root];
+		}
+		let mut walk = id;
+		while parent[&walk] != root {
+			let next = parent[&walk];
+			parent.insert(walk, root);
+			walk = next;
+		}
+		root
+	}
+	for (c, link) in layer.graph.constraints.iter().zip(links) {
+		if matches!(link, RspLink::Neck { .. }) {
+			let a = find(&mut parent, c.subject);
+			let b = find(&mut parent, c.reference);
+			// The lowest id is the root, so it names the composite.
+			parent.insert(a.max(b), a.min(b));
+		}
+	}
+	let mut composites: BTreeMap<RspNodeId, RspComposite> = BTreeMap::new();
+	for id in layer.graph.nodes.keys().copied().collect::<Vec<_>>() {
+		let root = find(&mut parent, id);
+		composites
+			.entry(root)
+			.or_insert_with(|| RspComposite {
+				id: root,
+				nodes: Vec::new(),
+				constraints: Vec::new(),
+			})
+			.nodes
+			.push(id);
+	}
+	for (index, (c, link)) in layer.graph.constraints.iter().zip(links).enumerate() {
+		if !matches!(link, RspLink::Pathway) {
+			let root = find(&mut parent, c.subject);
+			composites
+				.get_mut(&root)
+				.expect("every root is listed")
+				.constraints
+				.push(index);
+		}
+	}
+	for piece in pieces.iter_mut() {
+		let node = match piece.kind {
+			RspPieceKind::Room(node) => node,
+			RspPieceKind::Pathway { node, .. } | RspPieceKind::Neck { node, .. } => node,
+		};
+		piece.group = find(&mut parent, node);
+	}
+	composites
+		.into_values()
+		.filter(|composite| composite.nodes.len() > 1)
+		.collect()
+}
+
+/// Door for every realised constraint (`widths[i]` is `None` when absorbed): shared walls
+/// split into equal slots per cell pair, each door the middle `widths[i]` of its slot.
 fn place_doors(
 	layer: &RspLayer,
-	width: f64,
+	widths: &[Option<f64>],
 	gap: f64,
-) -> Result<Result<Vec<Door>, RspSkinBlocker>, RspSkinError> {
+) -> Result<Result<Vec<Option<Door>>, RspSkinBlocker>, RspSkinError> {
 	let constraints = &layer.graph.constraints;
 	let mut pairs: BTreeMap<(RspNodeId, RspNodeId), Vec<usize>> = BTreeMap::new();
 	for (index, c) in constraints.iter().enumerate() {
+		if widths[index].is_none() {
+			continue;
+		}
 		let key = (c.subject.min(c.reference), c.subject.max(c.reference));
 		pairs.entry(key).or_default().push(index);
 	}
@@ -295,12 +371,14 @@ fn place_doors(
 			tx.total_cmp(&ty).then(x.cmp(y))
 		});
 		for (rank, index) in members.iter().enumerate() {
+			let width = widths[*index].expect("only realised constraints get slots");
 			let (start, end) = slot_interval(&wall, rank, members.len());
 			if end - start < width + 2.0 * gap {
 				return Ok(Err(RspSkinBlocker::SlotTooShort { constraint: *index }));
 			}
 			let mid = 0.5 * (start + end);
 			doors[*index] = Some(Door {
+				width,
 				center: wall_point(&wall, mid),
 				ends: [
 					wall_point(&wall, mid - 0.5 * width),
@@ -309,13 +387,10 @@ fn place_doors(
 			});
 		}
 	}
-	Ok(Ok(doors
-		.into_iter()
-		.map(|door| door.expect("every constraint belongs to a pair"))
-		.collect()))
+	Ok(Ok(doors))
 }
 
-fn exit_from(center: RspPoint, constraint: usize, door: Door) -> Exit {
+fn exit_from(center: RspPoint, constraint: usize, door: Door, neck: bool) -> Exit {
 	let theta = direction_angle(door.center - center);
 	let offsets = door
 		.ends
@@ -323,6 +398,7 @@ fn exit_from(center: RspPoint, constraint: usize, door: Door) -> Exit {
 	Exit {
 		constraint,
 		door,
+		neck,
 		theta,
 		lo: theta + offsets[0].min(offsets[1]),
 		hi: theta + offsets[0].max(offsets[1]),
@@ -330,35 +406,40 @@ fn exit_from(center: RspPoint, constraint: usize, door: Door) -> Exit {
 }
 
 /// Room circle, room polygon and the half-pathways leaving it, or the failing margin.
+///
+/// The radius is the rolled radius, grown where the exits need a larger circle for their
+/// sides and shrunk where the cell cannot hold it with `gap` to spare:
+/// `R = max(R_req, min(rolled, d − gap))`. Only `R_req` itself must fit the cell.
 fn fit_room(
 	node: RspNodeId,
 	center: RspPoint,
 	cell: &RspCell,
+	rolled: f64,
 	exits: &[Exit],
 	config: &RspSkinConfig,
 ) -> Result<(RspRoom, RspFloorPiece, Vec<RspFloorPiece>), RspSkinBlocker> {
-	let width = f64::from(config.pathway_width);
 	let gap = f64::from(config.gap);
 	let angular_gap = f64::from(config.angular_gap);
 	let step = TAU / f64::from(config.target_sides.max(3));
 
 	let sectors = exit_sectors(exits, angular_gap).ok_or(RspSkinBlocker::DoorsTooClose { node })?;
 
-	// Smallest radius whose side of width `w` fits every sector.
-	let half_angle_cap = sectors
+	// Smallest radius whose side of width `w_e` fits every exit's sector; a side of width
+	// `w` needs a circle of radius above `w / 2`.
+	let required = exits
 		.iter()
-		.map(|(lo, hi)| 0.5 * (hi - lo))
-		.fold(FRAC_PI_2, f64::min);
-	let required = f64::from(config.room_min_radius).max(0.5 * width / half_angle_cap.sin());
+		.zip(&sectors)
+		.map(|(exit, (lo, hi))| 0.5 * exit.door.width / (0.5 * (hi - lo)).min(FRAC_PI_2).sin())
+		.fold(0.51 * f64::from(config.pathway_width), f64::max);
 	let available = boundary_distance(cell, center) - gap;
-	let radius = required.max(f64::from(config.room_preferred_radius).min(available));
+	let radius = required.max(rolled.min(available));
 	if radius > available {
 		return Err(RspSkinBlocker::RoomTooLarge { node });
 	}
-	let half_angle = (0.5 * width / radius).asin();
 
 	let mut faces = Vec::with_capacity(exits.len());
 	for (exit, (lo, hi)) in exits.iter().zip(&sectors) {
+		let half_angle = (0.5 * exit.door.width / radius).asin();
 		let phi = if lo + half_angle <= hi - half_angle {
 			exit.theta.clamp(lo + half_angle, hi - half_angle)
 		} else {
@@ -381,7 +462,7 @@ fn fit_room(
 				constraint: exit.constraint,
 			});
 		}
-		faces.push(phi);
+		faces.push(Face { phi, half_angle });
 	}
 
 	let room = RspRoom {
@@ -389,7 +470,7 @@ fn fit_room(
 		center,
 		radius,
 	};
-	let (room_piece, face_points) = room_polygon(&room, &faces, half_angle, step);
+	let (room_piece, face_points) = room_polygon(&room, &faces, step);
 	let mut pathways = Vec::with_capacity(exits.len());
 	for (exit, [minus, plus]) in exits.iter().zip(face_points) {
 		let polygon = pathway_quad(plus, minus, exit.door.ends).ok_or(
@@ -398,16 +479,26 @@ fn fit_room(
 				constraint: exit.constraint,
 			},
 		)?;
+		let constraint = exit.constraint;
 		pathways.push(RspFloorPiece {
-			kind: RspPieceKind::Pathway {
-				constraint: exit.constraint,
-				node,
+			kind: if exit.neck {
+				RspPieceKind::Neck { constraint, node }
+			} else {
+				RspPieceKind::Pathway { constraint, node }
 			},
 			polygon,
 			joins: vec![0, 2],
+			group: node,
 		});
 	}
 	Ok((room, room_piece, pathways))
+}
+
+/// A room side: the chord `phi ± half_angle` of the room circle.
+#[derive(Clone, Copy, Debug)]
+struct Face {
+	phi: f64,
+	half_angle: f64,
 }
 
 /// Angular sector `(lo, hi)` reserved for each exit (sorted by `theta`): the circle is cut
@@ -443,13 +534,12 @@ fn exit_sectors(exits: &[Exit], angular_gap: f64) -> Option<Vec<(f64, f64)>> {
 	)
 }
 
-/// Room outline on its circle: every face is the chord `phi ± half_angle` (width exactly
-/// `pathway_width`, perpendicular to `phi`), and arc points fill the gaps at most `step`
+/// Room outline on its circle: every face is the chord `phi ± half_angle` (exactly as wide
+/// as its door, perpendicular to `phi`), and arc points fill the gaps at most `step`
 /// apart. Returns the piece and each face's `[minus, plus]` endpoints.
 fn room_polygon(
 	room: &RspRoom,
-	faces: &[f64],
-	half_angle: f64,
+	faces: &[Face],
 	step: f64,
 ) -> (RspFloorPiece, Vec<[RspPoint; 2]>) {
 	let on_circle = |angle: f64| room.center + unit(angle) * room.radius;
@@ -460,7 +550,8 @@ fn room_polygon(
 		let sides = (TAU / step).round() as usize;
 		polygon.extend((0..sides).map(|k| on_circle(TAU * k as f64 / sides as f64)));
 	}
-	for (i, phi) in faces.iter().enumerate() {
+	for (i, face) in faces.iter().enumerate() {
+		let (phi, half_angle) = (face.phi, face.half_angle);
 		let minus = on_circle(phi - half_angle);
 		let plus = on_circle(phi + half_angle);
 		joins.push(polygon.len());
@@ -470,9 +561,9 @@ fn room_polygon(
 
 		let gap_start = phi + half_angle;
 		let gap_end = if i + 1 < faces.len() {
-			faces[i + 1] - half_angle
+			faces[i + 1].phi - faces[i + 1].half_angle
 		} else {
-			faces[0] - half_angle + TAU
+			faces[0].phi - faces[0].half_angle + TAU
 		};
 		let span = gap_end - gap_start;
 		let fill = ((span / step).ceil() as usize).saturating_sub(1);
@@ -485,6 +576,7 @@ fn room_polygon(
 			kind: RspPieceKind::Room(room.node),
 			polygon,
 			joins,
+			group: room.node,
 		},
 		face_points,
 	)
@@ -578,35 +670,13 @@ mod tests {
 			door: Door {
 				center: unit(theta),
 				ends: [unit(theta - half), unit(theta + half)],
+				width: 2.0 * half.sin(),
 			},
+			neck: false,
 			theta,
 			lo: theta - half,
 			hi: theta + half,
 		}
-	}
-
-	#[test]
-	fn inscribed_circle_of_right_triangle_and_rectangle() {
-		let triangle = RspCell {
-			vertices: vec![RspPoint::new(0.0, 0.0), RspPoint::new(4.0, 0.0), RspPoint::new(0.0, 3.0)],
-		};
-		let (center, radius) = inscribed_circle(&triangle).expect("circle");
-		assert!((radius - 1.0).abs() < 1e-12);
-		assert!(length_point(center - RspPoint::new(1.0, 1.0)) < 1e-12);
-
-		// Collinear extra vertex on the bottom edge must not change the answer.
-		let rectangle = RspCell {
-			vertices: vec![
-				RspPoint::new(0.0, 0.0),
-				RspPoint::new(1.5, 0.0),
-				RspPoint::new(4.0, 0.0),
-				RspPoint::new(4.0, 2.0),
-				RspPoint::new(0.0, 2.0),
-			],
-		};
-		let (center, radius) = inscribed_circle(&rectangle).expect("circle");
-		assert!((radius - 1.0).abs() < 1e-12);
-		assert!((center.y - 1.0).abs() < 1e-12 && center.x >= 1.0 && center.x <= 3.0);
 	}
 
 	#[test]
@@ -648,17 +718,46 @@ mod tests {
 				Door {
 					center: door_center,
 					ends: [door_center - along, door_center + along],
+					width: 24.0,
 				},
+				false,
 			)
 		};
+		let rolled = 30.0;
 		let wide = [far(0.0), far(PI)];
-		let (wide_room, _, _) = fit_room(RspNodeId(0), center, &cell, &wide, &config).expect("fits");
+		let (wide_room, _, _) =
+			fit_room(RspNodeId(0), center, &cell, rolled, &wide, &config).expect("fits");
 		// The middle exit's sector is squeezed by both neighbours.
 		let narrow = [far(0.0), far(0.3), far(0.6)];
 		let (narrow_room, _, _) =
-			fit_room(RspNodeId(0), center, &cell, &narrow, &config).expect("fits");
-		assert_eq!(wide_room.radius, f64::from(config.room_preferred_radius));
+			fit_room(RspNodeId(0), center, &cell, rolled, &narrow, &config).expect("fits");
+		assert_eq!(wide_room.radius, rolled);
 		assert!(narrow_room.radius > wide_room.radius);
+		// A rolled radius the cell cannot hold shrinks to what the cell allows.
+		let (big, _, _) = fit_room(RspNodeId(0), center, &cell, 5000.0, &[], &config).expect("fits");
+		assert_eq!(big.radius, 1000.0 - f64::from(config.gap));
+	}
+
+	#[test]
+	fn faces_take_their_own_door_width() {
+		let room = RspRoom {
+			node: RspNodeId(1),
+			center: RspPoint::default(),
+			radius: 30.0,
+		};
+		let widths = [24.0, 45.0];
+		let faces: Vec<Face> = [0.5, 3.0]
+			.iter()
+			.zip(widths)
+			.map(|(phi, w)| Face {
+				phi: *phi,
+				half_angle: (0.5 * w / room.radius).asin(),
+			})
+			.collect();
+		let (_, points) = room_polygon(&room, &faces, TAU / 6.0);
+		for ([minus, plus], w) in points.iter().zip(widths) {
+			assert!((length_point(*plus - *minus) - w).abs() < 1e-9);
+		}
 	}
 
 	#[test]
@@ -670,9 +769,10 @@ mod tests {
 		};
 		let width = 24.0;
 		let half = (0.5 * width / room.radius).asin();
-		let faces = [0.3, 2.0, 4.0];
-		let (piece, points) = room_polygon(&room, &faces, half, TAU / 6.0);
-		for (phi, [minus, plus]) in faces.iter().zip(&points) {
+		let phis = [0.3, 2.0, 4.0];
+		let faces: Vec<Face> = phis.iter().map(|phi| Face { phi: *phi, half_angle: half }).collect();
+		let (piece, points) = room_polygon(&room, &faces, TAU / 6.0);
+		for (phi, [minus, plus]) in phis.iter().zip(&points) {
 			let chord = *plus - *minus;
 			assert!((length_point(chord) - width).abs() < 1e-9);
 			assert!(dot_point(chord, unit(*phi)).abs() < 1e-9);
@@ -690,7 +790,7 @@ mod tests {
 			center: RspPoint::default(),
 			radius: 10.0,
 		};
-		let (piece, _) = room_polygon(&room, &[], 0.0, TAU / 6.0);
+		let (piece, _) = room_polygon(&room, &[], TAU / 6.0);
 		assert_eq!(piece.polygon.len(), 6);
 		assert!(piece.joins.is_empty());
 	}
@@ -702,8 +802,14 @@ mod tests {
 			center: RspPoint::default(),
 			radius: 100.0,
 		};
-		let faces: Vec<f64> = (0..7).map(|k| TAU * k as f64 / 7.0).collect();
-		let (piece, _) = room_polygon(&room, &faces, (12.0f64 / 100.0).asin(), TAU / 6.0);
+		let half_angle = (12.0f64 / 100.0).asin();
+		let faces: Vec<Face> = (0..7)
+			.map(|k| Face {
+				phi: TAU * k as f64 / 7.0,
+				half_angle,
+			})
+			.collect();
+		let (piece, _) = room_polygon(&room, &faces, TAU / 6.0);
 		assert!(piece.polygon.len() > 8);
 		assert_eq!(piece.joins.len(), 7);
 	}
