@@ -287,14 +287,16 @@ MargenStatus margen_rsp_graph_geometry(
 	const MargenVec2 **out_cell_vertices,
 	size_t *out_cell_vertex_count);
 
-/* --- RSP skinning: floor slabs for rooms (nodes) and pathways (constraints) --- */
+/* --- RSP skinning: floor slabs for rooms (nodes) and pathways (constraints), enclosed by
+ * walls and ceilings --- */
 
 typedef struct MargenRspSkin MargenRspSkin;
 
 /*
  * Skinning parameters in layout units. Any value that is not finite and positive falls
- * back to its default (pathway_width 24, gap 2.4, room radii 18 / 30, floor_thickness 6,
- * angular_gap 2 degrees in radians); target_sides < 3 falls back to 6.
+ * back to its default (pathway_width 24, gap 2.4, room radii 18 / 42, floor_thickness 6,
+ * ceiling_height 36, angular_gap 2 degrees in radians); target_sides < 3 falls back to 6.
+ * Debug-only switches are in MargenRspSkinDebugConfig, not here.
  */
 /*
  * room_radius_min / room_radius_max: range each room's radius is rolled from when its node
@@ -304,6 +306,7 @@ typedef struct MargenRspSkin MargenRspSkin;
  * one composite room joined by a wide neck (0 = default, negative = never merge).
  * composite_width_ratio: neck width as a fraction of the smaller merged room's diameter,
  * clamped to [0, sin 60 deg] (0 = default).
+ * ceiling_height: height of the walls and ceilings above the floor tops (0 = default).
  */
 typedef struct MargenRspSkinConfig {
 	float pathway_width;
@@ -315,7 +318,17 @@ typedef struct MargenRspSkinConfig {
 	float composite_threshold;
 	float composite_width_ratio;
 	int32_t target_sides;
+	float ceiling_height;
 } MargenRspSkinConfig;
+
+/*
+ * Debug-only skinning switches, kept apart from MargenRspSkinConfig: they never change the
+ * floor plan, only which geometry is emitted. All-zero (or NULL) is the default.
+ * omit_walls_and_ceilings: non-zero emits floors only.
+ */
+typedef struct MargenRspSkinDebugConfig {
+	int32_t omit_walls_and_ceilings;
+} MargenRspSkinDebugConfig;
 
 enum {
 	MARGEN_RSP_PIECE_ROOM = 0,
@@ -324,14 +337,28 @@ enum {
 };
 
 /*
- * Triangle range of one floor piece: [index_begin, index_begin + index_count) in the
- * index buffer. Rooms: id = node id. Pathways and necks: id = constraint index, node = the
+ * Which geometry of a piece a range holds: its floor slab (a closed solid, top at z = 0),
+ * the inward-facing walls on its open (non-join) edges, or its downward-facing ceiling.
+ * Floor tops, walls and ceilings together form one closed interior surface.
+ */
+enum {
+	MARGEN_RSP_SURFACE_FLOOR = 0,
+	MARGEN_RSP_SURFACE_WALL = 1,
+	MARGEN_RSP_SURFACE_CEILING = 2
+};
+
+/*
+ * Triangle range of one surface of one floor piece: [index_begin, index_begin + index_count)
+ * in the index buffer. Each floor piece has a FLOOR range, followed by WALL and CEILING
+ * ranges unless the debug config omits them (a WALL range is absent when every edge is a
+ * join). Rooms: id = node id. Pathways and necks: id = constraint index, node = the
  * room the half leaves (each is two pieces joined at its door). A neck is the wide join
  * of a composite room and belongs to its floor. group = composite id: the lowest node id
  * of the merged rooms (the room's own id when it is not merged).
  */
 typedef struct MargenRspSkinPiece {
 	uint32_t kind;
+	uint32_t surface;
 	uint32_t id;
 	uint32_t node;
 	uint32_t group;
@@ -342,9 +369,9 @@ typedef struct MargenRspSkinPiece {
 /*
  * Skeletal RSP (same graph and layout as margen_generate_rsp_skeletal) turned into
  * floor slabs: a low-poly cylinder per node with one side facing each pathway, and a
- * pathway of pathway_width per constraint. The layout is uniformly scaled until every
+ * pathway of pathway_width per constraint, each enclosed by walls and a ceiling. The layout is uniformly scaled until every
  * footprint fits with margins, so footprints never overlap (see docs/rsp-skinning.md).
- * config may be NULL. Returns MARGEN_ERR_GENERATION_FAILED (margen_last_error) when no
+ * config (generation) and debug (debug-only switches) may each be NULL. Returns MARGEN_ERR_GENERATION_FAILED (margen_last_error) when no
  * fitting scale exists.
  */
 MargenStatus margen_generate_rsp_skin(
@@ -352,11 +379,12 @@ MargenStatus margen_generate_rsp_skin(
 	int32_t subdivisions,
 	float loop_weight,
 	const MargenRspSkinConfig *config,
+	const MargenRspSkinDebugConfig *debug,
 	MargenRspSkin **out_handle);
 void margen_rsp_skin_free(MargenRspSkin *handle);
 
 /*
- * Slab mesh in margen XYZ (Z up, floor tops at z = 0). Flat shaded: normals parallel to
+ * Slab, wall and ceiling mesh in margen XYZ (Z up, floor tops at z = 0). Flat shaded: normals parallel to
  * positions. Triangles are counter-clockwise seen from outside (right-handed outward).
  * Pointers valid until margen_rsp_skin_free.
  */

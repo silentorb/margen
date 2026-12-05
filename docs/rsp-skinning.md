@@ -1,12 +1,12 @@
 # RSP skinning
 
-`margen_rsp_skinning` turns a laid-out RSP layer ([rsp.md](rsp.md)) into floor slabs:
+`margen_rsp_skinning` turns a laid-out RSP layer ([rsp.md](rsp.md)) into floor slabs enclosed by walls and ceilings:
 
 - every node becomes a **room**: a low-poly cylinder, flat on top, with the radius it rolled at creation ([rsp.md](rsp.md#room-radii-and-weighted-leaf-splits));
 - every constraint becomes a **pathway** of width `w`, attached to a room side that faces it;
 - connected rooms that end up close together merge into one **composite room**: their pathway becomes a wide **neck** that is part of the floor (see [Composite rooms](#composite-rooms)).
 
-Floors have depth, all tops are at z = 0, and there are no walls or ceilings yet.
+Floors have depth and all tops are at z = 0. Every piece is enclosed by an inward-facing shell of walls and a ceiling (see [Enclosure](#enclosure)).
 
 The RSP proof covers zero-width edge drawings only. Real floors need margins the plain layout does not have:
 
@@ -22,10 +22,10 @@ Skinning therefore fits the footprints into the partition with explicit margins,
    - That point is strictly inside the cell, so every partition invariant still holds.
    - This gives each room the most space its cell allows. It cuts the scale needed at depth 3 from a median of about 4.4 to about 1.
 2. **`fit_floor_plan`** finds a uniform scale `s ≥ 1` and builds the footprints at that scale (see below). It runs twice when rooms merge into composites.
-3. **`assign_skinners`** picks a skinner per floor piece. This is the delegation seam for region- or biome-specific meshing. Today every piece gets `RspPieceSkinner::Slab`.
-4. **`skin_floor_plan`** emits triangles.
+3. **`assign_skinners`** picks a skinner per floor piece. This is the delegation seam for region- or biome-specific meshing. Today every piece gets `RspPieceSkinner::Slab`, with an enclosure at `ceiling_height` unless the debug settings turn it off.
+4. **`skin_floor_plan`** emits triangles: one `RspMeshPiece` range per surface (`Floor`, then `Wall` and `Ceiling`) of every floor piece.
 
-`skin_rsp_layer` runs all four. `validate_floor_plan` independently re-checks the result with separating-axis tests.
+`skin_rsp_layer(layer, config, debug)` runs all four. `validate_floor_plan` independently re-checks the result with separating-axis tests.
 
 ## Construction at a fixed scale
 
@@ -78,6 +78,30 @@ Pieces therefore have disjoint interiors and touch only along declared joins: ro
 
 None of the arguments above uses a common width: they hold for any per-constraint `w_e`.
 
+## Enclosure
+
+Each piece's `Slab` skinner can carry `enclosure: Some(height)`. On top of the floor slab, this adds:
+
+- a **wall** on every edge that is not a join: a quad from z = 0 to `height`, facing into the footprint;
+- a **ceiling**: the footprint at `height`, facing down.
+
+The shell has no thickness. Footprints can sit close together: two pathways leaving one room are only `angular_gap` apart. Walls thickened outward would overlap there, while zero-thickness faces stay inside their footprints, so the overlap-free argument above still holds.
+
+Joins get no wall, so doors and room↔pathway joins stay open. Ceilings meet along the same bit-identical join edges as the floors. The floor tops, walls and ceilings therefore form one closed, consistently oriented interior surface, facing inward. The floor slabs on their own remain a closed solid. Both properties are tested across seeds; an edge at z = 0 belongs to both surfaces, so each is checked separately.
+
+## Debug settings
+
+`RspSkinDebug` holds debug-only switches. It is kept apart from `RspSkinConfig`:
+
+- it never changes the floor plan, only which geometry is emitted;
+- it is read in exactly one place, `assign_skinners`; `fit_floor_plan` never sees it.
+
+| Field | Default | Effect |
+|---|---|---|
+| `walls_and_ceilings` | `true` | `false` emits floor slabs only |
+
+The C ABI mirrors it as `MargenRspSkinDebugConfig`, a separate argument (see [C ABI](#c-abi)).
+
 ## Composite rooms
 
 Rooms that sit close together read better as one room than as two rooms and a short corridor.
@@ -94,7 +118,7 @@ The second fit uses the same construction with wider doors, so every guarantee a
 
 `composite_width_ratio` is capped at sin 60°. Every room radius is at least the smaller rolled radius, so `α_e ≤ 60°` for every neck side, and the sector and wedge margins stay reachable by scaling.
 
-Necks are emitted as `RspPieceKind::Neck` pieces. Every piece carries `group`, the composite id of its room. Neck sides and doors are joins like any pathway's, so slabs emit no walls there, and a composite is one closed, seamless slab.
+Necks are emitted as `RspPieceKind::Neck` pieces. Every piece carries `group`, the composite id of its room. Neck sides and doors are joins like any pathway's, so neither slab sides nor enclosure walls are emitted there, and a composite is one closed, seamless slab under one seamless ceiling.
 
 **Trade-off.** Merges are decided on the final geometry. A map that needed a large skin scale (see below) has long gaps everywhere, so it merges few rooms or none.
 
@@ -132,19 +156,23 @@ The scale is uniform, so one crowded room (many exits, so a large `R_req`) or on
 | `composite_threshold` | 30 (`0` disables) |
 | `composite_width_ratio` | 0.85 (max sin 60°) |
 | `floor_thickness` | 6 |
+| `ceiling_height` | 36 |
 | `target_sides` | 6 |
 | `angular_gap` | 2° |
 
-`sanitize_config` replaces values that are not finite and positive, clamps `composite_threshold` to ≥ 0, and clamps `composite_width_ratio` to `[0, sin 60°]`.
+`sanitize_config` replaces values that are not finite and positive (including `ceiling_height`), clamps `composite_threshold` to ≥ 0, and clamps `composite_width_ratio` to `[0, sin 60°]`.
 
 ## C ABI
 
-- `margen_generate_rsp_skin(seed, subdivisions, loop_weight, config, out_handle)` takes the same graph and layout as `margen_generate_rsp_skeletal`, then skins it.
-  - `config` may be NULL.
+- `margen_generate_rsp_skin(seed, subdivisions, loop_weight, config, debug, out_handle)` takes the same graph and layout as `margen_generate_rsp_skeletal`, then skins it.
+  - `config` (generation settings) and `debug` (`MargenRspSkinDebugConfig`, debug-only switches) may each be NULL.
+  - `debug->omit_walls_and_ceilings` non-zero emits floors only. All-zero means the defaults.
+  - `ceiling_height`: `0` means the default.
   - `room_radius_min` / `room_radius_max` set the range radii are rolled from during generation.
   - `composite_threshold`: `0` means the default, and a negative value disables merging.
   - Failure → `MARGEN_ERR_GENERATION_FAILED` plus `margen_last_error`.
 - `margen_rsp_skin_mesh` returns positions and normals in margen XYZ (Z up, flat shaded), CCW-outward triangle indices, and `MargenRspSkinPiece` triangle ranges.
+  - Every piece has a `surface`: `MARGEN_RSP_SURFACE_FLOOR`, `_WALL` or `_CEILING`. Each floor piece yields a floor range, then wall and ceiling ranges (a range is left out when it is empty).
   - Rooms (`MARGEN_RSP_PIECE_ROOM`): `id` = node.
   - Pathways (`MARGEN_RSP_PIECE_PATHWAY`) and necks (`MARGEN_RSP_PIECE_NECK`): `id` = constraint and `node` = the room each half leaves.
   - Every piece: `group` = composite id (lowest merged node id, or the room's own id).
@@ -156,6 +184,6 @@ The scale is uniform, so one crowded room (many exits, so a large `R_req`) or on
 
 ## Not yet
 
-- Walls, ceilings and height variation.
+- Height variation (the ceiling is one shared height).
 - Per-region skinner assignment.
 - Exposing the fitted partition (cells, moved doorways) over the ABI.

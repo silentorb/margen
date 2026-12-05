@@ -17,7 +17,8 @@ use margen_generation_structure::{
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
 use margen_rsp::{RspPoint, RspRoomRadius};
 use margen_rsp_skinning::{
-	sanitize_config, skin_rsp_layer, validate_floor_plan, RspPieceKind, RspSkinConfig, RspSkinError,
+	sanitize_config, skin_rsp_layer, validate_floor_plan, RspPieceKind, RspSkinConfig, RspSkinDebug,
+	RspSkinError, RspSurface,
 };
 use margen_rsp_generation::{
 	generate_skeletal_rsp, layout_rsp_metric_2d, validate_rsp_embedding, RspLayoutConfig,
@@ -1000,6 +1001,9 @@ pub unsafe extern "C" fn margen_rsp_graph_geometry(
 ///   means the default and a negative value disables merging.
 /// - `composite_width_ratio`: neck width as a fraction of the smaller merged room's
 ///   diameter (clamped to `[0, sin 60°]`; `0` means the default).
+/// - `ceiling_height`: height of walls and ceilings above the floor tops.
+///
+/// Debug-only switches live in [`MargenRspSkinDebugConfig`], not here.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MargenRspSkinConfig {
@@ -1012,9 +1016,22 @@ pub struct MargenRspSkinConfig {
 	pub composite_threshold: f32,
 	pub composite_width_ratio: f32,
 	pub target_sides: i32,
+	pub ceiling_height: f32,
 }
 
-/// Triangle range of one floor piece. `kind` is [`MARGEN_RSP_PIECE_ROOM`] (`id` = node id),
+/// Debug-only skinning switches, kept apart from [`MargenRspSkinConfig`]. They never change
+/// the floor plan, only which geometry is emitted. All-zero (or NULL) is the default.
+///
+/// - `omit_walls_and_ceilings`: non-zero skips the walls and ceilings (floors only).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MargenRspSkinDebugConfig {
+	pub omit_walls_and_ceilings: i32,
+}
+
+/// Triangle range of one surface of one floor piece. `surface` is
+/// [`MARGEN_RSP_SURFACE_FLOOR`], [`MARGEN_RSP_SURFACE_WALL`] or [`MARGEN_RSP_SURFACE_CEILING`].
+/// `kind` is [`MARGEN_RSP_PIECE_ROOM`] (`id` = node id),
 /// [`MARGEN_RSP_PIECE_PATHWAY`] or [`MARGEN_RSP_PIECE_NECK`] (`id` = constraint index,
 /// `node` = the room it leaves). `group` is the composite the piece belongs to: the lowest
 /// node id of its merged rooms (the room's own id when it is not merged).
@@ -1022,6 +1039,7 @@ pub struct MargenRspSkinConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct MargenRspSkinPiece {
 	pub kind: u32,
+	pub surface: u32,
 	pub id: u32,
 	pub node: u32,
 	pub group: u32,
@@ -1033,7 +1051,11 @@ pub const MARGEN_RSP_PIECE_ROOM: u32 = 0;
 pub const MARGEN_RSP_PIECE_PATHWAY: u32 = 1;
 pub const MARGEN_RSP_PIECE_NECK: u32 = 2;
 
-/// Opaque skinned RSP handle: slab mesh plus room circles.
+pub const MARGEN_RSP_SURFACE_FLOOR: u32 = 0;
+pub const MARGEN_RSP_SURFACE_WALL: u32 = 1;
+pub const MARGEN_RSP_SURFACE_CEILING: u32 = 2;
+
+/// Opaque skinned RSP handle: slab, wall and ceiling mesh plus room circles.
 pub struct MargenRspSkin {
 	positions: Vec<MargenVec3>,
 	normals: Vec<MargenVec3>,
@@ -1080,6 +1102,7 @@ fn skin_config_from_ffi(config: Option<&MargenRspSkinConfig>) -> RspSkinConfig {
 		composite_threshold,
 		composite_width_ratio,
 		floor_thickness: c.floor_thickness,
+		ceiling_height: c.ceiling_height,
 		target_sides: if c.target_sides >= 3 {
 			c.target_sides as u32
 		} else {
@@ -1089,17 +1112,25 @@ fn skin_config_from_ffi(config: Option<&MargenRspSkinConfig>) -> RspSkinConfig {
 	})
 }
 
+fn skin_debug_from_ffi(debug: Option<&MargenRspSkinDebugConfig>) -> RspSkinDebug {
+	let debug = debug.copied().unwrap_or_default();
+	RspSkinDebug {
+		walls_and_ceilings: debug.omit_walls_and_ceilings == 0,
+	}
+}
+
 fn rsp_skin_from_skeletal(
 	seed: i32,
 	subdivisions: i32,
 	loop_weight: f32,
 	room_radius: RspRoomRadius,
 	config: &RspSkinConfig,
+	debug: &RspSkinDebug,
 ) -> Result<MargenRspSkin, RspSkinError> {
 	let mut dice = Dice::new(seed);
 	let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight, room_radius);
 	let realized = layout_rsp_metric_2d(history.final_layer(), &RspLayoutConfig::default());
-	let (plan, mesh) = skin_rsp_layer(&realized.layer, config)?;
+	let (plan, mesh) = skin_rsp_layer(&realized.layer, config, debug)?;
 	debug_assert_eq!(validate_floor_plan(&plan), Ok(()));
 	debug_assert_eq!(validate_rsp_embedding(&plan.layer), Ok(()));
 	let vec3 = |v: &Vector3| MargenVec3 {
@@ -1120,8 +1151,14 @@ fn rsp_skin_from_skeletal(
 					(MARGEN_RSP_PIECE_NECK, constraint as u32, node.0)
 				}
 			};
+			let surface = match piece.surface {
+				RspSurface::Floor => MARGEN_RSP_SURFACE_FLOOR,
+				RspSurface::Wall => MARGEN_RSP_SURFACE_WALL,
+				RspSurface::Ceiling => MARGEN_RSP_SURFACE_CEILING,
+			};
 			MargenRspSkinPiece {
 				kind,
+				surface,
 				id,
 				node,
 				group: piece.group.0,
@@ -1144,7 +1181,8 @@ fn rsp_skin_from_skeletal(
 }
 
 /// Skinned skeletal RSP: same graph and layout as `margen_generate_rsp_skeletal`, turned into
-/// floor slabs. `config` may be NULL for defaults. Fails with
+/// floor slabs enclosed by walls and ceilings. `config` (generation) and `debug` (debug-only
+/// switches) may each be NULL for defaults. Fails with
 /// `MARGEN_ERR_GENERATION_FAILED` (see `margen_last_error`) when no fitting scale exists.
 #[no_mangle]
 pub unsafe extern "C" fn margen_generate_rsp_skin(
@@ -1152,6 +1190,7 @@ pub unsafe extern "C" fn margen_generate_rsp_skin(
 	subdivisions: i32,
 	loop_weight: f32,
 	config: *const MargenRspSkinConfig,
+	debug: *const MargenRspSkinDebugConfig,
 	out_handle: *mut *mut MargenRspSkin,
 ) -> MargenStatus {
 	clear_last_error();
@@ -1162,7 +1201,8 @@ pub unsafe extern "C" fn margen_generate_rsp_skin(
 	*out_handle = ptr::null_mut();
 	let room_radius = room_radius_from_ffi(config.as_ref());
 	let config = skin_config_from_ffi(config.as_ref());
-	match rsp_skin_from_skeletal(seed, subdivisions, loop_weight, room_radius, &config) {
+	let debug = skin_debug_from_ffi(debug.as_ref());
+	match rsp_skin_from_skeletal(seed, subdivisions, loop_weight, room_radius, &config, &debug) {
 		Ok(skin) => {
 			*out_handle = Box::into_raw(Box::new(skin));
 			MARGEN_OK
@@ -1650,7 +1690,7 @@ mod tests {
 		unsafe {
 			let mut handle: *mut MargenRspSkin = ptr::null_mut();
 			assert_eq!(
-				margen_generate_rsp_skin(7, 3, 2.0 / 3.0, ptr::null(), &mut handle),
+				margen_generate_rsp_skin(7, 3, 2.0 / 3.0, ptr::null(), ptr::null(), &mut handle),
 				MARGEN_OK
 			);
 			assert!(!handle.is_null());
@@ -1686,6 +1726,7 @@ mod tests {
 				let piece = *pieces.add(i);
 				assert_eq!(piece.index_begin, covered);
 				assert!(piece.kind <= MARGEN_RSP_PIECE_NECK);
+				assert!(piece.surface <= MARGEN_RSP_SURFACE_CEILING);
 				if piece.kind == MARGEN_RSP_PIECE_ROOM {
 					assert!(piece.group <= piece.node, "a composite is named by its lowest node");
 				}
@@ -1702,8 +1743,16 @@ mod tests {
 				MARGEN_OK
 			);
 			let rooms = (0..piece_count)
-				.filter(|i| (*pieces.add(*i)).kind == MARGEN_RSP_PIECE_ROOM)
+				.map(|i| *pieces.add(i))
+				.filter(|p| p.kind == MARGEN_RSP_PIECE_ROOM && p.surface == MARGEN_RSP_SURFACE_FLOOR)
 				.count();
+			let skin = &*handle;
+			for surface in [MARGEN_RSP_SURFACE_WALL, MARGEN_RSP_SURFACE_CEILING] {
+				assert!(
+					skin.pieces.iter().any(|p| p.surface == surface),
+					"walls and ceilings are on by default"
+				);
+			}
 			assert_eq!(room_count, rooms);
 			for i in 0..room_count {
 				assert!(*radii.add(i) > 0.0);
@@ -1721,10 +1770,11 @@ mod tests {
 				composite_threshold: f32::NAN,
 				composite_width_ratio: -1.0,
 				target_sides: 0,
+				ceiling_height: -1.0,
 			};
 			let mut defaults: *mut MargenRspSkin = ptr::null_mut();
 			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &config, &mut defaults),
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &config, ptr::null(), &mut defaults),
 				MARGEN_OK,
 				"invalid values fall back to defaults"
 			);
@@ -1737,7 +1787,7 @@ mod tests {
 			};
 			let mut merged: *mut MargenRspSkin = ptr::null_mut();
 			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_all, &mut merged),
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_all, ptr::null(), &mut merged),
 				MARGEN_OK
 			);
 			assert_eq!(margen_rsp_skin_composite_count(merged), 1);
@@ -1755,15 +1805,41 @@ mod tests {
 			};
 			let mut plain: *mut MargenRspSkin = ptr::null_mut();
 			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_none, &mut plain),
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_none, ptr::null(), &mut plain),
 				MARGEN_OK
 			);
 			assert_eq!(margen_rsp_skin_composite_count(plain), 0);
 			assert!((*plain).pieces.iter().all(|p| p.kind != MARGEN_RSP_PIECE_NECK));
 			margen_rsp_skin_free(plain);
 
+			// The debug switch drops walls and ceilings but keeps every floor piece.
+			let mut with_walls: *mut MargenRspSkin = ptr::null_mut();
 			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), ptr::null_mut()),
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), ptr::null(), &mut with_walls),
+				MARGEN_OK
+			);
+			let floors_only = MargenRspSkinDebugConfig {
+				omit_walls_and_ceilings: 1,
+			};
+			let mut floors: *mut MargenRspSkin = ptr::null_mut();
+			assert_eq!(
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), &floors_only, &mut floors),
+				MARGEN_OK
+			);
+			let floor_pieces = |skin: &MargenRspSkin| {
+				skin.pieces
+					.iter()
+					.filter(|p| p.surface == MARGEN_RSP_SURFACE_FLOOR)
+					.count()
+			};
+			assert!((*floors).pieces.iter().all(|p| p.surface == MARGEN_RSP_SURFACE_FLOOR));
+			assert_eq!(floor_pieces(&*floors), floor_pieces(&*with_walls));
+			assert!((*floors).indices.len() < (*with_walls).indices.len());
+			margen_rsp_skin_free(with_walls);
+			margen_rsp_skin_free(floors);
+
+			assert_eq!(
+				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), ptr::null(), ptr::null_mut()),
 				MARGEN_ERR_INVALID_ARGUMENT
 			);
 		}

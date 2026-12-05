@@ -1,4 +1,4 @@
-//! RSP skinning: turn a laid-out RSP layer into floor slabs.
+//! RSP skinning: turn a laid-out RSP layer into floor slabs enclosed by walls and ceilings.
 //!
 //! Each node becomes a low-poly cylindrical room of (at least) its rolled radius and each
 //! constraint a pathway of fixed width. Rooms within `composite_threshold` of each other
@@ -9,8 +9,11 @@
 //!    only through dedicated door slots, so the footprints have disjoint interiors and touch
 //!    only along declared joins (proof in `docs/rsp-skinning.md`).
 //! 2. [`skin_floor_plan`] hands every footprint to the skinner chosen by
-//!    [`assign_skinners`]. Today that is always a flat slab; region- or biome-specific
-//!    skinners plug in there.
+//!    [`assign_skinners`]. Today that is always a flat slab under an inward-facing shell of
+//!    walls and ceiling; region- or biome-specific skinners plug in there.
+//!
+//! Debug-only switches ([`RspSkinDebug`]) travel separately from [`RspSkinConfig`] and are
+//! read only by [`assign_skinners`].
 
 mod extrude;
 mod fit;
@@ -43,6 +46,8 @@ pub struct RspSkinConfig {
 	pub composite_width_ratio: f32,
 	/// Depth of every floor slab.
 	pub floor_thickness: f32,
+	/// Height of the walls and ceiling above the floor tops.
+	pub ceiling_height: f32,
 	/// Arc resolution: room outlines get a vertex at least every `2π / target_sides`.
 	pub target_sides: u32,
 	/// Smallest angle kept between the wedges of two pathways leaving the same room (radians).
@@ -58,8 +63,25 @@ impl Default for RspSkinConfig {
 			composite_threshold: pathway_width * 1.25,
 			composite_width_ratio: 0.85,
 			floor_thickness: pathway_width * 0.25,
+			ceiling_height: pathway_width * 1.5,
 			target_sides: 6,
 			angular_gap: 2.0_f32.to_radians(),
+		}
+	}
+}
+
+/// Debug-only switches, kept apart from [`RspSkinConfig`]. They never change the floor
+/// plan, only which geometry is emitted for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RspSkinDebug {
+	/// Emit the walls and ceilings of the enclosure (on by default).
+	pub walls_and_ceilings: bool,
+}
+
+impl Default for RspSkinDebug {
+	fn default() -> Self {
+		Self {
+			walls_and_ceilings: true,
 		}
 	}
 }
@@ -180,10 +202,22 @@ pub struct RspFloorPlan {
 	pub composites: Vec<RspComposite>,
 }
 
-/// Triangle range of one floor piece in an [`RspMesh`].
+/// Which part of a piece's geometry a mesh range holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RspSurface {
+	/// The floor slab (closed solid, top at z = 0).
+	Floor,
+	/// Inward-facing walls on the footprint's open (non-join) edges.
+	Wall,
+	/// Downward-facing ceiling over the footprint.
+	Ceiling,
+}
+
+/// Triangle range of one surface of one floor piece in an [`RspMesh`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspMeshPiece {
 	pub kind: RspPieceKind,
+	pub surface: RspSurface,
 	/// See [`RspFloorPiece::group`].
 	pub group: RspNodeId,
 	/// First index into [`RspMesh::indices`] (a multiple of 3).
@@ -201,14 +235,16 @@ pub struct RspMesh {
 	pub pieces: Vec<RspMeshPiece>,
 }
 
-/// Fit footprints and build slabs for a laid-out layer.
+/// Fit footprints and build slabs (and, unless `debug` turns them off, walls and ceilings)
+/// for a laid-out layer.
 pub fn skin_rsp_layer(
 	layer: &RspLayer,
 	config: &RspSkinConfig,
+	debug: &RspSkinDebug,
 ) -> Result<(RspFloorPlan, RspMesh), RspSkinError> {
 	let config = sanitize_config(config);
 	let plan = fit_floor_plan(layer, &config)?;
-	let mesh = skin_floor_plan(&plan, &assign_skinners(&plan, &config));
+	let mesh = skin_floor_plan(&plan, &assign_skinners(&plan, &config, debug));
 	Ok((plan, mesh))
 }
 
@@ -240,6 +276,7 @@ pub fn sanitize_config(config: &RspSkinConfig) -> RspSkinConfig {
 		composite_threshold,
 		composite_width_ratio,
 		floor_thickness: positive(config.floor_thickness, pathway_width * 0.25),
+		ceiling_height: positive(config.ceiling_height, pathway_width * 1.5),
 		target_sides: config.target_sides.max(3),
 		angular_gap: positive(config.angular_gap, defaults.angular_gap).min(0.5),
 	}

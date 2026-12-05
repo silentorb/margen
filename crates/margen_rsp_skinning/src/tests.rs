@@ -5,6 +5,7 @@ use margen_rsp_generation::{
 	generate_skeletal_rsp, layout_rsp_metric_2d, validate_rsp_embedding, RspLayoutConfig,
 };
 use mythic_dice::Dice;
+use mythic_math::Vector3;
 
 use crate::*;
 
@@ -15,7 +16,17 @@ fn layout(seed: i32, depth: i32, loop_weight: f32) -> RspLayer {
 }
 
 fn skin_with(seed: i32, depth: i32, loop_weight: f32, config: &RspSkinConfig) -> (RspFloorPlan, RspMesh) {
-	skin_rsp_layer(&layout(seed, depth, loop_weight), config)
+	skin_with_debug(seed, depth, loop_weight, config, &RspSkinDebug::default())
+}
+
+fn skin_with_debug(
+	seed: i32,
+	depth: i32,
+	loop_weight: f32,
+	config: &RspSkinConfig,
+	debug: &RspSkinDebug,
+) -> (RspFloorPlan, RspMesh) {
+	skin_rsp_layer(&layout(seed, depth, loop_weight), config, debug)
 		.unwrap_or_else(|e| panic!("seed {seed} depth {depth} weight {loop_weight}: {e:?}"))
 }
 
@@ -34,15 +45,32 @@ fn count_kind(plan: &RspFloorPlan, neck: bool) -> usize {
 		.count()
 }
 
+type Triangle = [Vector3; 3];
+
+/// Triangles of the mesh ranges whose surface passes `keep`.
+fn triangles(mesh: &RspMesh, keep: impl Fn(RspSurface) -> bool) -> Vec<(Triangle, Vector3)> {
+	mesh.pieces
+		.iter()
+		.filter(|p| keep(p.surface))
+		.flat_map(|p| {
+			let range = p.index_begin as usize..(p.index_begin + p.index_count) as usize;
+			mesh.indices[range].chunks(3).map(|tri| {
+				(
+					[0, 1, 2].map(|k| mesh.positions[tri[k] as usize]),
+					mesh.normals[tri[0] as usize],
+				)
+			})
+		})
+		.collect()
+}
+
 /// Every directed edge appears exactly once and its reverse exactly once: a closed,
 /// consistently oriented surface.
-fn assert_closed_manifold(mesh: &RspMesh, label: &str) {
-	let key = |i: u32| {
-		let p = mesh.positions[i as usize];
-		(p.x.to_bits(), p.y.to_bits(), p.z.to_bits())
-	};
+fn assert_closed_manifold(tris: &[Triangle], label: &str) {
+	assert!(!tris.is_empty(), "{label}: no triangles");
+	let key = |p: Vector3| (p.x.to_bits(), p.y.to_bits(), p.z.to_bits());
 	let mut directed: BTreeMap<_, u32> = BTreeMap::new();
-	for tri in mesh.indices.chunks(3) {
+	for tri in tris {
 		for k in 0..3 {
 			*directed
 				.entry((key(tri[k]), key(tri[(k + 1) % 3])))
@@ -58,6 +86,24 @@ fn assert_closed_manifold(mesh: &RspMesh, label: &str) {
 			"{label}: edge without its reverse"
 		);
 	}
+}
+
+/// The floor slabs form one closed solid, and the floor tops with the walls and ceilings
+/// form one closed interior surface.
+fn assert_closed_floor_and_interior(mesh: &RspMesh, label: &str) {
+	let floor: Vec<Triangle> = triangles(mesh, |s| s == RspSurface::Floor)
+		.into_iter()
+		.map(|(t, _)| t)
+		.collect();
+	assert_closed_manifold(&floor, &format!("{label} (floor)"));
+	// Floor tops are the only floor triangles facing +Z.
+	let up = Vector3::new(0.0, 0.0, 1.0);
+	let interior: Vec<Triangle> = triangles(mesh, |_| true)
+		.into_iter()
+		.filter(|(t, n)| *n == up || t.iter().any(|p| p.z > 0.0))
+		.map(|(t, _)| t)
+		.collect();
+	assert_closed_manifold(&interior, &format!("{label} (interior)"));
 }
 
 #[test]
@@ -93,7 +139,7 @@ fn skins_are_overlap_free_and_closed_across_seeds() {
 					rooms_at_rolled += 1;
 				}
 			}
-			assert_closed_manifold(&mesh, &label);
+			assert_closed_floor_and_interior(&mesh, &label);
 			max_scale = max_scale.max(plan.scale);
 		}
 	}
@@ -145,7 +191,7 @@ fn single_node_graph_is_one_regular_room() {
 	let (plan, mesh) = skin(0, 0, 2.0 / 3.0);
 	assert_eq!(plan.pieces.len(), 1);
 	assert_eq!(plan.pieces[0].polygon.len(), 6);
-	assert_closed_manifold(&mesh, "single room");
+	assert_closed_floor_and_interior(&mesh, "single room");
 }
 
 fn piece(kind: RspPieceKind, corners: &[(f64, f64)], joins: Vec<usize>) -> RspFloorPiece {
@@ -273,7 +319,7 @@ fn huge_threshold_merges_everything_into_one_composite() {
 		let (plan, mesh) = skin_with(seed, 3, 2.0 / 3.0, &config);
 		assert_eq!(validate_floor_plan(&plan), Ok(()), "{label}");
 		assert_eq!(validate_rsp_embedding(&plan.layer), Ok(()), "{label}");
-		assert_closed_manifold(&mesh, &label);
+		assert_closed_floor_and_interior(&mesh, &label);
 		assert_eq!(count_kind(&plan, false), 0, "{label}: no plain pathways left");
 		// RSP graphs are connected, so every room joins one composite named by its lowest id.
 		assert_eq!(plan.composites.len(), 1, "{label}");
@@ -329,10 +375,52 @@ fn missing_radius_is_an_error() {
 	let mut layer = layout(1, 2, 2.0 / 3.0);
 	layer.radii.clear();
 	assert!(matches!(
-		skin_rsp_layer(&layer, &RspSkinConfig::default()),
+		skin_rsp_layer(&layer, &RspSkinConfig::default(), &RspSkinDebug::default()),
 		Err(RspSkinError::MissingRadius(_))
 	));
 }
 
 
 
+
+#[test]
+fn debug_switch_omits_walls_and_ceilings_only() {
+	let config = RspSkinConfig::default();
+	let off = RspSkinDebug {
+		walls_and_ceilings: false,
+	};
+	for seed in 0..5 {
+		let label = format!("seed {seed}");
+		let (plan_on, mesh_on) = skin_with(seed, 3, 2.0 / 3.0, &config);
+		let (plan_off, mesh_off) = skin_with_debug(seed, 3, 2.0 / 3.0, &config, &off);
+		// Debug switches never change the floor plan.
+		assert_eq!(plan_on, plan_off, "{label}");
+		assert!(mesh_on.pieces.iter().any(|p| p.surface == RspSurface::Wall), "{label}");
+		assert!(mesh_on.pieces.iter().any(|p| p.surface == RspSurface::Ceiling), "{label}");
+		assert!(mesh_off.pieces.iter().all(|p| p.surface == RspSurface::Floor), "{label}");
+		assert_eq!(mesh_off.pieces.len(), plan_off.pieces.len(), "{label}");
+		assert_eq!(
+			triangles(&mesh_on, |s| s == RspSurface::Floor),
+			triangles(&mesh_off, |_| true),
+			"{label}: same floors"
+		);
+	}
+}
+
+#[test]
+fn walls_and_ceilings_reach_the_ceiling_height() {
+	let config = RspSkinConfig {
+		ceiling_height: 50.0,
+		..RspSkinConfig::default()
+	};
+	let (_, mesh) = skin_with(3, 2, 2.0 / 3.0, &config);
+	let top = |surface| {
+		triangles(&mesh, |s| s == surface)
+			.iter()
+			.flat_map(|(t, _)| t.iter().map(|p| p.z))
+			.fold(f32::NEG_INFINITY, f32::max)
+	};
+	assert_eq!(top(RspSurface::Wall), 50.0);
+	assert_eq!(top(RspSurface::Ceiling), 50.0);
+	assert_eq!(top(RspSurface::Floor), 0.0);
+}
