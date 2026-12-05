@@ -28,6 +28,7 @@ There is **no** catch-all `mythic` or `margen` crate. Callers depend on the leaf
 - **Implementation language:** Rust (Cargo workspace under `crates/`).
 - **Coordinates:** Right-handed Z-up in Rust and the C ABI; hosts convert later. See [coordinates.md](coordinates.md).
 - **Engine boundary:** Generation outputs datasets; integrators convert later.
+- **Randomness:** deterministic structure first, bounded variation on top. See [randomness.md](randomness.md).
 - **Hosts:** margen-godot (C++ GDExtension) and Marloth native glue call the **C ABI**, not Rust internals.
 
 ## Port policy

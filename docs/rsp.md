@@ -51,6 +51,17 @@ Each parent with `level > 0` is replaced by children at `level - 1` using one of
 | **Ternary open** | Parent cell cut by three rays at 120° from its centroid (random base rotation) | 2 (one side omitted at random) |
 | **Ternary closed** | Same three wedges | 3 (closed loop) |
 
+### Randomness
+
+Randomness is currently a **core driver** of RSP shape, which does not yet follow [randomness.md](randomness.md): random cut angles, not context, decide cell shape. This is marked for re-evaluation. The random choices are:
+
+- the binary cut angle;
+- the ternary base rotation;
+- the dropped side of a Ternary Open split;
+- leaf room radius rolls.
+
+The per-level form pools below already follow the preferred pattern: the proportions are deterministic, and randomness only decides the arrangement.
+
 ### Per-level form pools
 
 Forms are **not** rolled independently per parent. At the start of each pass, parents are grouped by `level`. For each group of size `N`, a pool of `N` forms is built from **`loop_weight`** ∈ `[0, 1]`:
