@@ -1,6 +1,6 @@
 # Story graph (progression pipeline)
 
-Technical reference for the **story graph** path in world generation: an abstract progression DAG that is laid out in space before richer narrative content attaches. For player-facing intent, see Marloth [`docs/game/features/gameplay/story-progression.md`](../../marloth/docs/game/features/gameplay/story-progression.md) (sibling workspace folder **`marloth`**).
+Technical reference for the **story graph** path in world generation: an abstract progression DAG that is laid out in space before richer narrative content attaches. For player-facing intent, see Marloth [`docs/game/features/gameplay/story-progression.md`](https://github.com/silentorb/marloth-rogue-godot/blob/main/docs/game/features/gameplay/story-progression.md) (repo **marloth-rogue-godot**).
 
 ## Pipeline
 

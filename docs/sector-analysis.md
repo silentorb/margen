@@ -2,7 +2,7 @@
 
 Technical reference for **GenerationGraphingAnalysis** (`margen_generation_graphing_analysis`): deriving `SectorData` from an expanded `CellGrid` via path-depth analysis, then optional goal/switch placement.
 
-For the story-graph layout pipeline, see [story-graph.md](story-graph.md). For player-facing progression intent, see Marloth [story progression](../../marloth/docs/game/features/gameplay/story-progression.md).
+For the story-graph layout pipeline, see [story-graph.md](story-graph.md). For player-facing progression intent, see Marloth [story progression](https://github.com/silentorb/marloth-rogue-godot/blob/main/docs/game/features/gameplay/story-progression.md).
 
 ## Pipeline
 
