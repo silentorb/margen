@@ -1,0 +1,605 @@
+//! Distance resolution (target flow stage C, `docs/rsp-flow.md`).
+//!
+//! The forces rule: connected nodes sit as close as they can be, and stretch only as far
+//! as the constraints require. Solved by **hierarchical compaction**: bottom-up, each split
+//! places its children's subtrees at the pattern's directions, spaced by the smallest
+//! distance that satisfies the split's separations (with a gap) and keeps every edge that
+//! crosses the split within the angle tolerance. Each bound is closed-form; there is no
+//! search. Positions are in relative units.
+
+use margen_rsp::{cross_point, dot_point, length_point, RspNodeId, RspPoint};
+use std::collections::BTreeMap;
+
+use crate::graph_subdivision::{pattern_for, wrap_angle, RspGraphHistory};
+use crate::separations::{node_parents, parting_sides, RspSeparation};
+
+/// Parameters for [`resolve_distances`] (relative units).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RspDistanceConfig {
+	/// Minimum distance between the two sides of every separation.
+	pub gap: f64,
+	/// Largest deviation (radians) of any edge from its intended direction; must lie in
+	/// `(0, π/2)`.
+	pub angle_tolerance: f64,
+}
+
+impl Default for RspDistanceConfig {
+	fn default() -> Self {
+		Self {
+			gap: 1.0,
+			angle_tolerance: 20.0_f64.to_radians(),
+		}
+	}
+}
+
+/// Stage C output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RspPlacement {
+	/// Every node in the history. Leaves sit at their point; a split node is the anchor
+	/// (pattern centre) its children are placed around.
+	pub positions: BTreeMap<RspNodeId, RspPoint>,
+	/// Spacing chosen for each split, by parent: child `k` sits at `spacing · unit(rotation +
+	/// offset_k)` from the parent's anchor.
+	pub spacings: BTreeMap<RspNodeId, f64>,
+	/// Spacing between the two design nodes (0 for a single design node).
+	pub design_spacing: f64,
+}
+
+/// An input stage C cannot resolve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RspDistanceError {
+	/// Only designs of one or two nodes are supported yet.
+	UnsupportedDesign { nodes: usize },
+	/// `angle_tolerance` or `gap` is not a positive finite number.
+	InvalidConfig,
+	/// Two siblings (or the two design nodes) have no separation.
+	MissingSeparation { reference: RspNodeId, subject: RspNodeId },
+}
+
+/// A placement that breaks a constraint (see [`validate_placement`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RspPlacementError {
+	MissingPosition(RspNodeId),
+	SeparationViolated { reference: RspNodeId, subject: RspNodeId },
+	EdgeOutOfTolerance { edge: usize },
+}
+
+/// A final-graph edge, seen at the split (or design level) where its endpoints part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RspCrossingEdge {
+	/// Index in the final graph's constraints.
+	pub edge: usize,
+	/// Split where the endpoints part (`None`: between the design nodes).
+	pub parent: Option<RspNodeId>,
+	/// The children of `parent` (or design nodes) the reference and the subject lie under.
+	pub reference_side: RspNodeId,
+	pub subject_side: RspNodeId,
+}
+
+fn unit(angle: f64) -> RspPoint {
+	RspPoint::new(angle.cos(), angle.sin())
+}
+
+/// Every final-graph edge with the split where its endpoints part.
+pub fn crossing_edges(history: &RspGraphHistory) -> Vec<RspCrossingEdge> {
+	let Some(last) = history.graphs.last() else {
+		return Vec::new();
+	};
+	let parents = node_parents(history);
+	last.constraints
+		.iter()
+		.enumerate()
+		.filter_map(|(edge, c)| {
+			let (reference_side, subject_side) = parting_sides(&parents, c.reference, c.subject)?;
+			Some(RspCrossingEdge {
+				edge,
+				parent: parents.get(&reference_side).copied().flatten(),
+				reference_side,
+				subject_side,
+			})
+		})
+		.collect()
+}
+
+/// A subtree's leaves with their positions relative to the subtree's anchor.
+type Subtree = Vec<(RspNodeId, RspPoint)>;
+
+/// One child of a split (or a design node) as [`compact`] sees it.
+struct Member<'a> {
+	id: RspNodeId,
+	/// Direction of the child from the anchor (unit; zero for the design reference).
+	direction: RspPoint,
+	subtree: &'a Subtree,
+}
+
+/// Smallest spacing `s` at which members placed at `s · direction` satisfy every
+/// separation between them (with `gap`) and keep every crossing edge within `tan_tolerance`.
+fn compact(
+	members: &[Member],
+	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
+	crossings: &[(RspNodeId, RspNodeId, RspPoint, f64)],
+	gap: f64,
+	tan_tolerance: f64,
+) -> Result<f64, RspDistanceError> {
+	let mut spacing = 0.0f64;
+	// Separations: s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q.
+	for (i, a) in members.iter().enumerate() {
+		for b in &members[i + 1..] {
+			let (reference, subject, angle) = match separations.get(&(a.id, b.id)) {
+				Some(angle) => (a, b, *angle),
+				None => match separations.get(&(b.id, a.id)) {
+					Some(angle) => (b, a, *angle),
+					None => {
+						return Err(RspDistanceError::MissingSeparation {
+							reference: a.id,
+							subject: b.id,
+						})
+					}
+				},
+			};
+			let normal = unit(angle);
+			let reach = |subtree: &Subtree, sign: f64| {
+				subtree
+					.iter()
+					.map(|(_, p)| sign * dot_point(normal, *p))
+					.fold(f64::NEG_INFINITY, f64::max)
+			};
+			let denominator = dot_point(normal, subject.direction - reference.direction);
+			let needed = gap + reach(reference.subtree, 1.0) + reach(subject.subtree, -1.0);
+			spacing = spacing.max(needed / denominator);
+		}
+	}
+	// Crossing edges: d = s·D + w within the tolerance of θ, as two linear bounds on s.
+	let direction_of = |id: RspNodeId| {
+		members
+			.iter()
+			.find(|m| m.id == id)
+			.map(|m| m.direction)
+			.expect("crossing edge side is a member")
+	};
+	for &(reference_side, subject_side, offset, angle) in crossings {
+		let along = unit(angle);
+		let d = direction_of(subject_side) - direction_of(reference_side);
+		let (a_par, a_perp) = (dot_point(d, along), cross_point(along, d));
+		let (b_par, b_perp) = (dot_point(offset, along), cross_point(along, offset));
+		spacing = spacing.max((b_perp - tan_tolerance * b_par) / (tan_tolerance * a_par - a_perp));
+		spacing = spacing.max((-b_perp - tan_tolerance * b_par) / (tan_tolerance * a_par + a_perp));
+	}
+	Ok(spacing)
+}
+
+/// Position of `leaf` within `subtree`.
+fn relative(subtree: &Subtree, leaf: RspNodeId) -> RspPoint {
+	subtree
+		.iter()
+		.find(|(id, _)| *id == leaf)
+		.map(|(_, p)| *p)
+		.expect("edge endpoint lies in its side's subtree")
+}
+
+/// Unit directions of the design nodes from the design anchor: the reference of the design
+/// edge at the anchor, the subject along the edge.
+fn design_directions(
+	history: &RspGraphHistory,
+	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
+) -> Result<Vec<(RspNodeId, RspPoint)>, RspDistanceError> {
+	let Some(design) = history.graphs.first() else {
+		return Ok(Vec::new());
+	};
+	let ids: Vec<RspNodeId> = design.nodes.keys().copied().collect();
+	match ids.as_slice() {
+		[] => Ok(Vec::new()),
+		[only] => Ok(vec![(*only, RspPoint::default())]),
+		[a, b] => {
+			let (reference, subject, angle) = match separations.get(&(*a, *b)) {
+				Some(angle) => (*a, *b, *angle),
+				None => match separations.get(&(*b, *a)) {
+					Some(angle) => (*b, *a, *angle),
+					None => {
+						return Err(RspDistanceError::MissingSeparation {
+							reference: *a,
+							subject: *b,
+						})
+					}
+				},
+			};
+			Ok(vec![(reference, RspPoint::default()), (subject, unit(angle))])
+		}
+		_ => Err(RspDistanceError::UnsupportedDesign { nodes: ids.len() }),
+	}
+}
+
+/// Positions of every node from the spacings: design nodes first, then each split's
+/// children at `spacing · unit(rotation + offset_k)` from their parent's anchor.
+pub fn place_from_spacings(
+	history: &RspGraphHistory,
+	design: &[(RspNodeId, RspPoint)],
+	design_spacing: f64,
+	spacings: &BTreeMap<RspNodeId, f64>,
+) -> BTreeMap<RspNodeId, RspPoint> {
+	let mut positions: BTreeMap<RspNodeId, RspPoint> = design
+		.iter()
+		.map(|(id, direction)| (*id, *direction * design_spacing))
+		.collect();
+	for pass in &history.splits {
+		for (parent, split) in pass {
+			let anchor = positions[parent];
+			let pattern = pattern_for(split.form);
+			for (child, offset) in split.children.iter().zip(&pattern.offsets) {
+				let spacing = spacings.get(parent).copied().unwrap_or(0.0);
+				positions.insert(*child, anchor + unit(split.rotation + offset) * spacing);
+			}
+		}
+	}
+	positions
+}
+
+/// Stage C: resolve the forces rule by hierarchical compaction.
+pub fn resolve_distances(
+	history: &RspGraphHistory,
+	separations: &[RspSeparation],
+	config: &RspDistanceConfig,
+) -> Result<RspPlacement, RspDistanceError> {
+	let valid = |v: f64| v.is_finite() && v > 0.0;
+	if !valid(config.gap) || !valid(config.angle_tolerance) || config.angle_tolerance >= std::f64::consts::FRAC_PI_2 {
+		return Err(RspDistanceError::InvalidConfig);
+	}
+	let tan_tolerance = config.angle_tolerance.tan();
+	let by_pair: BTreeMap<(RspNodeId, RspNodeId), f64> = separations
+		.iter()
+		.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
+		.collect();
+	let design = design_directions(history, &by_pair)?;
+	let Some(last) = history.graphs.last() else {
+		return Ok(RspPlacement::default());
+	};
+
+	// Crossing edges grouped by the split (or design level) where they part, with the
+	// edge's endpoints and intended angle.
+	let mut crossings: BTreeMap<Option<RspNodeId>, Vec<(RspCrossingEdge, RspNodeId, RspNodeId, f64)>> =
+		BTreeMap::new();
+	for crossing in crossing_edges(history) {
+		let c = last.constraints[crossing.edge];
+		crossings
+			.entry(crossing.parent)
+			.or_default()
+			.push((crossing, c.reference, c.subject, f64::from(c.angle)));
+	}
+	let crossing_inputs = |parent: Option<RspNodeId>, subtrees: &BTreeMap<RspNodeId, Subtree>| {
+		crossings
+			.get(&parent)
+			.map(|list| {
+				list.iter()
+					.map(|(crossing, reference, subject, angle)| {
+						let r = relative(&subtrees[&crossing.reference_side], *reference);
+						let t = relative(&subtrees[&crossing.subject_side], *subject);
+						(crossing.reference_side, crossing.subject_side, t - r, *angle)
+					})
+					.collect::<Vec<_>>()
+			})
+			.unwrap_or_default()
+	};
+
+	// Bottom-up: leaves first, then splits from the deepest pass up.
+	let mut subtrees: BTreeMap<RspNodeId, Subtree> = last
+		.nodes
+		.keys()
+		.map(|id| (*id, vec![(*id, RspPoint::default())]))
+		.collect();
+	let mut spacings: BTreeMap<RspNodeId, f64> = BTreeMap::new();
+	for pass in history.splits.iter().rev() {
+		for (parent, split) in pass {
+			let pattern = pattern_for(split.form);
+			let directions: Vec<RspPoint> = pattern
+				.offsets
+				.iter()
+				.map(|offset| unit(split.rotation + offset))
+				.collect();
+			let spacing = {
+				let members: Vec<Member> = split
+					.children
+					.iter()
+					.zip(&directions)
+					.map(|(id, direction)| Member {
+						id: *id,
+						direction: *direction,
+						subtree: &subtrees[id],
+					})
+					.collect();
+				compact(
+					&members,
+					&by_pair,
+					&crossing_inputs(Some(*parent), &subtrees),
+					config.gap,
+					tan_tolerance,
+				)?
+			};
+			let mut merged: Subtree = Vec::new();
+			for (child, direction) in split.children.iter().zip(&directions) {
+				let shift = *direction * spacing;
+				merged.extend(subtrees[child].iter().map(|(leaf, p)| (*leaf, *p + shift)));
+			}
+			subtrees.insert(*parent, merged);
+			spacings.insert(*parent, spacing);
+		}
+	}
+
+	let design_spacing = if design.len() == 2 {
+		let members: Vec<Member> = design
+			.iter()
+			.map(|(id, direction)| Member {
+				id: *id,
+				direction: *direction,
+				subtree: &subtrees[id],
+			})
+			.collect();
+		compact(
+			&members,
+			&by_pair,
+			&crossing_inputs(None, &subtrees),
+			config.gap,
+			tan_tolerance,
+		)?
+	} else {
+		0.0
+	};
+
+	Ok(RspPlacement {
+		positions: place_from_spacings(history, &design, design_spacing, &spacings),
+		spacings,
+		design_spacing,
+	})
+}
+
+/// Independent check of a placement: every separation holds on the final nodes with
+/// `gap`, and every final edge lies within `angle_tolerance` of its intended direction.
+pub fn validate_placement(
+	history: &RspGraphHistory,
+	separations: &[RspSeparation],
+	placement: &RspPlacement,
+	config: &RspDistanceConfig,
+) -> Result<(), RspPlacementError> {
+	let Some(last) = history.graphs.last() else {
+		return Ok(());
+	};
+	let mut leaves: Vec<(RspNodeId, RspPoint)> = Vec::new();
+	for id in last.nodes.keys() {
+		let p = placement
+			.positions
+			.get(id)
+			.ok_or(RspPlacementError::MissingPosition(*id))?;
+		leaves.push((*id, *p));
+	}
+	let extent = leaves
+		.iter()
+		.map(|(_, p)| p.x.abs().max(p.y.abs()))
+		.fold(1.0f64, f64::max);
+	let eps = 1e-9 * extent;
+
+	let parents = node_parents(history);
+	let under = |leaf: RspNodeId, ancestor: RspNodeId| {
+		let mut walk = Some(leaf);
+		while let Some(id) = walk {
+			if id == ancestor {
+				return true;
+			}
+			walk = parents.get(&id).copied().flatten();
+		}
+		false
+	};
+	for s in separations {
+		let normal = unit(f64::from(s.angle));
+		for (_, p) in leaves.iter().filter(|(id, _)| under(*id, s.reference)) {
+			for (_, q) in leaves.iter().filter(|(id, _)| under(*id, s.subject)) {
+				if dot_point(normal, *q - *p) < config.gap - eps {
+					return Err(RspPlacementError::SeparationViolated {
+						reference: s.reference,
+						subject: s.subject,
+					});
+				}
+			}
+		}
+	}
+	for (edge, c) in last.constraints.iter().enumerate() {
+		let d = placement.positions[&c.subject] - placement.positions[&c.reference];
+		if length_point(d) <= eps {
+			return Err(RspPlacementError::EdgeOutOfTolerance { edge });
+		}
+		let deviation = wrap_angle(d.y.atan2(d.x) - f64::from(c.angle)).abs();
+		if deviation > config.angle_tolerance + 1e-9 {
+			return Err(RspPlacementError::EdgeOutOfTolerance { edge });
+		}
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::graph_subdivision::{
+		single_node_design, start_end_design, subdivide_graph_fully, RspGraphSubdivisionConfig,
+	};
+	use crate::separations::derive_separations;
+	use crate::DEFAULT_LOOP_WEIGHT;
+	use margen_rsp::{RspGraph, RspNode};
+	use mythic_dice::Dice;
+
+	fn history(design: RspGraph, seed: i32, loop_weight: f32) -> RspGraphHistory {
+		let mut dice = Dice::new(seed);
+		subdivide_graph_fully(design, &mut dice, loop_weight, &RspGraphSubdivisionConfig::default())
+	}
+
+	fn cases() -> Vec<RspGraphHistory> {
+		let mut out = Vec::new();
+		for seed in 0..15 {
+			for levels in 0..=3 {
+				for loop_weight in [0.0, 0.5, DEFAULT_LOOP_WEIGHT, 1.0] {
+					out.push(history(single_node_design(levels), seed, loop_weight));
+					out.push(history(start_end_design(levels), seed, loop_weight));
+				}
+			}
+		}
+		out
+	}
+
+	fn tolerances() -> [f64; 3] {
+		[5.0_f64.to_radians(), 20.0_f64.to_radians(), 45.0_f64.to_radians()]
+	}
+
+	fn config(angle_tolerance: f64) -> RspDistanceConfig {
+		RspDistanceConfig {
+			gap: 1.0,
+			angle_tolerance,
+		}
+	}
+
+	#[test]
+	fn placements_satisfy_every_constraint() {
+		for history in cases() {
+			let separations = derive_separations(&history).unwrap();
+			for tolerance in tolerances() {
+				let placement = resolve_distances(&history, &separations, &config(tolerance)).unwrap();
+				assert_eq!(
+					validate_placement(&history, &separations, &placement, &config(tolerance)),
+					Ok(())
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn every_spacing_is_minimal() {
+		for history in cases().into_iter().step_by(3) {
+			let separations = derive_separations(&history).unwrap();
+			let by_pair: BTreeMap<_, _> = separations
+				.iter()
+				.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
+				.collect();
+			let design = design_directions(&history, &by_pair).unwrap();
+			for tolerance in tolerances() {
+				let config = config(tolerance);
+				let placement = resolve_distances(&history, &separations, &config).unwrap();
+				for (parent, spacing) in &placement.spacings {
+					let mut shrunk = placement.spacings.clone();
+					shrunk.insert(*parent, spacing * 0.99);
+					let squeezed = RspPlacement {
+						positions: place_from_spacings(&history, &design, placement.design_spacing, &shrunk),
+						..placement.clone()
+					};
+					assert!(validate_placement(&history, &separations, &squeezed, &config).is_err());
+				}
+				if design.len() == 2 {
+					let squeezed = RspPlacement {
+						positions: place_from_spacings(
+							&history,
+							&design,
+							placement.design_spacing * 0.99,
+							&placement.spacings,
+						),
+						..placement.clone()
+					};
+					assert!(validate_placement(&history, &separations, &squeezed, &config).is_err());
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn small_cases() {
+		let config = RspDistanceConfig::default();
+		let resolve = |history: &RspGraphHistory| {
+			let separations = derive_separations(history).unwrap();
+			resolve_distances(history, &separations, &config).unwrap()
+		};
+
+		let single = resolve(&history(single_node_design(0), 1, DEFAULT_LOOP_WEIGHT));
+		assert_eq!(single.positions, BTreeMap::from([(RspNodeId(0), RspPoint::default())]));
+
+		let pair = resolve(&history(start_end_design(0), 1, DEFAULT_LOOP_WEIGHT));
+		assert_eq!(pair.positions[&RspNodeId(0)], RspPoint::default());
+		let end = pair.positions[&RspNodeId(1)];
+		assert!((end.x - 1.0).abs() < 1e-12 && end.y.abs() < 1e-12, "{end:?}");
+
+		// loop_weight 0 with one parent allocates a binary split.
+		let binary = history(single_node_design(1), 3, 0.0);
+		assert_eq!(binary.splits[0][&RspNodeId(0)].children.len(), 2);
+		let placed = resolve(&binary);
+		let children = &binary.splits[0][&RspNodeId(0)].children;
+		let distance = length_point(placed.positions[&children[1]] - placed.positions[&children[0]]);
+		assert!((distance - 1.0).abs() < 1e-12, "{distance}");
+	}
+
+	#[test]
+	fn children_sit_exactly_along_their_pattern_directions() {
+		for history in cases().into_iter().step_by(5) {
+			let separations = derive_separations(&history).unwrap();
+			let placement =
+				resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+			for (parent, split) in history.splits.iter().flatten() {
+				let pattern = pattern_for(split.form);
+				for (child, offset) in split.children.iter().zip(&pattern.offsets) {
+					let d = placement.positions[child] - placement.positions[parent];
+					let deviation = wrap_angle(d.y.atan2(d.x) - (split.rotation + offset)).abs();
+					assert!(deviation < 1e-9, "{deviation}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn resolution_is_deterministic() {
+		let history = history(start_end_design(3), 9, DEFAULT_LOOP_WEIGHT);
+		let separations = derive_separations(&history).unwrap();
+		let config = RspDistanceConfig::default();
+		assert_eq!(
+			resolve_distances(&history, &separations, &config),
+			resolve_distances(&history, &separations, &config)
+		);
+	}
+
+	#[test]
+	fn unsupported_inputs_are_errors() {
+		let mut design = start_end_design(0);
+		design.nodes.insert(RspNodeId(2), RspNode {
+			id: RspNodeId(2),
+			level: 0,
+			parent: None,
+		});
+		let history = RspGraphHistory {
+			graphs: vec![design],
+			splits: Vec::new(),
+		};
+		assert_eq!(
+			resolve_distances(&history, &[], &RspDistanceConfig::default()),
+			Err(RspDistanceError::UnsupportedDesign { nodes: 3 })
+		);
+		let ok = history_with_two();
+		let separations = derive_separations(&ok).unwrap();
+		for bad in [
+			RspDistanceConfig { gap: 0.0, ..Default::default() },
+			RspDistanceConfig { angle_tolerance: 0.0, ..Default::default() },
+		] {
+			assert_eq!(resolve_distances(&ok, &separations, &bad), Err(RspDistanceError::InvalidConfig));
+		}
+	}
+
+	fn history_with_two() -> RspGraphHistory {
+		history(start_end_design(1), 2, DEFAULT_LOOP_WEIGHT)
+	}
+
+	#[test]
+	fn report_compactness() {
+		let mut total = 0.0;
+		let mut count = 0usize;
+		for history in cases() {
+			let separations = derive_separations(&history).unwrap();
+			let placement =
+				resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+			for c in &history.graphs.last().unwrap().constraints {
+				total += length_point(placement.positions[&c.subject] - placement.positions[&c.reference]);
+				count += 1;
+			}
+		}
+		eprintln!("hierarchical compaction: mean edge length {:.2} gaps", total / count as f64);
+	}
+}

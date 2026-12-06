@@ -35,3 +35,4 @@ There is an agreed, layout-level definition of quality, and generated layouts me
 ## Notes
 
 - 2026-12-06: In the [target flow](../docs/rsp-flow.md#target-flow), layout quality is judged on the output of distance resolution (C) and boundaries (E).
+- 2026-12-06: The new path now produces positions (stage C, `resolve_distances`), so layout quality can be judged on its output.

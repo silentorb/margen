@@ -250,6 +250,39 @@ Migration step 2 of the [target flow](rsp-flow.md#target-flow), in `separations.
 - **Consistent with every edge:** edges are only created between siblings and then inherited downward. The edge between two nodes is therefore always the sibling edge of the pair where their ancestry parted, and its angle equals that separation's angle exactly (tested).
 - **Trade-off:** a subtree stays line-separable from every subtree it parted from. Regions cannot interleave or wrap around each other. This is the same nesting the current flow's convex cells give, but abstract. Allowing interleaving would take a later, deliberately local relaxation of the rule.
 
+## Distance resolution (target stage C)
+
+Migration step 3 of the [target flow](rsp-flow.md#target-flow), in `distances.rs`. It is the first stage on the new path that produces geometry: positions in relative units.
+
+**The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. `resolve_distances(history, separations, config)` solves it by **hierarchical compaction**: closed-form bounds, with no search and no iteration.
+
+**Steps:**
+1. **Crossing edges** (`crossing_edges`): every final edge parts at exactly one split, its endpoints' lowest common ancestor, or at the design level. That is the only place its length and direction are decided.
+2. **Bottom-up spacing:** splits are visited from the deepest pass up.
+   - Each subtree is already laid out relative to its own anchor.
+   - A split places its children's subtrees at `s · u_k`, where `u_k = unit(rotation + offset_k)` are the pattern directions. `s` is the smallest value satisfying both kinds of bound below.
+   - **Separations**, for each pair of children with B's separation normal `n`: `s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q`.
+   - **Crossing edges**, for each edge parting at the split, with `D = u_b − u_a`, `w` = its endpoints' offset inside their subtrees, `t̂ = unit(θ)` and `T = tan(angle_tolerance)`: `d = s·D + w` must lie within the tolerance of θ. That is two linear bounds, `s ≥ (b⊥ − T·b∥) / (T·a∥ − a⊥)` and `s ≥ (−b⊥ − T·b∥) / (T·a∥ + a⊥)`, where `a∥ = D·t̂`, `a⊥ = t̂ × D`, `b∥ = w·t̂` and `b⊥ = t̂ × w`.
+3. **Design level:** one design node sits at the origin. Two design nodes are compacted the same way, with the reference at the anchor and the subject along the design edge. Larger designs return `UnsupportedDesign`.
+4. **Top-down positions** (`place_from_spacings`): design nodes first, then each child at its parent's anchor plus `s · u_k`. Every node gets a position: leaves are their point, and split nodes are their pattern centre. Coarse layers can therefore be drawn too.
+
+**Always succeeds:** for `angle_tolerance` in `(0, π/2)` and `gap > 0`, every bound is finite.
+- The separation denominators are positive, because `n` points from `u_i` to `u_j`.
+- The edge denominators are positive, because D is parallel to t̂ (the edge and its separation share the angle exactly), so `T·a∥ > |a⊥|`.
+- Other configurations return `InvalidConfig`.
+
+**What "as close as possible" means here:** each split's spacing is minimal (tested: shrinking any one spacing by 1% breaks a constraint). Children sit only at their pattern directions, so the result is the closest layout *per pattern*, not a global optimum. Coarse directions are exact. A global convex solve (squared edge lengths under the same linear constraints) remains a possible refinement.
+
+**Config** (`RspDistanceConfig`, relative units):
+- `gap = 1`;
+- `angle_tolerance = 20°`, one constant for every edge.
+
+Over the test sweep, final edges average about 1.3 gaps long.
+
+**Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within the tolerance).
+
+**Randomness:** none.
+
 ## Out of scope (for now)
 
 Per-edge / hierarchical angle tolerances, separate Binary vs TernaryOpen weight knobs, connect-all / distance-similarity inheritance thresholds, exposing layout config on `MargenRspGraphView`, 3D angles, and replacing the hex/`MargenWorldMesh` pipeline.

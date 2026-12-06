@@ -79,7 +79,7 @@ Agreed in [task 0004](../tasks/0004-rsp-target-flow.md). This is a design to mig
 | 0 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated |
 | A | Graph subdivision (`subdivide_graph_fully`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form and rotation; tolerance not stored yet): every edge has a frozen direction plus a tolerance (orientation range) | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; pattern choice by context within pool proportions |
 | B | Separation constraints (`derive_separations`; secondary) | `RspSeparation` per design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); the minimum gap is set in C | Sidedness / abstract cells | — |
-| C | Distance resolution (forces rule) | Node positions in relative units | Relative distance | — |
+| C | Distance resolution (`resolve_distances`; forces rule) | `RspPlacement`: a position for every node in relative units, plus each split's spacing | Relative distance | — |
 | D | Absolute scale | Positions in absolute units | Absolute scale (one designed unit, applied uniformly) | — |
 | E | Boundaries (optional) | Concrete cell polygons from positions and separation lines | Concrete boundaries (points → boundaries) | — |
 | F | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context |
@@ -127,8 +127,9 @@ This mirrors compaction in graph drawing's topology → shape → metrics pipeli
 ### Open questions
 
 - ~~Which non-connected pairs need separations, and should they be pairwise or group-wide?~~ Decided in migration step 2: hierarchical. One separation per child pair per split covers every pair of nodes through their lowest common ancestor ([Separation constraints](rsp.md#separation-constraints-target-stage-b)).
-- How is each edge's orientation tolerance set?
-- Which solver: a linear program, min-cost flow, or a closed form per pattern?
+- How is each edge's orientation tolerance set? For now it is one constant (`angle_tolerance`, 20°); per-edge tolerance is open.
+- ~~Which solver?~~ Decided in migration step 3: hierarchical compaction, closed form per split ([Distance resolution](rsp.md#distance-resolution-target-stage-c)). A global convex solve remains a possible refinement.
+- How should designs of more than two nodes be resolved? Stage C supports one or two design nodes for now.
 - Is E needed before F, or can F work from separations directly?
 - 3D and elevation remain out of scope.
 
@@ -146,7 +147,7 @@ Each step below is a later task. The current flow keeps working until its step i
 
 1. **0 + A (done):** design inputs (`single_node_design`, `start_end_design`) and graph subdivision with frozen directions (`subdivide_graph_fully`), plus a direction-drift measure for comparing it with today's subdivision ([Graph subdivision](rsp.md#graph-subdivision-target-stage-a)).
 2. **B (done):** separation constraints derived from A (`derive_separations`, [Separation constraints](rsp.md#separation-constraints-target-stage-b)).
-3. **C:** a distance solver for A + B. It replaces relaxation and clamping, while today's cells still feed skinning.
+3. **C (done):** distance resolution for A + B by hierarchical compaction (`resolve_distances`, [Distance resolution](rsp.md#distance-resolution-target-stage-c)). On the new path it takes the place of relaxation, clamping and re-centring.
 4. **E:** boundaries derived from C, retiring polygon subdivision.
 5. **F / G:** space allocation and sizing (task 0003 and the radii), retiring radii in subdivision.
 6. **H:** constructive footprint fit at a fixed scale.

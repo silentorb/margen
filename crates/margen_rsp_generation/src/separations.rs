@@ -117,11 +117,7 @@ pub fn index_separations(
 	separations: &[RspSeparation],
 ) -> RspSeparationIndex {
 	RspSeparationIndex {
-		parents: history
-			.graphs
-			.iter()
-			.flat_map(|g| g.nodes.values().map(|n| (n.id, n.parent)))
-			.collect(),
+		parents: node_parents(history),
 		by_pair: separations
 			.iter()
 			.map(|s| ((s.reference, s.subject), s.angle))
@@ -130,21 +126,24 @@ pub fn index_separations(
 }
 
 /// `id` followed by its ancestors, up to its design node.
-fn ancestry(index: &RspSeparationIndex, id: RspNodeId) -> Vec<RspNodeId> {
+fn ancestry(parents: &BTreeMap<RspNodeId, Option<RspNodeId>>, id: RspNodeId) -> Vec<RspNodeId> {
 	let mut chain = vec![id];
-	while let Some(Some(parent)) = index.parents.get(chain.last().expect("non-empty")) {
+	while let Some(Some(parent)) = parents.get(chain.last().expect("non-empty")) {
 		chain.push(*parent);
 	}
 	chain
 }
 
-/// Direction `b` lies in relative to `a` (radians), from the separation made where their
-/// ancestry parted: between the children of their lowest common ancestor, or between
-/// their design nodes. `None` when `a == b`, when one is an ancestor of the other, or when
-/// no separation was recorded.
-pub fn separating_direction(index: &RspSeparationIndex, a: RspNodeId, b: RspNodeId) -> Option<f64> {
-	let chain_a = ancestry(index, a);
-	let chain_b = ancestry(index, b);
+/// Where the ancestry of `a` and `b` parted: the ancestors (or the nodes themselves) that
+/// are children of their lowest common ancestor, or their design nodes. `None` when
+/// `a == b` or one is an ancestor of the other.
+pub(crate) fn parting_sides(
+	parents: &BTreeMap<RspNodeId, Option<RspNodeId>>,
+	a: RspNodeId,
+	b: RspNodeId,
+) -> Option<(RspNodeId, RspNodeId)> {
+	let chain_a = ancestry(parents, a);
+	let chain_b = ancestry(parents, b);
 	// Strip the shared tail (common ancestors); the last remaining entries parted there.
 	let shared = chain_a
 		.iter()
@@ -154,6 +153,20 @@ pub fn separating_direction(index: &RspSeparationIndex, a: RspNodeId, b: RspNode
 		.count();
 	let side_a = *chain_a.get(chain_a.len().checked_sub(shared + 1)?)?;
 	let side_b = *chain_b.get(chain_b.len().checked_sub(shared + 1)?)?;
+	Some((side_a, side_b))
+}
+
+/// Parent of every node in `history` (`None` for design nodes).
+pub(crate) fn node_parents(history: &RspGraphHistory) -> BTreeMap<RspNodeId, Option<RspNodeId>> {
+	history
+		.graphs
+		.iter()
+		.flat_map(|g| g.nodes.values().map(|n| (n.id, n.parent)))
+		.collect()
+}
+
+pub fn separating_direction(index: &RspSeparationIndex, a: RspNodeId, b: RspNodeId) -> Option<f64> {
+	let (side_a, side_b) = parting_sides(&index.parents, a, b)?;
 	if let Some(angle) = index.by_pair.get(&(side_a, side_b)) {
 		return Some(f64::from(*angle));
 	}
