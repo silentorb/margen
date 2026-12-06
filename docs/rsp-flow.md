@@ -76,8 +76,8 @@ Agreed in [task 0004](../tasks/0004-rsp-target-flow.md). This is a design to mig
 
 | # | Stage | Model | Introduces | Randomness |
 |---|---|---|---|---|
-| 0 | Design input | Coarse intent graph: nodes with levels; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated |
-| A | Graph subdivision (primary constraints) | Hierarchical intent graph: every edge has a frozen direction plus a tolerance (orientation range) | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; pattern choice by context within pool proportions |
+| 0 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated |
+| A | Graph subdivision (`subdivide_graph_fully`; primary constraints) | Hierarchical intent graph (`Vec<RspGraph>`, one per pass; tolerance not stored yet): every edge has a frozen direction plus a tolerance (orientation range) | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; pattern choice by context within pool proportions |
 | B | Separation constraints (secondary) | Separations for non-connected neighbours: direction, the side each lies on, minimum gap | Sidedness / abstract cells | — |
 | C | Distance resolution (forces rule) | Node positions in relative units | Relative distance | — |
 | D | Absolute scale | Positions in absolute units | Absolute scale (one designed unit, applied uniformly) | — |
@@ -135,9 +135,17 @@ This mirrors compaction in graph drawing's topology → shape → metrics pipeli
 
 ### Migration order
 
-Each step is a later task. The current flow keeps working until its step is replaced.
+The target flow is built as a **parallel path**: new code beside the current flow, which stays unmodified. When the new path can replace current steps 2–5, a later step switches the C ABI and hosts over and retires the old code.
 
-1. **0 + A:** design input and graph subdivision with frozen directions, beside today's subdivision, with a direction-drift measure. The seed design is the start → end example.
+Changing step 2 in place doesn't work:
+- Stage A gives each inherited edge to a child by direction, while today's cuts give it to whichever child holds the doorway. Making the cuts follow A would need repair steps.
+- Nothing downstream can use A's graph-only output until C produces positions.
+
+The new path is therefore verified by unit tests until C exists, and has no Godot view before then.
+
+Each step below is a later task. The current flow keeps working until its step is replaced.
+
+1. **0 + A (done):** design inputs (`single_node_design`, `start_end_design`) and graph subdivision with frozen directions (`subdivide_graph_fully`), plus a direction-drift measure for comparing it with today's subdivision ([Graph subdivision](rsp.md#graph-subdivision-target-stage-a)).
 2. **B:** separation constraints derived from A.
 3. **C:** a distance solver for A + B. It replaces relaxation and clamping, while today's cells still feed skinning.
 4. **E:** boundaries derived from C, retiring polygon subdivision.

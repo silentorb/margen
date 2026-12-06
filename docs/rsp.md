@@ -187,6 +187,49 @@ Defaults: `preferred_edge_length = 120`, `preferred_pathway_length = 60`, `min_s
 - Full layer stacks are not exported over the ABI yet
 - Skinned slabs: `margen_generate_rsp_skin` and friends ([rsp-skinning.md](rsp-skinning.md#c-abi))
 
+## Graph subdivision (target stage A)
+
+Migration step 1 of the [target flow](rsp-flow.md#target-flow), in `graph_subdivision.rs`. It runs **beside** the subdivision above, which it does not change, and nothing in the C ABI uses it yet. It zooms a design graph in, one level per pass, **without any geometry**. Every edge's angle is its *intended* direction: frozen when the edge is created and inherited unchanged.
+
+**Design inputs (stage 0):**
+- `single_node_design(level)`: one node, no edges (today's seed as a graph).
+- `start_end_design(level)`: the start (node 0) and the end (node 1) of a level, with the end east of the start (angle 0).
+
+**Patterns:**
+- Binary children sit at `0` and `π` in the pattern frame.
+- Ternary children sit at `π/2 + k·2π/3`, joined in a loop (Closed) or with one side left out (Open).
+- Forms come from the same per-level pools as above (`allocate_split_forms`).
+
+**Each pass**, for every parent (reading only the previous graph, so splits don't depend on each other):
+
+1. **Exits:** every edge of the parent, with the direction toward its neighbour. That is the edge's angle when the parent is the reference, and the opposite angle when it is the subject.
+2. **Orient** (`orient_pattern`):
+   - Child directions repeat with period `P = 2π / n`, so exit directions are compared mod `P`.
+   - The smallest arc holding them all is the complement of their largest gap. The first child's direction goes to that arc's centre, and every exit then lies within half the arc of some child.
+   - `slack = P/2 − arc/2` is how far the pattern can turn before any exit changes child.
+   - This is closed-form, with no search. With no exits, the rotation is 0.
+3. **Jitter** (`jitter_rotation`): a uniform turn in `±min(orientation_jitter, slack / 2)`. The default is 15°. It never changes which child an exit goes to.
+4. **Assign** (`assign_exits`): each exit goes to the child whose direction is angularly closest. Ties go to the lowest index.
+5. **Open drop** (`open_drop`, Ternary Open only):
+   - The child holding the most exits is the hub.
+   - The side between the other two children is left out, so routes through the parent pass the hub.
+6. **Sibling edges:** child `j` relative to child `i` takes the direction from `i`'s pattern position to `j`'s.
+7. **Rebuild:** children get level `level − 1` and `parent`. Inherited edges keep their index and their exact angle, and move to the assigned children. Sibling edges are appended.
+
+`subdivide_graph_fully` repeats passes until every node is at level 0, returning one graph per pass with the design first.
+
+**Edge ancestry:** both subdivisions keep every inherited edge at its index and append sibling edges after it. Edge `i` of one pass therefore descends from edge `i` of the pass before.
+
+**Drift measure:**
+- `inherited_direction_drift` is the largest change of an inherited edge's angle from one pass to the next. `history_direction_drift` measures a current-flow `RspHistory`.
+- Graph subdivision has zero drift by construction (tested).
+- The current subdivision reaches about 90° over seeds 0–19 at depth 3. An edge's direction can turn a quarter circle while detail is added.
+
+**Randomness:**
+- the bounded orientation jitter, which never changes structure;
+- the per-level form-pool shuffle (deterministic proportions, random arrangement, as above; choosing forms by context is a later step);
+- breaking ties between hubs in an open drop.
+
 ## Out of scope (for now)
 
 Per-edge / hierarchical angle tolerances, separate Binary vs TernaryOpen weight knobs, connect-all / distance-similarity inheritance thresholds, exposing layout config on `MargenRspGraphView`, 3D angles, and replacing the hex/`MargenWorldMesh` pipeline.

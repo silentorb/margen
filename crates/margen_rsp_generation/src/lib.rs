@@ -9,9 +9,17 @@
 //! doorway on the wall shared by its endpoint cells. Together these rule out
 //! node and edge overlaps at every layer (proof in `docs/rsp.md`).
 
+mod graph_subdivision;
 mod layout;
 mod partition;
 mod validate;
+
+pub use graph_subdivision::{
+	assign_exits, history_direction_drift, inherited_direction_drift, inherited_exits,
+	jitter_rotation, open_drop, orient_pattern, pattern_for, sibling_angle, single_node_design,
+	split_graph_node, start_end_design, subdivide_graph_fully, subdivide_graph_pass, wrap_angle,
+	RspExit, RspGraphSplit, RspGraphSubdivisionConfig, RspOrientation, RspPattern,
+};
 
 pub use layout::{
 	layout_rsp_metric_2d, RspLayout, RspLayoutConfig, RspLayoutStats, CELL_CLAMP_SCALE,

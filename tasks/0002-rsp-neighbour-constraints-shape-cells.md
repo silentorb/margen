@@ -38,3 +38,4 @@ Cell shapes follow from neighbour constraints, with randomness limited to bounde
 
 - 2026-12-06: Subdivision decides topology, sidedness, shape and position in one step ([rsp-flow.md](../docs/rsp-flow.md)). This task will be reframed as one or more transitions in the target flow ([task 0004](0004-rsp-target-flow.md)) before work starts.
 - 2026-12-06: In the [target flow](../docs/rsp-flow.md#target-flow) this lands in graph subdivision (A), where inherited directions orient each pattern, and in separation constraints (B), which replace polygon cells as containment. Migration steps 1–2.
+- 2026-12-06: Migration step 1 implemented stage A without geometry: graph subdivision with frozen directions, patterns oriented from inherited exits ([rsp.md](../docs/rsp.md#graph-subdivision-target-stage-a)). Next is B (separation constraints).
