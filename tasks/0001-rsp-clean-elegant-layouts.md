@@ -31,3 +31,7 @@ The higher the layout's quality, the more easily it translates to later concrete
 ## Done when
 
 There is an agreed, layout-level definition of quality, and generated layouts meet it.
+
+## Notes
+
+- 2026-12-06: In the [target flow](../docs/rsp-flow.md#target-flow), layout quality is judged on the output of distance resolution (C) and boundaries (E).

@@ -1,7 +1,7 @@
 ---
 id: 4
 title: Design a target RSP generation flow
-status: open
+status: done
 area: rsp-layout
 created: 2026-12-06
 related:
@@ -39,3 +39,7 @@ Brainstorm, design and document a target flow for RSP generation, beside the cur
 ## Done when
 
 A target flow is agreed and documented beside the current flow in `rsp-flow.md`.
+
+## Notes
+
+- 2026-12-06: Target flow agreed and written to [rsp-flow.md](../docs/rsp-flow.md#target-flow): graph first, stages of constraints (primary orientation, secondary separations), the forces rule as its own stage with a well-posed solver, and subdivision as zooming in. Follow-up work follows its migration order.

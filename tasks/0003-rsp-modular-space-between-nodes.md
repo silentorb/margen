@@ -31,3 +31,7 @@ This is a long-standing intent for RSP that the first meshing pass skipped. What
 ## Done when
 
 Requirements are agreed, a design follows from them, and RSP uses it.
+
+## Notes
+
+- 2026-12-06: In the [target flow](../docs/rsp-flow.md#target-flow) this is space allocation (F), after absolute scale (D).

@@ -1,6 +1,6 @@
 # RSP generation flow
 
-RSP generation as a sequence of **data models** and the **transitions** between them, from the seed to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. This doc records what the sequence is today. A target flow will be written beside it ([task 0004](../tasks/0004-rsp-target-flow.md)), and RSP will move toward it one transition at a time.
+RSP generation as a sequence of **data models** and the **transitions** between them, from the seed to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. This doc records what the sequence is today ([Current flow](#current-flow)) and where it is headed ([Target flow](#target-flow)). RSP moves toward the target one transition at a time.
 
 Detail on each step lives in [rsp.md](rsp.md) (subdivision and layout) and [rsp-skinning.md](rsp-skinning.md) (skinning).
 
@@ -56,3 +56,90 @@ Observations, not proposals:
 - **Steps 3 and 4 only move points,** and step 4 discards step 3's points. The graph view (steps 1–3) and the world (steps 1–7) therefore place nodes differently ([Metric layout](rsp.md#metric-layout) callouts).
 - **Concrete concepts enter early.** Room radii are rolled and shape cuts in step 2, and drive step 3's springs.
 - **Coarse layers go unused.** `RspHistory` keeps every layer, but every later step reads only the final one.
+
+## Target flow
+
+Agreed in [task 0004](../tasks/0004-rsp-target-flow.md). This is a design to migrate toward, not a description of the code.
+
+### Principles
+
+- **Subdivision is zooming in.** It goes from general to specific; it is not just a way to generate complexity. Example: a design of two nodes, the start and the end of a level, joined by one connection. Subdivision then adds more complex navigation between start and destination. Through every level, the coarse edge's meaning survives as a route between the regions its endpoints became.
+- **Graph first.** Intent lives in the graph, and geometry only realizes it. Intended directions are continuous angles. They are frozen when an edge is created and inherited unchanged, so adding detail never changes the established shape.
+- **Stages of constraints.**
+  - **Primary constraints** (connections with orientation ranges) cannot determine a layout on their own.
+  - **Secondary constraints** keep non-connected neighbours apart. Each one acts as one edge of a cell, so a node's cell becomes abstract: the set of separations around it. Polygons become optional and are derived late.
+  - Later stages may add further constraints for other concerns.
+- **Forces are a rule, not a solver.** The 2026-11-14 journal's force idea: connected nodes sit as close as they can be, and stretch only as far as needed. It is the bridge from orientation to distance and gets its own stage. Whatever solves it must be well-posed: deterministic, and always succeeding.
+- Hierarchical uniform passes stay: coarse levels decide first, and finer levels refine within them.
+
+### Data models and transitions
+
+| # | Stage | Model | Introduces | Randomness |
+|---|---|---|---|---|
+| 0 | Design input | Coarse intent graph: nodes with levels; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated |
+| A | Graph subdivision (primary constraints) | Hierarchical intent graph: every edge has a frozen direction plus a tolerance (orientation range) | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; pattern choice by context within pool proportions |
+| B | Separation constraints (secondary) | Separations for non-connected neighbours: direction, the side each lies on, minimum gap | Sidedness / abstract cells | — |
+| C | Distance resolution (forces rule) | Node positions in relative units | Relative distance | — |
+| D | Absolute scale | Positions in absolute units | Absolute scale (one designed unit, applied uniformly) | — |
+| E | Boundaries (optional) | Concrete cell polygons from positions and separation lines | Concrete boundaries (points → boundaries) | — |
+| F | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context |
+| G | Sizing | Room sizes | Room size (from available space) | Bounded variation |
+| H | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — |
+| I–K | Skinner assignment → mesh → C ABI | As in the current flow | Meshing strategy, 3D geometry, engine data | — |
+
+Stage A, in small steps per pass:
+1. Choose a pattern (form) from context.
+2. Orient it from the inherited edge directions, plus bounded jitter.
+3. Assign each inherited edge to the child on its side of the pattern.
+4. Give sibling edges their directions from the pattern.
+
+No geometry is involved.
+
+Stage B derives every separation from A:
+- **Within a pattern:** non-connected siblings, for example Ternary Open's missing side.
+- **Inherited:** once two coarse nodes are separated ("A's subtree lies west of B's"), every pair of their descendants inherits that separation. Coarse shape is therefore fixed by construction.
+- **Implied by connections:** connected neighbours are also separated across their shared boundary.
+
+Stage C resolves the forces rule:
+- **Objective:** minimise connected distances.
+- **Constraints:** orientation ranges (cone conditions) and separations (half-plane conditions with gaps).
+- **Well-posed:** with sides fixed by A and B, every condition is linear, so the problem has a deterministic solution, for example a linear program.
+- **Fit to the rule:** "stretch as needed" is the feasible region, and "as close as possible" is the objective.
+- **Order:** coarse levels resolve first, and each finer level stays within its coarse result.
+
+This mirrors compaction in graph drawing's topology → shape → metrics pipeline.
+
+### Current → target mapping
+
+| Current | Target |
+|---|---|
+| 1 `seed_rsp_layer` | One kind of design input (0) |
+| 2 `subdivide_rsp_pass` | Split into A (graph subdivision), B (separations) and C (distances). E derives polygons, if they are still needed |
+| 3 `layout_rsp_metric_2d`, 4 `center_rooms` | Replaced by C and D. No relaxation, clamp, clearance scale-up or re-centring |
+| 5 `fit_floor_plan` | Split into F (space allocation, including composites), G (sizing; radii leave subdivision) and H (constructive fit at a fixed scale, with no scale search or refit) |
+| 6–8 | Kept |
+
+### Superseded
+
+- **Polygon cells as the resolver.** Today's cells seem to resolve the graph, but the constraints are read back from random geometry, so nothing is resolved. Containment moves to separation constraints (B). Polygons become an optional late product (E).
+- **Iterative relaxation as the solver of the forces rule.** The rule stays (C). Relaxation's flaws (no guarantee, clamps fighting forces, global coupling, physics knobs) belong to that solver, not to the rule.
+
+### Open questions
+
+- Which non-connected pairs need separations (the neighbourhood definition)?
+- Should separations be pairwise or group-wide?
+- How is each edge's orientation tolerance set?
+- Which solver: a linear program, min-cost flow, or a closed form per pattern?
+- Is E needed before F, or can F work from separations directly?
+- 3D and elevation remain out of scope.
+
+### Migration order
+
+Each step is a later task. The current flow keeps working until its step is replaced.
+
+1. **0 + A:** design input and graph subdivision with frozen directions, beside today's subdivision, with a direction-drift measure. The seed design is the start → end example.
+2. **B:** separation constraints derived from A.
+3. **C:** a distance solver for A + B. It replaces relaxation and clamping, while today's cells still feed skinning.
+4. **E:** boundaries derived from C, retiring polygon subdivision.
+5. **F / G:** space allocation and sizing (task 0003 and the radii), retiring radii in subdivision.
+6. **H:** constructive footprint fit at a fixed scale.
