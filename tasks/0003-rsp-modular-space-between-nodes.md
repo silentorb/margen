@@ -1,0 +1,33 @@
+---
+id: 3
+title: Design a modular system for the space between RSP nodes
+status: open
+area: rsp-layout
+created: 2026-12-06
+related:
+  - docs/rsp.md
+  - docs/abstract-to-concrete.md
+  - tasks/0001-rsp-clean-elegant-layouts.md
+---
+
+## Goal
+
+A modular system for adapting the space between nodes, where different solutions can be used in different cases, chosen by context.
+
+## Context
+
+This is a long-standing intent for RSP that the first meshing pass skipped. What it will look like is still undefined.
+
+## Constraints
+
+- Capture requirements before designing.
+- Until then, layout work should avoid choices that would preclude it.
+
+## Open questions
+
+- Which cases need different treatment, and what context selects between solutions?
+- At which step of the abstract-to-concrete sequence does this system sit?
+
+## Done when
+
+Requirements are agreed, a design follows from them, and RSP uses it.

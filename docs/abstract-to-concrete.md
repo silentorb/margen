@@ -12,6 +12,14 @@ Earlier, abstract stages must not be shaped or constrained by what later, concre
 
 If a concrete stage cannot work with the abstract output it receives, add an intermediate step that bridges the gap. Do not push concrete requirements upstream.
 
+## Intentional steps: never fix upstream problems downstream
+
+Generation steps, especially early ones, must be very intentional. The early, abstract steps define the vision for a world; each later step gradually realizes that vision.
+
+Later steps must not need to clean up, repair or reinterpret earlier output. Fix a problem in the step that causes it; do not compensate for it downstream.
+
+Early steps are low fidelity, but their output must still be logical and practical: sound as it stands, not waiting for refinement. In frequency terms, adding higher frequencies (detail) must not change the lower frequencies (the established shape).
+
 ## Many small steps
 
 A seamless transition from abstract to concrete comes from breaking it into many steps, not a few big leaps. The more complex a step is, the more likely it needs to be split into smaller ones. Each step should seem almost primitive in its responsibilities: one concern, with simple inputs and outputs.
@@ -28,3 +36,4 @@ When a step introduces a concrete concept, the feature's doc names the step and 
 2. Does it depend on anything a later stage should decide?
 3. Can its responsibility be stated in one short sentence, or should it be split?
 4. If it introduces a concrete concept, does the feature's doc call it out?
+5. Does it correct or reshape earlier output? If so, fix the earlier step instead.

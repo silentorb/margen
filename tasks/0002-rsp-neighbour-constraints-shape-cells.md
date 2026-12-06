@@ -1,0 +1,35 @@
+---
+id: 2
+title: Let neighbour constraints shape RSP cells
+status: open
+area: rsp-layout
+created: 2026-12-06
+related:
+  - docs/rsp.md
+  - docs/randomness.md
+  - docs/abstract-to-concrete.md
+  - tasks/0001-rsp-clean-elegant-layouts.md
+---
+
+## Goal
+
+A node's constraints with its neighbours influence its cell's shape early in layout, during subdivision. Random cut angles should no longer decide shape.
+
+## Context
+
+Today each split cuts the parent cell at a random angle (binary) or random rotation (ternary); see the Randomness note in [rsp.md](../docs/rsp.md). Neighbour relationships play no part in where cuts fall, and the later metric layout relaxes node points to make up for it.
+
+## Constraints
+
+- Randomness only as bounded, configurable variation on a deterministic result ([randomness.md](../docs/randomness.md)).
+- Shape must be right when the cut is made. Later steps (relaxation, clamping) must not need to compensate for poor cuts ([abstract-to-concrete.md](../docs/abstract-to-concrete.md), intentional steps).
+- Keep the partition invariants and overlap-free guarantee in [rsp.md](../docs/rsp.md).
+
+## Open questions
+
+- How should children be placed relative to the parent's inherited doorways and its neighbours?
+- Which neighbour information is available, and legitimate to use, at each subdivision level?
+
+## Done when
+
+Cell shapes follow from neighbour constraints, with randomness limited to bounded variation, and the invariants still hold.
