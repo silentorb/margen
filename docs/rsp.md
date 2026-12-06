@@ -60,7 +60,7 @@ Randomness is currently a **core driver** of RSP shape, which does not yet follo
 - the dropped side of a Ternary Open split;
 - leaf room radius rolls.
 
-The per-level form pools below already follow the preferred pattern: the proportions are deterministic, and randomness only decides the arrangement.
+The per-level form pools below follow the preferred pattern for their proportions, which are deterministic. The arrangement is still random, though (see the callout there).
 
 ### Per-level form pools
 
@@ -72,6 +72,8 @@ Forms are **not** rolled independently per parent. At the start of each pass, pa
 Integer slot counts use largest-remainder (Hamilton) allocation; remainder ties break in Binary → TernaryOpen → TernaryClosed order. The pool is then shuffled and assigned one-to-one to that group’s parents.
 
 Default `loop_weight` is **`2/3`** (`DEFAULT_LOOP_WEIGHT`) — double the original equal-share `1/3`. Hosts such as `MargenRspGraphView` expose this as an inspector property.
+
+**Randomness:** a shuffle decides which parent gets which form, not context. A thin sliver can receive a ternary split, and neither the parent's cell shape nor its neighbours play a part. That falls short of [randomness.md](randomness.md) (structure from context, randomness only as variation) and is marked for re-evaluation.
 
 ### Room radii and weighted leaf splits
 
@@ -93,6 +95,8 @@ Higher passes are unweighted (centroid cuts, 120° rays), since a node's eventua
 When a parent is replaced, each of its connections is inherited by **exactly one child: the one whose cell holds the edge’s doorway**. When the doorway lies exactly on a new split wall, both children hold it and the lowest child id wins. The doorway itself is unchanged.
 
 Every angle is the direction between the endpoint **node points** (cell centroids during subdivision), so the relative constraints always describe a drawing that actually exists.
+
+**Lower frequencies drift:** angles are recomputed from the children's centroids after every split, and nothing keeps an inherited edge near its parent edge's direction. An edge pointing east at one level can point north-east a level later. Constraints are read back from randomly cut geometry, so the abstract graph never states an intent for geometry to realize. That contradicts [abstract-to-concrete.md](abstract-to-concrete.md) (adding detail must not change the established shape; early steps define the vision) and is marked for re-evaluation; see [task 0002](../tasks/0002-rsp-neighbour-constraints-shape-cells.md).
 
 ## Cells and doorways
 
@@ -146,6 +150,14 @@ The proof is stated in exact arithmetic. Geometry runs in `f64`, and `validate_r
    **Concrete concept:** the springs and repulsion use absolute room radii, so layout is shaped by a concrete concern. That contradicts [abstract-to-concrete.md](abstract-to-concrete.md) and is marked for re-evaluation.
 3. **Clamp** after every step: each point moves toward its cell centroid until it is inside the cell shrunk to `CELL_CLAMP_SCALE` (0.8). That keeps it strictly inside its cell (I2).
 4. **Clearance:** scale up uniformly once more, only if needed. Afterwards node points are at least `min_separation` apart, and every node point is at least `min_separation / 2` from any edge drawing it is not part of. This is a hard guarantee, so drawn node markers of radius ≤ `min_separation / 2` never overlap each other or a foreign edge.
+
+**Downstream cleanup:** relaxation exists because centroids of randomly cut cells fit their constraints poorly. The clamp and the clearance scale-up then correct the relaxation in turn. Each step repairs the one before it, which contradicts the intentional-steps rule in [abstract-to-concrete.md](abstract-to-concrete.md) and is marked for re-evaluation. Shape should be right when the cut is made ([task 0002](../tasks/0002-rsp-neighbour-constraints-shape-cells.md)).
+
+**Optimisation, not construction:** relaxation runs a fixed number of iterations with no guarantee that it satisfies the constraints. `max_angle_residual` reports how far it falls short. It is deterministic, but it is still an open-ended search rather than a step that produces its result directly. That goes against the spirit of [distilled-creativity.md](distilled-creativity.md) and is marked for re-evaluation.
+
+**Concrete concept:** this step introduces absolute scale (`preferred_edge_length`, `min_separation`), not only through the room radii.
+
+**Presentation shapes layout:** `min_separation` is sized so that preview node markers don't overlap. A debug-drawing concern therefore decides layout scale and repulsion. That contradicts [abstract-to-concrete.md](abstract-to-concrete.md) (influence flows one way) and is marked for re-evaluation.
 
 Stats report:
 
