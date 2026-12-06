@@ -77,8 +77,8 @@ Agreed in [task 0004](../tasks/0004-rsp-target-flow.md). This is a design to mig
 | # | Stage | Model | Introduces | Randomness |
 |---|---|---|---|---|
 | 0 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated |
-| A | Graph subdivision (`subdivide_graph_fully`; primary constraints) | Hierarchical intent graph (`Vec<RspGraph>`, one per pass; tolerance not stored yet): every edge has a frozen direction plus a tolerance (orientation range) | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; pattern choice by context within pool proportions |
-| B | Separation constraints (secondary) | Separations for non-connected neighbours: direction, the side each lies on, minimum gap | Sidedness / abstract cells | — |
+| A | Graph subdivision (`subdivide_graph_fully`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form and rotation; tolerance not stored yet): every edge has a frozen direction plus a tolerance (orientation range) | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; pattern choice by context within pool proportions |
+| B | Separation constraints (`derive_separations`; secondary) | `RspSeparation` per design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); the minimum gap is set in C | Sidedness / abstract cells | — |
 | C | Distance resolution (forces rule) | Node positions in relative units | Relative distance | — |
 | D | Absolute scale | Positions in absolute units | Absolute scale (one designed unit, applied uniformly) | — |
 | E | Boundaries (optional) | Concrete cell polygons from positions and separation lines | Concrete boundaries (points → boundaries) | — |
@@ -126,8 +126,7 @@ This mirrors compaction in graph drawing's topology → shape → metrics pipeli
 
 ### Open questions
 
-- Which non-connected pairs need separations (the neighbourhood definition)?
-- Should separations be pairwise or group-wide?
+- ~~Which non-connected pairs need separations, and should they be pairwise or group-wide?~~ Decided in migration step 2: hierarchical. One separation per child pair per split covers every pair of nodes through their lowest common ancestor ([Separation constraints](rsp.md#separation-constraints-target-stage-b)).
 - How is each edge's orientation tolerance set?
 - Which solver: a linear program, min-cost flow, or a closed form per pattern?
 - Is E needed before F, or can F work from separations directly?
@@ -146,7 +145,7 @@ The new path is therefore verified by unit tests until C exists, and has no Godo
 Each step below is a later task. The current flow keeps working until its step is replaced.
 
 1. **0 + A (done):** design inputs (`single_node_design`, `start_end_design`) and graph subdivision with frozen directions (`subdivide_graph_fully`), plus a direction-drift measure for comparing it with today's subdivision ([Graph subdivision](rsp.md#graph-subdivision-target-stage-a)).
-2. **B:** separation constraints derived from A.
+2. **B (done):** separation constraints derived from A (`derive_separations`, [Separation constraints](rsp.md#separation-constraints-target-stage-b)).
 3. **C:** a distance solver for A + B. It replaces relaxation and clamping, while today's cells still feed skinning.
 4. **E:** boundaries derived from C, retiring polygon subdivision.
 5. **F / G:** space allocation and sizing (task 0003 and the radii), retiring radii in subdivision.

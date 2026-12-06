@@ -224,6 +224,9 @@ pub fn sibling_angle(pattern: &RspPattern, rotation: f64, i: usize, j: usize) ->
 /// Children and new sibling edges of one split, plus where each exit went.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspGraphSplit {
+	pub form: RspSplitForm,
+	/// Pattern rotation after jitter (radians): child `k` faces `rotation + offsets[k]`.
+	pub rotation: f64,
 	pub children: Vec<RspNodeId>,
 	/// Child id for each inherited edge index of the parent.
 	pub exit_children: BTreeMap<usize, RspNodeId>,
@@ -281,14 +284,24 @@ pub fn split_graph_node(
 		.collect();
 
 	RspGraphSplit {
+		form,
+		rotation,
 		children,
 		exit_children,
 		sibling_edges,
 	}
 }
 
+/// Stage A output: one graph per pass (the design first) and the splits of each pass.
+/// `splits[k]` (by parent) turns `graphs[k]` into `graphs[k + 1]`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RspGraphHistory {
+	pub graphs: Vec<RspGraph>,
+	pub splits: Vec<BTreeMap<RspNodeId, RspGraphSplit>>,
+}
+
 /// One pass: every node with `level > 0` is replaced by its pattern's children at
-/// `level - 1`.
+/// `level - 1`. Returns the new graph and the splits by parent (empty when nothing splits).
 ///
 /// Forms come from per-level pools ([`allocate_split_forms`]), as in the current flow. Each
 /// parent reads only `graph`, so splits do not depend on each other. Every inherited edge
@@ -299,7 +312,7 @@ pub fn subdivide_graph_pass(
 	dice: &mut Dice,
 	loop_weight: f32,
 	config: &RspGraphSubdivisionConfig,
-) -> RspGraph {
+) -> (RspGraph, BTreeMap<RspNodeId, RspGraphSplit>) {
 	let loop_weight = clamp_loop_weight(loop_weight);
 	let mut parents_by_level: BTreeMap<i32, Vec<RspNodeId>> = BTreeMap::new();
 	for node in graph.nodes.values() {
@@ -308,7 +321,7 @@ pub fn subdivide_graph_pass(
 		}
 	}
 	if parents_by_level.is_empty() {
-		return graph.clone();
+		return (graph.clone(), BTreeMap::new());
 	}
 
 	let mut next_id = graph
@@ -364,7 +377,7 @@ pub fn subdivide_graph_pass(
 		constraints.extend(split.sibling_edges.iter().copied());
 	}
 
-	RspGraph { nodes, constraints }
+	(RspGraph { nodes, constraints }, splits)
 }
 
 /// Repeat [`subdivide_graph_pass`] until every node has `level == 0`. The first graph is
@@ -374,14 +387,17 @@ pub fn subdivide_graph_fully(
 	dice: &mut Dice,
 	loop_weight: f32,
 	config: &RspGraphSubdivisionConfig,
-) -> Vec<RspGraph> {
-	let mut graph = design;
-	let mut graphs = vec![graph.clone()];
-	while graph.nodes.values().any(|node| node.level > 0) {
-		graph = subdivide_graph_pass(&graph, dice, loop_weight, config);
-		graphs.push(graph.clone());
+) -> RspGraphHistory {
+	let mut history = RspGraphHistory {
+		graphs: vec![design],
+		splits: Vec::new(),
+	};
+	while let Some(graph) = history.graphs.last().filter(|g| g.nodes.values().any(|n| n.level > 0)) {
+		let (next, splits) = subdivide_graph_pass(graph, dice, loop_weight, config);
+		history.graphs.push(next);
+		history.splits.push(splits);
 	}
-	graphs
+	history
 }
 
 /// Largest change of an inherited edge's angle from one graph to the next, over all
@@ -559,7 +575,7 @@ mod tests {
 					for design in [single_node_design(levels), start_end_design(levels)] {
 						let mut dice = Dice::new(seed);
 						let graphs =
-							subdivide_graph_fully(design.clone(), &mut dice, loop_weight, &config());
+							subdivide_graph_fully(design.clone(), &mut dice, loop_weight, &config()).graphs;
 						assert_eq!(graphs.len(), levels as usize + 1);
 						let last = graphs.last().unwrap();
 						assert!(last.nodes.values().all(|n| n.level == 0));
@@ -583,7 +599,7 @@ mod tests {
 		for seed in 0..40 {
 			let mut dice = Dice::new(seed);
 			let before = start_end_design(2);
-			let after = subdivide_graph_pass(&before, &mut dice, DEFAULT_LOOP_WEIGHT, &config());
+			let (after, _) = subdivide_graph_pass(&before, &mut dice, DEFAULT_LOOP_WEIGHT, &config());
 			let mut expected_nodes = 0;
 			let mut expected_siblings = 0;
 			for parent in before.nodes.keys() {
@@ -608,7 +624,8 @@ mod tests {
 		for seed in 0..40 {
 			let mut dice = Dice::new(seed);
 			let graphs =
-				subdivide_graph_fully(start_end_design(3), &mut dice, DEFAULT_LOOP_WEIGHT, &config());
+				subdivide_graph_fully(start_end_design(3), &mut dice, DEFAULT_LOOP_WEIGHT, &config())
+					.graphs;
 			let parents = parents(&graphs);
 			let edge = graphs.last().unwrap().constraints[0];
 			assert_eq!(edge.angle, 0.0);

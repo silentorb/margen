@@ -216,7 +216,7 @@ Migration step 1 of the [target flow](rsp-flow.md#target-flow), in `graph_subdiv
 6. **Sibling edges:** child `j` relative to child `i` takes the direction from `i`'s pattern position to `j`'s.
 7. **Rebuild:** children get level `level − 1` and `parent`. Inherited edges keep their index and their exact angle, and move to the assigned children. Sibling edges are appended.
 
-`subdivide_graph_fully` repeats passes until every node is at level 0, returning one graph per pass with the design first.
+`subdivide_graph_fully` repeats passes until every node is at level 0. It returns an `RspGraphHistory`: one graph per pass with the design first, and each pass's splits by parent. Each split records its form, its rotation after jitter, its children and where each exit went.
 
 **Edge ancestry:** both subdivisions keep every inherited edge at its index and append sibling edges after it. Edge `i` of one pass therefore descends from edge `i` of the pass before.
 
@@ -229,6 +229,26 @@ Migration step 1 of the [target flow](rsp-flow.md#target-flow), in `graph_subdiv
 - the bounded orientation jitter, which never changes structure;
 - the per-level form-pool shuffle (deterministic proportions, random arrangement, as above; choosing forms by context is a later step);
 - breaking ties between hubs in an open drop.
+
+## Separation constraints (target stage B)
+
+Migration step 2 of the [target flow](rsp-flow.md#target-flow), in `separations.rs`. These are the secondary constraints that keep nodes apart. They are derived entirely from graph subdivision, so B makes no decisions and uses no randomness.
+
+**Model:** `RspSeparation { reference, subject, angle }`.
+- Everything under `subject` (the node and its descendants) lies on the `angle` side of a line, and everything under `reference` lies on the other side.
+- The minimum gap is left to distance resolution (C), in relative units.
+
+**Where separations come from** (`derive_separations`):
+1. **Design separations** (`design_separations`): every pair of design nodes needs one, taken from the edge that joins them.
+   - A pair with no edge returns `UnseparatedDesignNodes`.
+   - A pair whose edges point different ways returns `ConflictingDesignEdges`.
+2. **Split separations** (`split_separations`): every split records one separation per pair of children. It runs along the pattern line between the two children, in the same orientation as their sibling edge. This includes the pair a Ternary Open split leaves unconnected.
+
+**A relative BSP tree:** each split's separations apply to its children's whole subtrees.
+- **Complete:** any two nodes are separated by the record made where their ancestry parted, between the children of their lowest common ancestor or between their design nodes. `index_separations` and `separating_direction(index, a, b)` look this up.
+- **Small:** one record per child pair per split, not one per node pair.
+- **Consistent with every edge:** edges are only created between siblings and then inherited downward. The edge between two nodes is therefore always the sibling edge of the pair where their ancestry parted, and its angle equals that separation's angle exactly (tested).
+- **Trade-off:** a subtree stays line-separable from every subtree it parted from. Regions cannot interleave or wrap around each other. This is the same nesting the current flow's convex cells give, but abstract. Allowing interleaving would take a later, deliberately local relaxation of the rule.
 
 ## Out of scope (for now)
 

@@ -12,13 +12,19 @@
 mod graph_subdivision;
 mod layout;
 mod partition;
+mod separations;
 mod validate;
 
 pub use graph_subdivision::{
 	assign_exits, history_direction_drift, inherited_direction_drift, inherited_exits,
 	jitter_rotation, open_drop, orient_pattern, pattern_for, sibling_angle, single_node_design,
 	split_graph_node, start_end_design, subdivide_graph_fully, subdivide_graph_pass, wrap_angle,
-	RspExit, RspGraphSplit, RspGraphSubdivisionConfig, RspOrientation, RspPattern,
+	RspExit, RspGraphHistory, RspGraphSplit, RspGraphSubdivisionConfig, RspOrientation, RspPattern,
+};
+pub use separations::{
+	derive_separations, design_separations, index_separations, separating_direction,
+	split_separations, RspSeparation,
+	RspSeparationError, RspSeparationIndex,
 };
 
 pub use layout::{
