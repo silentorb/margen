@@ -18,6 +18,8 @@ Skinning therefore fits the footprints into the partition with explicit margins,
 
 ## Pipeline
 
+These are steps 4–7 of the RSP flow ([rsp-flow.md](rsp-flow.md)).
+
 1. **`center_rooms`** moves each node point to the centre of the largest circle inscribed in its cell.
    - That point is strictly inside the cell, so every partition invariant still holds.
    - This gives each room the most space its cell allows. It cuts the scale needed at depth 3 from a median of about 4.4 to about 1.

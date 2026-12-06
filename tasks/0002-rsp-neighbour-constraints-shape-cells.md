@@ -33,3 +33,7 @@ Today each split cuts the parent cell at a random angle (binary) or random rotat
 ## Done when
 
 Cell shapes follow from neighbour constraints, with randomness limited to bounded variation, and the invariants still hold.
+
+## Notes
+
+- 2026-12-06: Subdivision decides topology, sidedness, shape and position in one step ([rsp-flow.md](../docs/rsp-flow.md)). This task will be reframed as one or more transitions in the target flow ([task 0004](0004-rsp-target-flow.md)) before work starts.
