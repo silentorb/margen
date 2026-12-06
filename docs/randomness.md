@@ -6,7 +6,7 @@ How margen uses randomness. This is a design requirement for every generation fe
 
 It is far easier to inject bounded chaos into an ordered result than to force order out of chaos.
 
-Prefer deterministic, comprehensive algorithms that produce a sound result on their own, then layer bounded, configurable variation on top. Avoid designs that start from randomness and then try to constrain it into acceptable order.
+Prefer deterministic, comprehensive algorithms that produce a sound result on their own, then layer bounded, configurable variation on top. Avoid designs that start from randomness and then try to constrain it into acceptable order. [distilled-creativity.md](distilled-creativity.md) applies the same idea to trial-and-error methods in general.
 
 ## Use randomness sparingly
 

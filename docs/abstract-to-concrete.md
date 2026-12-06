@@ -18,7 +18,7 @@ Generation steps, especially early ones, must be very intentional. The early, ab
 
 Later steps must not need to clean up, repair or reinterpret earlier output. Fix a problem in the step that causes it; do not compensate for it downstream.
 
-Early steps are low fidelity, but their output must still be logical and practical: sound as it stands, not waiting for refinement. In frequency terms, adding higher frequencies (detail) must not change the lower frequencies (the established shape).
+Early steps are low fidelity, but their output must still be logical and practical: sound as it stands, not waiting for refinement (see also [distilled-creativity.md](distilled-creativity.md)). In frequency terms, adding higher frequencies (detail) must not change the lower frequencies (the established shape).
 
 ## Many small steps
 
