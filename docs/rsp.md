@@ -75,7 +75,9 @@ Default `loop_weight` is **`2/3`** (`DEFAULT_LOOP_WEIGHT`) — double the origin
 
 ### Room radii and weighted leaf splits
 
-Absolute size enters as early as possible: every leaf rolls a **room radius** (layout units, uniform in `RspRoomRadius { min, max }`, default `[18, 42]`) at the moment the final pass creates it. The radii live in `RspLayer::radii`. Unlike the partition they are absolute, so scaling the partition never changes them.
+Every leaf rolls a **room radius** (layout units, uniform in `RspRoomRadius { min, max }`, default `[18, 42]`) at the moment the final pass creates it. The radii live in `RspLayer::radii`. Unlike the partition they are absolute, so scaling the partition never changes them.
+
+**Concrete concept:** absolute room size enters during subdivision, an abstract stage, and shapes the final pass's cuts (and the layout springs below). That contradicts [abstract-to-concrete.md](abstract-to-concrete.md) and is marked for re-evaluation.
 
 The final pass uses them to shape its cuts: each child gets an area share of about `r_k² / Σr²`. Shares are blended toward equal until they fit `BINARY_SHARE_RANGE` (`[0.2, 0.8]`) or `TERNARY_SHARE_RANGE` (`[0.2, 0.4]`).
 
@@ -140,6 +142,8 @@ The proof is stated in exact arithmetic. Geometry runs in `f64`, and `validate_r
    - soft angle bands (force only outside `angle_tolerance`);
    - length springs toward `r_a + r_b + preferred_pathway_length` (default 60), or `preferred_edge_length` when an endpoint has no radius;
    - soft repulsion within `max(min_separation, r_a + r_b)`.
+
+   **Concrete concept:** the springs and repulsion use absolute room radii, so layout is shaped by a concrete concern. That contradicts [abstract-to-concrete.md](abstract-to-concrete.md) and is marked for re-evaluation.
 3. **Clamp** after every step: each point moves toward its cell centroid until it is inside the cell shrunk to `CELL_CLAMP_SCALE` (0.8). That keeps it strictly inside its cell (I2).
 4. **Clearance:** scale up uniformly once more, only if needed. Afterwards node points are at least `min_separation` apart, and every node point is at least `min_separation / 2` from any edge drawing it is not part of. This is a hard guarantee, so drawn node markers of radius ≤ `min_separation / 2` never overlap each other or a foreign edge.
 

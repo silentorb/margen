@@ -32,6 +32,7 @@ Godot integration: sibling repo **margen-godot** (GDExtension calling the C ABI)
 - **Crate policy:** Unreal module ≡ at least one Cargo crate. Prefer more focused crates over catch-alls. **Forbidden:** collapsing multiple UE modules into one crate, or inventing umbrella/facade crates (`margen`).
 - **Line endings:** Unix (LF). See [`.gitattributes`](.gitattributes) and [`.editorconfig`](.editorconfig).
 - Prefer a **late engine boundary**: generation outputs datasets; engines convert later via the C ABI.
+- **Abstract to concrete:** each generation stage stays as abstract as it can and concrete concerns enter as late as possible; earlier stages are never shaped by later stages' needs; break the transition into many small, almost primitive steps; call out where a step introduces a concrete concept. See [docs/abstract-to-concrete.md](docs/abstract-to-concrete.md).
 - **Coordinates:** Rust and the C ABI use **right-handed Z-up** (+X right, +Y north/forward, +Z up). See [docs/coordinates.md](docs/coordinates.md). Hosts convert at the boundary.
 - Dice lives in **`mythic_dice`** (mythic-rs); generation crates must not own RNG utilities.
 - **Randomness:** use sparingly. Build a deterministic result first and layer bounded variation on top; consider deterministic noise; call out any use of randomness as a core driver in the feature's doc. See [docs/randomness.md](docs/randomness.md).
