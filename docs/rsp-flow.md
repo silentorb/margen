@@ -141,7 +141,7 @@ Changing step 2 in place doesn't work:
 - Stage A gives each inherited edge to a child by direction, while today's cuts give it to whichever child holds the doorway. Making the cuts follow A would need repair steps.
 - Nothing downstream can use A's graph-only output until C produces positions.
 
-The new path is therefore verified by unit tests until C exists, and has no Godot view before then.
+The new path was verified by unit tests until C existed. Since stage C it is also viewable in Godot: `margen_generate_rsp_target` feeds margen-godot's `MargenRspTargetView` (marloth `scenes/rsp_target_debug.tscn`), which draws any level and colours each edge by how far its drawn direction is from its intended one.
 
 Each step below is a later task. The current flow keeps working until its step is replaced.
 

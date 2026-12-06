@@ -287,6 +287,63 @@ MargenStatus margen_rsp_graph_geometry(
 	const MargenVec2 **out_cell_vertices,
 	size_t *out_cell_vertex_count);
 
+/* --- RSP target flow (docs/rsp-flow.md): design input -> graph subdivision ->
+ * separations -> distance resolution. Parallel to margen_generate_rsp_skeletal. --- */
+
+typedef struct MargenRspTarget MargenRspTarget;
+
+/*
+ * design: 0 = single node, 1 = start -> end (end east of start); anything else is
+ * MARGEN_ERR_INVALID_ARGUMENT. subdivisions: level of the design nodes (clamped >= 0).
+ * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
+ * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap 1 (relative
+ * units, > 0), angle_tolerance 20 degrees (radians, in (0, pi/2)).
+ */
+typedef struct MargenRspTargetConfig {
+	int32_t design;
+	int32_t subdivisions;
+	float loop_weight;
+	float orientation_jitter;
+	float gap;
+	float angle_tolerance;
+} MargenRspTargetConfig;
+
+MargenStatus margen_generate_rsp_target(
+	int32_t seed,
+	const MargenRspTargetConfig *config,
+	MargenRspTarget **out_handle);
+void margen_rsp_target_free(MargenRspTarget *handle);
+
+/*
+ * Every node of every level, sorted by id, with parallel parent ids (UINT32_MAX for
+ * design nodes), levels and positions (relative units, margen XY, +Y north). Split nodes
+ * sit at the anchor their children are placed around. Pointers valid until
+ * margen_rsp_target_free.
+ */
+MargenStatus margen_rsp_target_nodes(
+	const MargenRspTarget *handle,
+	const uint32_t **out_node_ids,
+	const uint32_t **out_parent_ids,
+	const int32_t **out_levels,
+	const MargenVec2 **out_positions,
+	size_t *out_node_count);
+
+/*
+ * Each level's graph, design first and leaves last. Level k's node ids are
+ * layer_node_ids[node_offsets[k] .. + node_counts[k]]; its constraints (intended angles)
+ * are layer_constraints[constraint_offsets[k] .. + constraint_counts[k]].
+ * Pointers valid until margen_rsp_target_free.
+ */
+MargenStatus margen_rsp_target_layers(
+	const MargenRspTarget *handle,
+	size_t *out_layer_count,
+	const uint32_t **out_node_offsets,
+	const uint32_t **out_node_counts,
+	const uint32_t **out_layer_node_ids,
+	const uint32_t **out_constraint_offsets,
+	const uint32_t **out_constraint_counts,
+	const MargenRspConstraint **out_layer_constraints);
+
 /* --- RSP skinning: floor slabs for rooms (nodes) and pathways (constraints), enclosed by
  * walls and ceilings --- */
 

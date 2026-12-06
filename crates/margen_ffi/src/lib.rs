@@ -15,13 +15,16 @@ use margen_generation_structure::{
 	StoryGridResult, WorldGridConfig,
 };
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
-use margen_rsp::{RspPoint, RspRoomRadius};
+use margen_rsp::{RspNodeId, RspPoint, RspRoomRadius};
 use margen_rsp_skinning::{
 	sanitize_config, skin_rsp_layer, validate_floor_plan, RspPieceKind, RspSkinConfig, RspSkinDebug,
 	RspSkinError, RspSurface,
 };
 use margen_rsp_generation::{
-	generate_skeletal_rsp, layout_rsp_metric_2d, validate_rsp_embedding, RspLayoutConfig,
+	derive_separations, generate_skeletal_rsp, layout_rsp_metric_2d, resolve_distances,
+	single_node_design, start_end_design, subdivide_graph_fully, validate_placement,
+	validate_rsp_embedding, RspDistanceConfig, RspGraphSubdivisionConfig, RspLayoutConfig,
+	DEFAULT_LOOP_WEIGHT,
 };
 use mythic_dice::Dice;
 use mythic_math::{Vector3, Vector3i};
@@ -992,6 +995,232 @@ pub unsafe extern "C" fn margen_rsp_graph_geometry(
 	MARGEN_OK
 }
 
+/// Configuration for [`margen_generate_rsp_target`] (the target-flow path: design input,
+/// graph subdivision, separations and distance resolution). Values that are not finite or
+/// are out of range fall back to their defaults.
+///
+/// - `design`: 0 = a single node, 1 = start → end (the end east of the start); anything
+///   else is an error.
+/// - `subdivisions`: level of the design nodes (clamped to `>= 0`).
+/// - `loop_weight`: TernaryClosed share of each per-level form pool (default 2/3).
+/// - `orientation_jitter`: largest random pattern turn, radians (default 15°, `>= 0`).
+/// - `gap`: minimum separation, relative units (default 1, `> 0`).
+/// - `angle_tolerance`: largest edge deviation from its intended direction, radians
+///   (default 20°, in `(0, π/2)`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MargenRspTargetConfig {
+	pub design: i32,
+	pub subdivisions: i32,
+	pub loop_weight: f32,
+	pub orientation_jitter: f32,
+	pub gap: f32,
+	pub angle_tolerance: f32,
+}
+
+/// Opaque handle: every node of every level with its position, plus each level's graph.
+pub struct MargenRspTarget {
+	node_ids: Vec<u32>,
+	/// Parallel to `node_ids`; `u32::MAX` for design nodes.
+	parent_ids: Vec<u32>,
+	levels: Vec<i32>,
+	positions: Vec<MargenVec2>,
+	/// Per level (design first, leaves last): ranges into `layer_node_ids`.
+	layer_node_offsets: Vec<u32>,
+	layer_node_counts: Vec<u32>,
+	layer_node_ids: Vec<u32>,
+	/// Per level: ranges into `layer_constraints` (intended angles).
+	layer_constraint_offsets: Vec<u32>,
+	layer_constraint_counts: Vec<u32>,
+	layer_constraints: Vec<MargenRspConstraint>,
+}
+
+fn rsp_target_from_config(seed: i32, config: &MargenRspTargetConfig) -> Result<MargenRspTarget, String> {
+	let levels = config.subdivisions.max(0);
+	let design = match config.design {
+		0 => single_node_design(levels),
+		1 => start_end_design(levels),
+		other => return Err(format!("unknown RSP target design {other} (0 = single, 1 = start-end)")),
+	};
+	let loop_weight = if config.loop_weight.is_finite() {
+		config.loop_weight.clamp(0.0, 1.0)
+	} else {
+		DEFAULT_LOOP_WEIGHT
+	};
+	let subdivision_defaults = RspGraphSubdivisionConfig::default();
+	let jitter = f64::from(config.orientation_jitter);
+	let subdivision = RspGraphSubdivisionConfig {
+		orientation_jitter: if jitter.is_finite() && jitter >= 0.0 {
+			jitter
+		} else {
+			subdivision_defaults.orientation_jitter
+		},
+	};
+	let distance_defaults = RspDistanceConfig::default();
+	let gap = f64::from(config.gap);
+	let tolerance = f64::from(config.angle_tolerance);
+	let distance = RspDistanceConfig {
+		gap: if gap.is_finite() && gap > 0.0 { gap } else { distance_defaults.gap },
+		angle_tolerance: if tolerance.is_finite() && tolerance > 0.0 && tolerance < std::f64::consts::FRAC_PI_2 {
+			tolerance
+		} else {
+			distance_defaults.angle_tolerance
+		},
+	};
+
+	let mut dice = Dice::new(seed);
+	let history = subdivide_graph_fully(design, &mut dice, loop_weight, &subdivision);
+	let separations = derive_separations(&history).map_err(|e| format!("RSP separations failed: {e:?}"))?;
+	let placement = resolve_distances(&history, &separations, &distance)
+		.map_err(|e| format!("RSP distance resolution failed: {e:?}"))?;
+	debug_assert_eq!(validate_placement(&history, &separations, &placement, &distance), Ok(()));
+
+	let mut nodes: std::collections::BTreeMap<u32, (u32, i32)> = std::collections::BTreeMap::new();
+	for graph in &history.graphs {
+		for node in graph.nodes.values() {
+			nodes.insert(node.id.0, (node.parent.map_or(RSP_NO_PARENT, |p| p.0), node.level));
+		}
+	}
+	let mut target = MargenRspTarget {
+		node_ids: Vec::with_capacity(nodes.len()),
+		parent_ids: Vec::with_capacity(nodes.len()),
+		levels: Vec::with_capacity(nodes.len()),
+		positions: Vec::with_capacity(nodes.len()),
+		layer_node_offsets: Vec::new(),
+		layer_node_counts: Vec::new(),
+		layer_node_ids: Vec::new(),
+		layer_constraint_offsets: Vec::new(),
+		layer_constraint_counts: Vec::new(),
+		layer_constraints: Vec::new(),
+	};
+	for (id, (parent, level)) in &nodes {
+		target.node_ids.push(*id);
+		target.parent_ids.push(*parent);
+		target.levels.push(*level);
+		target.positions.push(rsp_vec2(placement.positions[&RspNodeId(*id)]));
+	}
+	for graph in &history.graphs {
+		target.layer_node_offsets.push(target.layer_node_ids.len() as u32);
+		target.layer_node_counts.push(graph.nodes.len() as u32);
+		target.layer_node_ids.extend(graph.nodes.keys().map(|id| id.0));
+		target.layer_constraint_offsets.push(target.layer_constraints.len() as u32);
+		target.layer_constraint_counts.push(graph.constraints.len() as u32);
+		target.layer_constraints.extend(graph.constraints.iter().map(|c| MargenRspConstraint {
+			subject: c.subject.0,
+			reference: c.reference.0,
+			angle: c.angle,
+		}));
+	}
+	Ok(target)
+}
+
+/// Target-flow RSP path: design input → graph subdivision → separations → distance
+/// resolution. Positions are in relative units (margen XY). Free with
+/// [`margen_rsp_target_free`].
+#[no_mangle]
+pub unsafe extern "C" fn margen_generate_rsp_target(
+	seed: i32,
+	config: *const MargenRspTargetConfig,
+	out_handle: *mut *mut MargenRspTarget,
+) -> MargenStatus {
+	clear_last_error();
+	if config.is_null() || out_handle.is_null() {
+		set_last_error("null pointer in margen_generate_rsp_target");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	match rsp_target_from_config(seed, &*config) {
+		Ok(target) => {
+			*out_handle = Box::into_raw(Box::new(target));
+			MARGEN_OK
+		}
+		Err(message) => {
+			set_last_error(&message);
+			if (*config).design != 0 && (*config).design != 1 {
+				MARGEN_ERR_INVALID_ARGUMENT
+			} else {
+				MARGEN_ERR_GENERATION_FAILED
+			}
+		}
+	}
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_target_free(handle: *mut MargenRspTarget) {
+	if handle.is_null() {
+		return;
+	}
+	drop(Box::from_raw(handle));
+}
+
+/// Every node of every level, sorted by id, with parallel parent ids (`UINT32_MAX` for
+/// design nodes), levels and positions. Pointers valid until `margen_rsp_target_free`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_target_nodes(
+	handle: *const MargenRspTarget,
+	out_node_ids: *mut *const u32,
+	out_parent_ids: *mut *const u32,
+	out_levels: *mut *const i32,
+	out_positions: *mut *const MargenVec2,
+	out_node_count: *mut usize,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null()
+		|| out_node_ids.is_null()
+		|| out_parent_ids.is_null()
+		|| out_levels.is_null()
+		|| out_positions.is_null()
+		|| out_node_count.is_null()
+	{
+		set_last_error("null pointer in margen_rsp_target_nodes");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_node_ids = target.node_ids.as_ptr();
+	*out_parent_ids = target.parent_ids.as_ptr();
+	*out_levels = target.levels.as_ptr();
+	*out_positions = target.positions.as_ptr();
+	*out_node_count = target.node_ids.len();
+	MARGEN_OK
+}
+
+/// Each level's graph (design first, leaves last): node ids at
+/// `layer_node_ids[node_offsets[k] .. + node_counts[k]]` and constraints (intended angles) at
+/// `layer_constraints[constraint_offsets[k] .. + constraint_counts[k]]`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_target_layers(
+	handle: *const MargenRspTarget,
+	out_layer_count: *mut usize,
+	out_node_offsets: *mut *const u32,
+	out_node_counts: *mut *const u32,
+	out_layer_node_ids: *mut *const u32,
+	out_constraint_offsets: *mut *const u32,
+	out_constraint_counts: *mut *const u32,
+	out_layer_constraints: *mut *const MargenRspConstraint,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null()
+		|| out_layer_count.is_null()
+		|| out_node_offsets.is_null()
+		|| out_node_counts.is_null()
+		|| out_layer_node_ids.is_null()
+		|| out_constraint_offsets.is_null()
+		|| out_constraint_counts.is_null()
+		|| out_layer_constraints.is_null()
+	{
+		set_last_error("null pointer in margen_rsp_target_layers");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_layer_count = target.layer_node_offsets.len();
+	*out_node_offsets = target.layer_node_offsets.as_ptr();
+	*out_node_counts = target.layer_node_counts.as_ptr();
+	*out_layer_node_ids = target.layer_node_ids.as_ptr();
+	*out_constraint_offsets = target.layer_constraint_offsets.as_ptr();
+	*out_constraint_counts = target.layer_constraint_counts.as_ptr();
+	*out_layer_constraints = target.layer_constraints.as_ptr();
+	MARGEN_OK
+}
+
 /// Skinning parameters (layout units). Values that are not finite and positive fall back
 /// to the defaults; `target_sides` below 3 falls back to the default.
 ///
@@ -1311,6 +1540,114 @@ pub unsafe extern "C" fn margen_rsp_skin_composite_count(handle: *const MargenRs
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn ffi_rsp_target_smoke() {
+		unsafe {
+			for design in [0, 1] {
+				let config = MargenRspTargetConfig {
+					design,
+					subdivisions: 3,
+					loop_weight: 2.0 / 3.0,
+					orientation_jitter: f32::NAN,
+					gap: -1.0,
+					angle_tolerance: 0.0,
+				};
+				let mut handle: *mut MargenRspTarget = ptr::null_mut();
+				assert_eq!(margen_generate_rsp_target(5, &config, &mut handle), MARGEN_OK);
+				assert!(!handle.is_null());
+
+				let mut ids: *const u32 = ptr::null();
+				let mut parents: *const u32 = ptr::null();
+				let mut levels: *const i32 = ptr::null();
+				let mut positions: *const MargenVec2 = ptr::null();
+				let mut count = 0usize;
+				assert_eq!(
+					margen_rsp_target_nodes(handle, &mut ids, &mut parents, &mut levels, &mut positions, &mut count),
+					MARGEN_OK
+				);
+				let ids = slice::from_raw_parts(ids, count);
+				let parents = slice::from_raw_parts(parents, count);
+				let levels = slice::from_raw_parts(levels, count);
+				let positions = slice::from_raw_parts(positions, count);
+				assert!(ids.windows(2).all(|w| w[0] < w[1]));
+				assert!(positions.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+				let roots = parents.iter().filter(|p| **p == RSP_NO_PARENT).count();
+				assert_eq!(roots, if design == 0 { 1 } else { 2 });
+				assert!(levels.iter().all(|l| (0..=3).contains(l)));
+
+				let mut layer_count = 0usize;
+				let mut node_offsets: *const u32 = ptr::null();
+				let mut node_counts: *const u32 = ptr::null();
+				let mut layer_nodes: *const u32 = ptr::null();
+				let mut constraint_offsets: *const u32 = ptr::null();
+				let mut constraint_counts: *const u32 = ptr::null();
+				let mut layer_constraints: *const MargenRspConstraint = ptr::null();
+				assert_eq!(
+					margen_rsp_target_layers(
+						handle,
+						&mut layer_count,
+						&mut node_offsets,
+						&mut node_counts,
+						&mut layer_nodes,
+						&mut constraint_offsets,
+						&mut constraint_counts,
+						&mut layer_constraints,
+					),
+					MARGEN_OK
+				);
+				assert_eq!(layer_count, 4);
+				let node_offsets = slice::from_raw_parts(node_offsets, layer_count);
+				let node_counts = slice::from_raw_parts(node_counts, layer_count);
+				let constraint_offsets = slice::from_raw_parts(constraint_offsets, layer_count);
+				let constraint_counts = slice::from_raw_parts(constraint_counts, layer_count);
+				let total_nodes = (node_offsets[layer_count - 1] + node_counts[layer_count - 1]) as usize;
+				let total_constraints =
+					(constraint_offsets[layer_count - 1] + constraint_counts[layer_count - 1]) as usize;
+				let layer_nodes = slice::from_raw_parts(layer_nodes, total_nodes);
+				let layer_constraints = slice::from_raw_parts(layer_constraints, total_constraints);
+				for k in 0..layer_count {
+					let nodes = &layer_nodes[node_offsets[k] as usize..][..node_counts[k] as usize];
+					assert!(nodes.iter().all(|n| ids.binary_search(n).is_ok()));
+					let constraints =
+						&layer_constraints[constraint_offsets[k] as usize..][..constraint_counts[k] as usize];
+					for c in constraints {
+						assert!(nodes.contains(&c.subject) && nodes.contains(&c.reference));
+					}
+					if k + 1 == layer_count {
+						assert!(nodes.iter().all(|n| levels[ids.binary_search(n).unwrap()] == 0));
+					}
+				}
+				margen_rsp_target_free(handle);
+			}
+
+			let bad = MargenRspTargetConfig {
+				design: 7,
+				subdivisions: 1,
+				loop_weight: 0.5,
+				orientation_jitter: 0.0,
+				gap: 1.0,
+				angle_tolerance: 0.3,
+			};
+			let mut handle: *mut MargenRspTarget = ptr::null_mut();
+			assert_eq!(margen_generate_rsp_target(1, &bad, &mut handle), MARGEN_ERR_INVALID_ARGUMENT);
+			assert!(handle.is_null());
+			assert_eq!(
+				margen_generate_rsp_target(1, ptr::null(), &mut handle),
+				MARGEN_ERR_INVALID_ARGUMENT
+			);
+			let mut count = 0usize;
+			let mut ids: *const u32 = ptr::null();
+			let mut parents: *const u32 = ptr::null();
+			let mut levels: *const i32 = ptr::null();
+			let mut positions: *const MargenVec2 = ptr::null();
+			assert_eq!(
+				margen_rsp_target_nodes(ptr::null(), &mut ids, &mut parents, &mut levels, &mut positions, &mut count),
+				MARGEN_ERR_INVALID_ARGUMENT
+			);
+			margen_rsp_target_free(ptr::null_mut());
+		}
+	}
 
 	#[test]
 	fn ffi_rsp_skeletal_smoke() {

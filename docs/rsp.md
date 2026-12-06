@@ -186,6 +186,11 @@ Defaults: `preferred_edge_length = 120`, `preferred_pathway_length = 60`, `min_s
 - Free with `margen_rsp_graph_free`
 - Full layer stacks are not exported over the ABI yet
 - Skinned slabs: `margen_generate_rsp_skin` and friends ([rsp-skinning.md](rsp-skinning.md#c-abi))
+- **Target flow** (stages 0 → C, [rsp-flow.md](rsp-flow.md#target-flow)):
+  - `margen_generate_rsp_target(seed, MargenRspTargetConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations and distance resolution. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+  - `margen_rsp_target_nodes`: every node of every level (sorted ids, parents, levels, positions in relative units).
+  - `margen_rsp_target_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
+  - Free with `margen_rsp_target_free`. Debug builds assert `validate_placement`.
 
 ## Graph subdivision (target stage A)
 
