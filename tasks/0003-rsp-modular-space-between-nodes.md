@@ -35,3 +35,4 @@ Requirements are agreed, a design follows from them, and RSP uses it.
 ## Notes
 
 - 2026-12-06: In the [target flow](../docs/rsp-flow.md#target-flow) this is space allocation (F), after absolute scale (D).
+- 2026-12-06: The previous flow, including its floor-plan fit and composite rooms, was removed; skinning is kept as source only ([rsp-skinning.md](../docs/rsp-skinning.md)). This task is stage F of [rsp-flow.md](../docs/rsp-flow.md).

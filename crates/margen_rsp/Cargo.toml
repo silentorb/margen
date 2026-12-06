@@ -5,5 +5,3 @@ edition = "2021"
 description = "Relative Space Partitioning (RSP) core model"
 license = "MIT OR Apache-2.0"
 
-[dependencies]
-mythic_math = { workspace = true }

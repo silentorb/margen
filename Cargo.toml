@@ -9,9 +9,11 @@ members = [
     "crates/margen_generation_surfacing",
     "crates/margen_rsp",
     "crates/margen_rsp_generation",
-    "crates/margen_rsp_skinning",
     "crates/margen_ffi",
 ]
+# Kept as source only while RSP skinning is rebuilt on the new flow (docs/rsp-skinning.md);
+# it targets the removed cell/partition model and does not build.
+exclude = ["crates/margen_rsp_skinning"]
 
 [workspace.dependencies]
 # Sibling mythic-rs repo (mounted at /opt/mythic-rs next to /opt/margen in every build container).

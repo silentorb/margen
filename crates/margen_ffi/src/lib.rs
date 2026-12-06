@@ -15,15 +15,10 @@ use margen_generation_structure::{
 	StoryGridResult, WorldGridConfig,
 };
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
-use margen_rsp::{RspNodeId, RspPoint, RspRoomRadius};
-use margen_rsp_skinning::{
-	sanitize_config, skin_rsp_layer, validate_floor_plan, RspPieceKind, RspSkinConfig, RspSkinDebug,
-	RspSkinError, RspSurface,
-};
+use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
-	derive_separations, generate_skeletal_rsp, layout_rsp_metric_2d, resolve_distances,
-	single_node_design, start_end_design, subdivide_graph_fully, validate_placement,
-	validate_rsp_embedding, RspDistanceConfig, RspGraphSubdivisionConfig, RspLayoutConfig,
+	derive_separations, resolve_distances, single_node_design, start_end_design,
+	subdivide_graph_fully, validate_placement, RspDistanceConfig, RspGraphSubdivisionConfig,
 	DEFAULT_LOOP_WEIGHT,
 };
 use mythic_dice::Dice;
@@ -811,21 +806,6 @@ pub unsafe extern "C" fn margen_resolve_grid_direction(
 	MARGEN_OK
 }
 
-/// Opaque RSP graph handle (nodes, parents, constraints, metric layout, partition geometry).
-pub struct MargenRspGraph {
-	node_ids: Vec<u32>,
-	/// Parallel to `node_ids`; `u32::MAX` means no parent (root / seed).
-	parent_ids: Vec<u32>,
-	constraints: Vec<MargenRspConstraint>,
-	layout: Vec<MargenVec2>,
-	/// Parallel to `constraints`: point on the wall shared by the two endpoint cells.
-	doorways: Vec<MargenVec2>,
-	/// Parallel to `node_ids`: start index and vertex count into `cell_vertices`.
-	cell_offsets: Vec<u32>,
-	cell_counts: Vec<u32>,
-	cell_vertices: Vec<MargenVec2>,
-}
-
 fn rsp_vec2(p: RspPoint) -> MargenVec2 {
 	MargenVec2 {
 		x: p.x as f32,
@@ -843,159 +823,7 @@ pub struct MargenRspConstraint {
 
 const RSP_NO_PARENT: u32 = u32::MAX;
 
-fn rsp_graph_from_skeletal(seed: i32, subdivisions: i32, loop_weight: f32) -> MargenRspGraph {
-	let mut dice = Dice::new(seed);
-	let history =
-		generate_skeletal_rsp(&mut dice, subdivisions, loop_weight, RspRoomRadius::default());
-	let realized = layout_rsp_metric_2d(history.final_layer(), &RspLayoutConfig::default());
-	debug_assert_eq!(validate_rsp_embedding(&realized.layer), Ok(()));
-	let graph = &realized.layer.graph;
-	let partition = &realized.layer.partition;
-	let node_ids: Vec<u32> = graph.nodes.keys().map(|id| id.0).collect();
-	let parent_ids: Vec<u32> = graph
-		.nodes
-		.values()
-		.map(|node| node.parent.map(|id| id.0).unwrap_or(RSP_NO_PARENT))
-		.collect();
-	let constraints: Vec<MargenRspConstraint> = graph
-		.constraints
-		.iter()
-		.map(|c| MargenRspConstraint {
-			subject: c.subject.0,
-			reference: c.reference.0,
-			angle: c.angle,
-		})
-		.collect();
-	let layout: Vec<MargenVec2> = graph
-		.nodes
-		.keys()
-		.map(|id| rsp_vec2(partition.points[id]))
-		.collect();
-	let doorways: Vec<MargenVec2> = partition.doorways.iter().map(|d| rsp_vec2(*d)).collect();
-	let mut cell_offsets = Vec::with_capacity(node_ids.len());
-	let mut cell_counts = Vec::with_capacity(node_ids.len());
-	let mut cell_vertices = Vec::new();
-	for id in graph.nodes.keys() {
-		let cell = &partition.cells[id];
-		cell_offsets.push(cell_vertices.len() as u32);
-		cell_counts.push(cell.vertices.len() as u32);
-		cell_vertices.extend(cell.vertices.iter().map(|v| rsp_vec2(*v)));
-	}
-	MargenRspGraph {
-		node_ids,
-		parent_ids,
-		constraints,
-		layout,
-		doorways,
-		cell_offsets,
-		cell_counts,
-		cell_vertices,
-	}
-}
-
-/// Skeletal RSP graph: one seed at `subdivisions` level, fully subdivided to level 0.
-///
-/// `loop_weight` is the TernaryClosed pool share in `[0, 1]` (see `DEFAULT_LOOP_WEIGHT`).
-#[no_mangle]
-pub unsafe extern "C" fn margen_generate_rsp_skeletal(
-	seed: i32,
-	subdivisions: i32,
-	loop_weight: f32,
-	out_handle: *mut *mut MargenRspGraph,
-) -> MargenStatus {
-	clear_last_error();
-	if out_handle.is_null() {
-		set_last_error("out_handle is null");
-		return MARGEN_ERR_INVALID_ARGUMENT;
-	}
-	let handle = Box::new(rsp_graph_from_skeletal(seed, subdivisions, loop_weight));
-	*out_handle = Box::into_raw(handle);
-	MARGEN_OK
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_graph_free(handle: *mut MargenRspGraph) {
-	if handle.is_null() {
-		return;
-	}
-	drop(Box::from_raw(handle));
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_graph_bulk(
-	handle: *const MargenRspGraph,
-	out_node_ids: *mut *const u32,
-	out_parent_ids: *mut *const u32,
-	out_node_count: *mut usize,
-	out_constraints: *mut *const MargenRspConstraint,
-	out_constraint_count: *mut usize,
-	out_layout: *mut *const MargenVec2,
-	out_layout_count: *mut usize,
-) -> MargenStatus {
-	clear_last_error();
-	if handle.is_null()
-		|| out_node_ids.is_null()
-		|| out_parent_ids.is_null()
-		|| out_node_count.is_null()
-		|| out_constraints.is_null()
-		|| out_constraint_count.is_null()
-		|| out_layout.is_null()
-		|| out_layout_count.is_null()
-	{
-		set_last_error("null pointer in margen_rsp_graph_bulk");
-		return MARGEN_ERR_INVALID_ARGUMENT;
-	}
-	let graph = &*handle;
-	*out_node_ids = graph.node_ids.as_ptr();
-	*out_parent_ids = graph.parent_ids.as_ptr();
-	*out_node_count = graph.node_ids.len();
-	*out_constraints = graph.constraints.as_ptr();
-	*out_constraint_count = graph.constraints.len();
-	*out_layout = graph.layout.as_ptr();
-	*out_layout_count = graph.layout.len();
-	MARGEN_OK
-}
-
-/// Partition geometry for an RSP graph: one doorway per constraint, one convex cell per node.
-///
-/// Edges are drawn `subject → doorway → reference`; cells are counter-clockwise polygons
-/// addressed by `cell_offsets[i]` / `cell_counts[i]` into `cell_vertices` (parallel to node ids).
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_graph_geometry(
-	handle: *const MargenRspGraph,
-	out_doorways: *mut *const MargenVec2,
-	out_doorway_count: *mut usize,
-	out_cell_offsets: *mut *const u32,
-	out_cell_counts: *mut *const u32,
-	out_cell_count: *mut usize,
-	out_cell_vertices: *mut *const MargenVec2,
-	out_cell_vertex_count: *mut usize,
-) -> MargenStatus {
-	clear_last_error();
-	if handle.is_null()
-		|| out_doorways.is_null()
-		|| out_doorway_count.is_null()
-		|| out_cell_offsets.is_null()
-		|| out_cell_counts.is_null()
-		|| out_cell_count.is_null()
-		|| out_cell_vertices.is_null()
-		|| out_cell_vertex_count.is_null()
-	{
-		set_last_error("null pointer in margen_rsp_graph_geometry");
-		return MARGEN_ERR_INVALID_ARGUMENT;
-	}
-	let graph = &*handle;
-	*out_doorways = graph.doorways.as_ptr();
-	*out_doorway_count = graph.doorways.len();
-	*out_cell_offsets = graph.cell_offsets.as_ptr();
-	*out_cell_counts = graph.cell_counts.as_ptr();
-	*out_cell_count = graph.cell_offsets.len();
-	*out_cell_vertices = graph.cell_vertices.as_ptr();
-	*out_cell_vertex_count = graph.cell_vertices.len();
-	MARGEN_OK
-}
-
-/// Configuration for [`margen_generate_rsp_target`] (the target-flow path: design input,
+/// Configuration for [`margen_generate_rsp_graph`] (design input,
 /// graph subdivision, separations and distance resolution). Values that are not finite or
 /// are out of range fall back to their defaults.
 ///
@@ -1009,7 +837,7 @@ pub unsafe extern "C" fn margen_rsp_graph_geometry(
 ///   (default 20°, in `(0, π/2)`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct MargenRspTargetConfig {
+pub struct MargenRspGraphConfig {
 	pub design: i32,
 	pub subdivisions: i32,
 	pub loop_weight: f32,
@@ -1019,7 +847,7 @@ pub struct MargenRspTargetConfig {
 }
 
 /// Opaque handle: every node of every level with its position, plus each level's graph.
-pub struct MargenRspTarget {
+pub struct MargenRspGraph {
 	node_ids: Vec<u32>,
 	/// Parallel to `node_ids`; `u32::MAX` for design nodes.
 	parent_ids: Vec<u32>,
@@ -1035,12 +863,12 @@ pub struct MargenRspTarget {
 	layer_constraints: Vec<MargenRspConstraint>,
 }
 
-fn rsp_target_from_config(seed: i32, config: &MargenRspTargetConfig) -> Result<MargenRspTarget, String> {
+fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<MargenRspGraph, String> {
 	let levels = config.subdivisions.max(0);
 	let design = match config.design {
 		0 => single_node_design(levels),
 		1 => start_end_design(levels),
-		other => return Err(format!("unknown RSP target design {other} (0 = single, 1 = start-end)")),
+		other => return Err(format!("unknown RSP design {other} (0 = single, 1 = start-end)")),
 	};
 	let loop_weight = if config.loop_weight.is_finite() {
 		config.loop_weight.clamp(0.0, 1.0)
@@ -1081,7 +909,7 @@ fn rsp_target_from_config(seed: i32, config: &MargenRspTargetConfig) -> Result<M
 			nodes.insert(node.id.0, (node.parent.map_or(RSP_NO_PARENT, |p| p.0), node.level));
 		}
 	}
-	let mut target = MargenRspTarget {
+	let mut target = MargenRspGraph {
 		node_ids: Vec::with_capacity(nodes.len()),
 		parent_ids: Vec::with_capacity(nodes.len()),
 		levels: Vec::with_capacity(nodes.len()),
@@ -1114,21 +942,21 @@ fn rsp_target_from_config(seed: i32, config: &MargenRspTargetConfig) -> Result<M
 	Ok(target)
 }
 
-/// Target-flow RSP path: design input → graph subdivision → separations → distance
+/// RSP graph: design input → graph subdivision → separations → distance
 /// resolution. Positions are in relative units (margen XY). Free with
-/// [`margen_rsp_target_free`].
+/// [`margen_rsp_graph_free`].
 #[no_mangle]
-pub unsafe extern "C" fn margen_generate_rsp_target(
+pub unsafe extern "C" fn margen_generate_rsp_graph(
 	seed: i32,
-	config: *const MargenRspTargetConfig,
-	out_handle: *mut *mut MargenRspTarget,
+	config: *const MargenRspGraphConfig,
+	out_handle: *mut *mut MargenRspGraph,
 ) -> MargenStatus {
 	clear_last_error();
 	if config.is_null() || out_handle.is_null() {
-		set_last_error("null pointer in margen_generate_rsp_target");
+		set_last_error("null pointer in margen_generate_rsp_graph");
 		return MARGEN_ERR_INVALID_ARGUMENT;
 	}
-	match rsp_target_from_config(seed, &*config) {
+	match rsp_graph_from_config(seed, &*config) {
 		Ok(target) => {
 			*out_handle = Box::into_raw(Box::new(target));
 			MARGEN_OK
@@ -1145,7 +973,7 @@ pub unsafe extern "C" fn margen_generate_rsp_target(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn margen_rsp_target_free(handle: *mut MargenRspTarget) {
+pub unsafe extern "C" fn margen_rsp_graph_free(handle: *mut MargenRspGraph) {
 	if handle.is_null() {
 		return;
 	}
@@ -1153,10 +981,10 @@ pub unsafe extern "C" fn margen_rsp_target_free(handle: *mut MargenRspTarget) {
 }
 
 /// Every node of every level, sorted by id, with parallel parent ids (`UINT32_MAX` for
-/// design nodes), levels and positions. Pointers valid until `margen_rsp_target_free`.
+/// design nodes), levels and positions. Pointers valid until `margen_rsp_graph_free`.
 #[no_mangle]
-pub unsafe extern "C" fn margen_rsp_target_nodes(
-	handle: *const MargenRspTarget,
+pub unsafe extern "C" fn margen_rsp_graph_nodes(
+	handle: *const MargenRspGraph,
 	out_node_ids: *mut *const u32,
 	out_parent_ids: *mut *const u32,
 	out_levels: *mut *const i32,
@@ -1171,7 +999,7 @@ pub unsafe extern "C" fn margen_rsp_target_nodes(
 		|| out_positions.is_null()
 		|| out_node_count.is_null()
 	{
-		set_last_error("null pointer in margen_rsp_target_nodes");
+		set_last_error("null pointer in margen_rsp_graph_nodes");
 		return MARGEN_ERR_INVALID_ARGUMENT;
 	}
 	let target = &*handle;
@@ -1187,8 +1015,8 @@ pub unsafe extern "C" fn margen_rsp_target_nodes(
 /// `layer_node_ids[node_offsets[k] .. + node_counts[k]]` and constraints (intended angles) at
 /// `layer_constraints[constraint_offsets[k] .. + constraint_counts[k]]`.
 #[no_mangle]
-pub unsafe extern "C" fn margen_rsp_target_layers(
-	handle: *const MargenRspTarget,
+pub unsafe extern "C" fn margen_rsp_graph_layers(
+	handle: *const MargenRspGraph,
 	out_layer_count: *mut usize,
 	out_node_offsets: *mut *const u32,
 	out_node_counts: *mut *const u32,
@@ -1207,7 +1035,7 @@ pub unsafe extern "C" fn margen_rsp_target_layers(
 		|| out_constraint_counts.is_null()
 		|| out_layer_constraints.is_null()
 	{
-		set_last_error("null pointer in margen_rsp_target_layers");
+		set_last_error("null pointer in margen_rsp_graph_layers");
 		return MARGEN_ERR_INVALID_ARGUMENT;
 	}
 	let target = &*handle;
@@ -1221,331 +1049,15 @@ pub unsafe extern "C" fn margen_rsp_target_layers(
 	MARGEN_OK
 }
 
-/// Skinning parameters (layout units). Values that are not finite and positive fall back
-/// to the defaults; `target_sides` below 3 falls back to the default.
-///
-/// - `room_radius_min` / `room_radius_max`: range each room's radius is rolled from when
-///   its node is created (it shapes the cell split and the layout too).
-/// - `composite_threshold`: rooms at most this far apart merge into one composite; `0`
-///   means the default and a negative value disables merging.
-/// - `composite_width_ratio`: neck width as a fraction of the smaller merged room's
-///   diameter (clamped to `[0, sin 60°]`; `0` means the default).
-/// - `ceiling_height`: height of walls and ceilings above the floor tops.
-///
-/// Debug-only switches live in [`MargenRspSkinDebugConfig`], not here.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct MargenRspSkinConfig {
-	pub pathway_width: f32,
-	pub gap: f32,
-	pub room_radius_min: f32,
-	pub room_radius_max: f32,
-	pub floor_thickness: f32,
-	pub angular_gap: f32,
-	pub composite_threshold: f32,
-	pub composite_width_ratio: f32,
-	pub target_sides: i32,
-	pub ceiling_height: f32,
-}
-
-/// Debug-only skinning switches, kept apart from [`MargenRspSkinConfig`]. They never change
-/// the floor plan, only which geometry is emitted. All-zero (or NULL) is the default.
-///
-/// - `omit_walls_and_ceilings`: non-zero skips the walls and ceilings (floors only).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MargenRspSkinDebugConfig {
-	pub omit_walls_and_ceilings: i32,
-}
-
-/// Triangle range of one surface of one floor piece. `surface` is
-/// [`MARGEN_RSP_SURFACE_FLOOR`], [`MARGEN_RSP_SURFACE_WALL`] or [`MARGEN_RSP_SURFACE_CEILING`].
-/// `kind` is [`MARGEN_RSP_PIECE_ROOM`] (`id` = node id),
-/// [`MARGEN_RSP_PIECE_PATHWAY`] or [`MARGEN_RSP_PIECE_NECK`] (`id` = constraint index,
-/// `node` = the room it leaves). `group` is the composite the piece belongs to: the lowest
-/// node id of its merged rooms (the room's own id when it is not merged).
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct MargenRspSkinPiece {
-	pub kind: u32,
-	pub surface: u32,
-	pub id: u32,
-	pub node: u32,
-	pub group: u32,
-	pub index_begin: u32,
-	pub index_count: u32,
-}
-
-pub const MARGEN_RSP_PIECE_ROOM: u32 = 0;
-pub const MARGEN_RSP_PIECE_PATHWAY: u32 = 1;
-pub const MARGEN_RSP_PIECE_NECK: u32 = 2;
-
-pub const MARGEN_RSP_SURFACE_FLOOR: u32 = 0;
-pub const MARGEN_RSP_SURFACE_WALL: u32 = 1;
-pub const MARGEN_RSP_SURFACE_CEILING: u32 = 2;
-
-/// Opaque skinned RSP handle: slab, wall and ceiling mesh plus room circles.
-pub struct MargenRspSkin {
-	positions: Vec<MargenVec3>,
-	normals: Vec<MargenVec3>,
-	indices: Vec<u32>,
-	pieces: Vec<MargenRspSkinPiece>,
-	room_nodes: Vec<u32>,
-	room_centers: Vec<MargenVec2>,
-	room_radii: Vec<f32>,
-	scale: f32,
-	composite_count: u32,
-}
-
-fn room_radius_from_ffi(config: Option<&MargenRspSkinConfig>) -> RspRoomRadius {
-	let Some(c) = config else {
-		return RspRoomRadius::default();
-	};
-	RspRoomRadius {
-		min: f64::from(c.room_radius_min),
-		max: f64::from(c.room_radius_max),
-	}
-	.sanitize()
-}
-
-fn skin_config_from_ffi(config: Option<&MargenRspSkinConfig>) -> RspSkinConfig {
-	let defaults = RspSkinConfig::default();
-	let Some(c) = config else {
-		return defaults;
-	};
-	let composite_threshold = if c.composite_threshold < 0.0 {
-		0.0
-	} else if c.composite_threshold > 0.0 && c.composite_threshold.is_finite() {
-		c.composite_threshold
-	} else {
-		defaults.composite_threshold
-	};
-	let composite_width_ratio = if c.composite_width_ratio > 0.0 {
-		c.composite_width_ratio
-	} else {
-		defaults.composite_width_ratio
-	};
-	sanitize_config(&RspSkinConfig {
-		pathway_width: c.pathway_width,
-		gap: c.gap,
-		composite_threshold,
-		composite_width_ratio,
-		floor_thickness: c.floor_thickness,
-		ceiling_height: c.ceiling_height,
-		target_sides: if c.target_sides >= 3 {
-			c.target_sides as u32
-		} else {
-			defaults.target_sides
-		},
-		angular_gap: c.angular_gap,
-	})
-}
-
-fn skin_debug_from_ffi(debug: Option<&MargenRspSkinDebugConfig>) -> RspSkinDebug {
-	let debug = debug.copied().unwrap_or_default();
-	RspSkinDebug {
-		walls_and_ceilings: debug.omit_walls_and_ceilings == 0,
-	}
-}
-
-fn rsp_skin_from_skeletal(
-	seed: i32,
-	subdivisions: i32,
-	loop_weight: f32,
-	room_radius: RspRoomRadius,
-	config: &RspSkinConfig,
-	debug: &RspSkinDebug,
-) -> Result<MargenRspSkin, RspSkinError> {
-	let mut dice = Dice::new(seed);
-	let history = generate_skeletal_rsp(&mut dice, subdivisions, loop_weight, room_radius);
-	let realized = layout_rsp_metric_2d(history.final_layer(), &RspLayoutConfig::default());
-	let (plan, mesh) = skin_rsp_layer(&realized.layer, config, debug)?;
-	debug_assert_eq!(validate_floor_plan(&plan), Ok(()));
-	debug_assert_eq!(validate_rsp_embedding(&plan.layer), Ok(()));
-	let vec3 = |v: &Vector3| MargenVec3 {
-		x: v.x,
-		y: v.y,
-		z: v.z,
-	};
-	let pieces = mesh
-		.pieces
-		.iter()
-		.map(|piece| {
-			let (kind, id, node) = match piece.kind {
-				RspPieceKind::Room(node) => (MARGEN_RSP_PIECE_ROOM, node.0, node.0),
-				RspPieceKind::Pathway { constraint, node } => {
-					(MARGEN_RSP_PIECE_PATHWAY, constraint as u32, node.0)
-				}
-				RspPieceKind::Neck { constraint, node } => {
-					(MARGEN_RSP_PIECE_NECK, constraint as u32, node.0)
-				}
-			};
-			let surface = match piece.surface {
-				RspSurface::Floor => MARGEN_RSP_SURFACE_FLOOR,
-				RspSurface::Wall => MARGEN_RSP_SURFACE_WALL,
-				RspSurface::Ceiling => MARGEN_RSP_SURFACE_CEILING,
-			};
-			MargenRspSkinPiece {
-				kind,
-				surface,
-				id,
-				node,
-				group: piece.group.0,
-				index_begin: piece.index_begin,
-				index_count: piece.index_count,
-			}
-		})
-		.collect();
-	Ok(MargenRspSkin {
-		positions: mesh.positions.iter().map(vec3).collect(),
-		normals: mesh.normals.iter().map(vec3).collect(),
-		indices: mesh.indices,
-		pieces,
-		room_nodes: plan.rooms.iter().map(|r| r.node.0).collect(),
-		room_centers: plan.rooms.iter().map(|r| rsp_vec2(r.center)).collect(),
-		room_radii: plan.rooms.iter().map(|r| r.radius as f32).collect(),
-		scale: plan.scale as f32,
-		composite_count: plan.composites.len() as u32,
-	})
-}
-
-/// Skinned skeletal RSP: same graph and layout as `margen_generate_rsp_skeletal`, turned into
-/// floor slabs enclosed by walls and ceilings. `config` (generation) and `debug` (debug-only
-/// switches) may each be NULL for defaults. Fails with
-/// `MARGEN_ERR_GENERATION_FAILED` (see `margen_last_error`) when no fitting scale exists.
-#[no_mangle]
-pub unsafe extern "C" fn margen_generate_rsp_skin(
-	seed: i32,
-	subdivisions: i32,
-	loop_weight: f32,
-	config: *const MargenRspSkinConfig,
-	debug: *const MargenRspSkinDebugConfig,
-	out_handle: *mut *mut MargenRspSkin,
-) -> MargenStatus {
-	clear_last_error();
-	if out_handle.is_null() {
-		set_last_error("out_handle is null");
-		return MARGEN_ERR_INVALID_ARGUMENT;
-	}
-	*out_handle = ptr::null_mut();
-	let room_radius = room_radius_from_ffi(config.as_ref());
-	let config = skin_config_from_ffi(config.as_ref());
-	let debug = skin_debug_from_ffi(debug.as_ref());
-	match rsp_skin_from_skeletal(seed, subdivisions, loop_weight, room_radius, &config, &debug) {
-		Ok(skin) => {
-			*out_handle = Box::into_raw(Box::new(skin));
-			MARGEN_OK
-		}
-		Err(error) => {
-			set_last_error(&format!("RSP skinning failed: {error:?}"));
-			MARGEN_ERR_GENERATION_FAILED
-		}
-	}
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_skin_free(handle: *mut MargenRspSkin) {
-	if handle.is_null() {
-		return;
-	}
-	drop(Box::from_raw(handle));
-}
-
-/// Slab mesh in margen XYZ (Z up; floor tops at z = 0). Flat shaded: `normals` is parallel
-/// to `positions`; triangles are counter-clockwise seen from outside. Pointers valid until
-/// `margen_rsp_skin_free`.
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_skin_mesh(
-	handle: *const MargenRspSkin,
-	out_positions: *mut *const MargenVec3,
-	out_normals: *mut *const MargenVec3,
-	out_vertex_count: *mut usize,
-	out_indices: *mut *const u32,
-	out_index_count: *mut usize,
-	out_pieces: *mut *const MargenRspSkinPiece,
-	out_piece_count: *mut usize,
-) -> MargenStatus {
-	clear_last_error();
-	if handle.is_null()
-		|| out_positions.is_null()
-		|| out_normals.is_null()
-		|| out_vertex_count.is_null()
-		|| out_indices.is_null()
-		|| out_index_count.is_null()
-		|| out_pieces.is_null()
-		|| out_piece_count.is_null()
-	{
-		set_last_error("null pointer in margen_rsp_skin_mesh");
-		return MARGEN_ERR_INVALID_ARGUMENT;
-	}
-	let skin = &*handle;
-	*out_positions = skin.positions.as_ptr();
-	*out_normals = skin.normals.as_ptr();
-	*out_vertex_count = skin.positions.len();
-	*out_indices = skin.indices.as_ptr();
-	*out_index_count = skin.indices.len();
-	*out_pieces = skin.pieces.as_ptr();
-	*out_piece_count = skin.pieces.len();
-	MARGEN_OK
-}
-
-/// Room circles (margen XY, same space as the mesh), sorted by node id. Pointers valid
-/// until `margen_rsp_skin_free`.
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_skin_rooms(
-	handle: *const MargenRspSkin,
-	out_node_ids: *mut *const u32,
-	out_centers: *mut *const MargenVec2,
-	out_radii: *mut *const f32,
-	out_room_count: *mut usize,
-) -> MargenStatus {
-	clear_last_error();
-	if handle.is_null()
-		|| out_node_ids.is_null()
-		|| out_centers.is_null()
-		|| out_radii.is_null()
-		|| out_room_count.is_null()
-	{
-		set_last_error("null pointer in margen_rsp_skin_rooms");
-		return MARGEN_ERR_INVALID_ARGUMENT;
-	}
-	let skin = &*handle;
-	*out_node_ids = skin.room_nodes.as_ptr();
-	*out_centers = skin.room_centers.as_ptr();
-	*out_radii = skin.room_radii.as_ptr();
-	*out_room_count = skin.room_nodes.len();
-	MARGEN_OK
-}
-
-/// Uniform scale the skinning applied to the layout (1 when the layout already had room).
-/// Returns 0 for a NULL handle.
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_skin_scale(handle: *const MargenRspSkin) -> f32 {
-	if handle.is_null() {
-		return 0.0;
-	}
-	(*handle).scale
-}
-
-/// Number of composite rooms (two or more rooms merged through necks). Returns 0 for a
-/// NULL handle.
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_skin_composite_count(handle: *const MargenRspSkin) -> u32 {
-	if handle.is_null() {
-		return 0;
-	}
-	(*handle).composite_count
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 
 	#[test]
-	fn ffi_rsp_target_smoke() {
+	fn ffi_rsp_graph_smoke() {
 		unsafe {
 			for design in [0, 1] {
-				let config = MargenRspTargetConfig {
+				let config = MargenRspGraphConfig {
 					design,
 					subdivisions: 3,
 					loop_weight: 2.0 / 3.0,
@@ -1553,8 +1065,8 @@ mod tests {
 					gap: -1.0,
 					angle_tolerance: 0.0,
 				};
-				let mut handle: *mut MargenRspTarget = ptr::null_mut();
-				assert_eq!(margen_generate_rsp_target(5, &config, &mut handle), MARGEN_OK);
+				let mut handle: *mut MargenRspGraph = ptr::null_mut();
+				assert_eq!(margen_generate_rsp_graph(5, &config, &mut handle), MARGEN_OK);
 				assert!(!handle.is_null());
 
 				let mut ids: *const u32 = ptr::null();
@@ -1563,7 +1075,7 @@ mod tests {
 				let mut positions: *const MargenVec2 = ptr::null();
 				let mut count = 0usize;
 				assert_eq!(
-					margen_rsp_target_nodes(handle, &mut ids, &mut parents, &mut levels, &mut positions, &mut count),
+					margen_rsp_graph_nodes(handle, &mut ids, &mut parents, &mut levels, &mut positions, &mut count),
 					MARGEN_OK
 				);
 				let ids = slice::from_raw_parts(ids, count);
@@ -1584,7 +1096,7 @@ mod tests {
 				let mut constraint_counts: *const u32 = ptr::null();
 				let mut layer_constraints: *const MargenRspConstraint = ptr::null();
 				assert_eq!(
-					margen_rsp_target_layers(
+					margen_rsp_graph_layers(
 						handle,
 						&mut layer_count,
 						&mut node_offsets,
@@ -1618,10 +1130,10 @@ mod tests {
 						assert!(nodes.iter().all(|n| levels[ids.binary_search(n).unwrap()] == 0));
 					}
 				}
-				margen_rsp_target_free(handle);
+				margen_rsp_graph_free(handle);
 			}
 
-			let bad = MargenRspTargetConfig {
+			let bad = MargenRspGraphConfig {
 				design: 7,
 				subdivisions: 1,
 				loop_weight: 0.5,
@@ -1629,11 +1141,11 @@ mod tests {
 				gap: 1.0,
 				angle_tolerance: 0.3,
 			};
-			let mut handle: *mut MargenRspTarget = ptr::null_mut();
-			assert_eq!(margen_generate_rsp_target(1, &bad, &mut handle), MARGEN_ERR_INVALID_ARGUMENT);
+			let mut handle: *mut MargenRspGraph = ptr::null_mut();
+			assert_eq!(margen_generate_rsp_graph(1, &bad, &mut handle), MARGEN_ERR_INVALID_ARGUMENT);
 			assert!(handle.is_null());
 			assert_eq!(
-				margen_generate_rsp_target(1, ptr::null(), &mut handle),
+				margen_generate_rsp_graph(1, ptr::null(), &mut handle),
 				MARGEN_ERR_INVALID_ARGUMENT
 			);
 			let mut count = 0usize;
@@ -1642,122 +1154,10 @@ mod tests {
 			let mut levels: *const i32 = ptr::null();
 			let mut positions: *const MargenVec2 = ptr::null();
 			assert_eq!(
-				margen_rsp_target_nodes(ptr::null(), &mut ids, &mut parents, &mut levels, &mut positions, &mut count),
+				margen_rsp_graph_nodes(ptr::null(), &mut ids, &mut parents, &mut levels, &mut positions, &mut count),
 				MARGEN_ERR_INVALID_ARGUMENT
 			);
-			margen_rsp_target_free(ptr::null_mut());
-		}
-	}
-
-	#[test]
-	fn ffi_rsp_skeletal_smoke() {
-		unsafe {
-			let mut handle: *mut MargenRspGraph = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skeletal(7, 2, 2.0 / 3.0, &mut handle),
-				MARGEN_OK
-			);
-			assert!(!handle.is_null());
-
-			let mut node_ids: *const u32 = ptr::null();
-			let mut parent_ids: *const u32 = ptr::null();
-			let mut constraints: *const MargenRspConstraint = ptr::null();
-			let mut layout: *const MargenVec2 = ptr::null();
-			let mut node_count = 0usize;
-			let mut constraint_count = 0usize;
-			let mut layout_count = 0usize;
-			assert_eq!(
-				margen_rsp_graph_bulk(
-					handle,
-					&mut node_ids,
-					&mut parent_ids,
-					&mut node_count,
-					&mut constraints,
-					&mut constraint_count,
-					&mut layout,
-					&mut layout_count,
-				),
-				MARGEN_OK
-			);
-			assert!(node_count >= 1);
-			assert_eq!(layout_count, node_count);
-			assert!(!node_ids.is_null());
-			assert!(!parent_ids.is_null());
-			assert!(!constraints.is_null());
-			assert!(!layout.is_null());
-			for i in 0..node_count {
-				let parent = *parent_ids.add(i);
-				assert_ne!(parent, RSP_NO_PARENT, "subdivided leaves should have parents");
-			}
-			for i in 0..constraint_count {
-				let c = *constraints.add(i);
-				assert!(c.angle.is_finite());
-			}
-
-			let mut doorways: *const MargenVec2 = ptr::null();
-			let mut doorway_count = 0usize;
-			let mut cell_offsets: *const u32 = ptr::null();
-			let mut cell_counts: *const u32 = ptr::null();
-			let mut cell_count = 0usize;
-			let mut cell_vertices: *const MargenVec2 = ptr::null();
-			let mut cell_vertex_count = 0usize;
-			assert_eq!(
-				margen_rsp_graph_geometry(
-					handle,
-					&mut doorways,
-					&mut doorway_count,
-					&mut cell_offsets,
-					&mut cell_counts,
-					&mut cell_count,
-					&mut cell_vertices,
-					&mut cell_vertex_count,
-				),
-				MARGEN_OK
-			);
-			assert_eq!(doorway_count, constraint_count);
-			assert_eq!(cell_count, node_count);
-			let mut expected_offset = 0u32;
-			for i in 0..cell_count {
-				assert_eq!(*cell_offsets.add(i), expected_offset);
-				let count = *cell_counts.add(i);
-				assert!(count >= 3, "cells are polygons");
-				expected_offset += count;
-			}
-			assert_eq!(expected_offset as usize, cell_vertex_count);
-			assert!(!cell_vertices.is_null());
-
-			margen_rsp_graph_free(handle);
-
-			let mut zero: *mut MargenRspGraph = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skeletal(0, 0, 2.0 / 3.0, &mut zero),
-				MARGEN_OK
-			);
-			let mut z_nodes: *const u32 = ptr::null();
-			let mut z_parents: *const u32 = ptr::null();
-			let mut z_constraints: *const MargenRspConstraint = ptr::null();
-			let mut z_layout: *const MargenVec2 = ptr::null();
-			let mut z_node_count = 0usize;
-			let mut z_constraint_count = 0usize;
-			let mut z_layout_count = 0usize;
-			assert_eq!(
-				margen_rsp_graph_bulk(
-					zero,
-					&mut z_nodes,
-					&mut z_parents,
-					&mut z_node_count,
-					&mut z_constraints,
-					&mut z_constraint_count,
-					&mut z_layout,
-					&mut z_layout_count,
-				),
-				MARGEN_OK
-			);
-			assert_eq!(z_node_count, 1);
-			assert_eq!(z_constraint_count, 0);
-			assert_eq!(z_layout_count, 1);
-			assert_eq!(*z_parents, RSP_NO_PARENT);
-			margen_rsp_graph_free(zero);
+			margen_rsp_graph_free(ptr::null_mut());
 		}
 	}
 
@@ -2022,163 +1422,4 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn ffi_rsp_skin_smoke() {
-		unsafe {
-			let mut handle: *mut MargenRspSkin = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skin(7, 3, 2.0 / 3.0, ptr::null(), ptr::null(), &mut handle),
-				MARGEN_OK
-			);
-			assert!(!handle.is_null());
-			assert!(margen_rsp_skin_scale(handle) >= 1.0);
-
-			let mut positions: *const MargenVec3 = ptr::null();
-			let mut normals: *const MargenVec3 = ptr::null();
-			let mut vertex_count = 0usize;
-			let mut indices: *const u32 = ptr::null();
-			let mut index_count = 0usize;
-			let mut pieces: *const MargenRspSkinPiece = ptr::null();
-			let mut piece_count = 0usize;
-			assert_eq!(
-				margen_rsp_skin_mesh(
-					handle,
-					&mut positions,
-					&mut normals,
-					&mut vertex_count,
-					&mut indices,
-					&mut index_count,
-					&mut pieces,
-					&mut piece_count,
-				),
-				MARGEN_OK
-			);
-			assert!(vertex_count > 0 && !positions.is_null() && !normals.is_null());
-			assert_eq!(index_count % 3, 0);
-			for i in 0..index_count {
-				assert!((*indices.add(i) as usize) < vertex_count);
-			}
-			let mut covered = 0u32;
-			for i in 0..piece_count {
-				let piece = *pieces.add(i);
-				assert_eq!(piece.index_begin, covered);
-				assert!(piece.kind <= MARGEN_RSP_PIECE_NECK);
-				assert!(piece.surface <= MARGEN_RSP_SURFACE_CEILING);
-				if piece.kind == MARGEN_RSP_PIECE_ROOM {
-					assert!(piece.group <= piece.node, "a composite is named by its lowest node");
-				}
-				covered += piece.index_count;
-			}
-			assert_eq!(covered as usize, index_count);
-
-			let mut room_nodes: *const u32 = ptr::null();
-			let mut centers: *const MargenVec2 = ptr::null();
-			let mut radii: *const f32 = ptr::null();
-			let mut room_count = 0usize;
-			assert_eq!(
-				margen_rsp_skin_rooms(handle, &mut room_nodes, &mut centers, &mut radii, &mut room_count),
-				MARGEN_OK
-			);
-			let rooms = (0..piece_count)
-				.map(|i| *pieces.add(i))
-				.filter(|p| p.kind == MARGEN_RSP_PIECE_ROOM && p.surface == MARGEN_RSP_SURFACE_FLOOR)
-				.count();
-			let skin = &*handle;
-			for surface in [MARGEN_RSP_SURFACE_WALL, MARGEN_RSP_SURFACE_CEILING] {
-				assert!(
-					skin.pieces.iter().any(|p| p.surface == surface),
-					"walls and ceilings are on by default"
-				);
-			}
-			assert_eq!(room_count, rooms);
-			for i in 0..room_count {
-				assert!(*radii.add(i) > 0.0);
-			}
-			margen_rsp_skin_free(handle);
-
-			// Unusable config values fall back to the defaults.
-			let config = MargenRspSkinConfig {
-				pathway_width: 0.0,
-				gap: -1.0,
-				room_radius_min: f32::NAN,
-				room_radius_max: 0.0,
-				floor_thickness: 0.0,
-				angular_gap: 0.0,
-				composite_threshold: f32::NAN,
-				composite_width_ratio: -1.0,
-				target_sides: 0,
-				ceiling_height: -1.0,
-			};
-			let mut defaults: *mut MargenRspSkin = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &config, ptr::null(), &mut defaults),
-				MARGEN_OK,
-				"invalid values fall back to defaults"
-			);
-			margen_rsp_skin_free(defaults);
-
-			// A huge threshold merges every room into one composite: necks, no pathways.
-			let merge_all = MargenRspSkinConfig {
-				composite_threshold: 1.0e9,
-				..config
-			};
-			let mut merged: *mut MargenRspSkin = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_all, ptr::null(), &mut merged),
-				MARGEN_OK
-			);
-			assert_eq!(margen_rsp_skin_composite_count(merged), 1);
-			let skin = &*merged;
-			assert!(skin.pieces.iter().all(|p| p.kind != MARGEN_RSP_PIECE_PATHWAY));
-			assert!(skin.pieces.iter().any(|p| p.kind == MARGEN_RSP_PIECE_NECK));
-			let group = skin.pieces[0].group;
-			assert!(skin.pieces.iter().all(|p| p.group == group));
-			margen_rsp_skin_free(merged);
-
-			// A negative threshold disables merging.
-			let merge_none = MargenRspSkinConfig {
-				composite_threshold: -1.0,
-				..config
-			};
-			let mut plain: *mut MargenRspSkin = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, &merge_none, ptr::null(), &mut plain),
-				MARGEN_OK
-			);
-			assert_eq!(margen_rsp_skin_composite_count(plain), 0);
-			assert!((*plain).pieces.iter().all(|p| p.kind != MARGEN_RSP_PIECE_NECK));
-			margen_rsp_skin_free(plain);
-
-			// The debug switch drops walls and ceilings but keeps every floor piece.
-			let mut with_walls: *mut MargenRspSkin = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), ptr::null(), &mut with_walls),
-				MARGEN_OK
-			);
-			let floors_only = MargenRspSkinDebugConfig {
-				omit_walls_and_ceilings: 1,
-			};
-			let mut floors: *mut MargenRspSkin = ptr::null_mut();
-			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), &floors_only, &mut floors),
-				MARGEN_OK
-			);
-			let floor_pieces = |skin: &MargenRspSkin| {
-				skin.pieces
-					.iter()
-					.filter(|p| p.surface == MARGEN_RSP_SURFACE_FLOOR)
-					.count()
-			};
-			assert!((*floors).pieces.iter().all(|p| p.surface == MARGEN_RSP_SURFACE_FLOOR));
-			assert_eq!(floor_pieces(&*floors), floor_pieces(&*with_walls));
-			assert!((*floors).indices.len() < (*with_walls).indices.len());
-			margen_rsp_skin_free(with_walls);
-			margen_rsp_skin_free(floors);
-
-			assert_eq!(
-				margen_generate_rsp_skin(7, 2, 2.0 / 3.0, ptr::null(), ptr::null(), ptr::null_mut()),
-				MARGEN_ERR_INVALID_ARGUMENT
-			);
-		}
-	}
 }

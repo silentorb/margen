@@ -1,7 +1,7 @@
 ---
 id: 2
 title: Let neighbour constraints shape RSP cells
-status: open
+status: done
 area: rsp-layout
 created: 2026-12-06
 related:
@@ -41,3 +41,4 @@ Cell shapes follow from neighbour constraints, with randomness limited to bounde
 - 2026-12-06: Migration step 1 implemented stage A without geometry: graph subdivision with frozen directions, patterns oriented from inherited exits ([rsp.md](../docs/rsp.md#graph-subdivision-target-stage-a)). Next is B (separation constraints).
 - 2026-12-06: Migration step 2 implemented stage B: hierarchical separation constraints, one per child pair per split, which replace polygon cells as containment ([rsp.md](../docs/rsp.md#separation-constraints-target-stage-b)). Next is C (distance resolution).
 - 2026-12-06: Migration step 3 implemented stage C: distance resolution by hierarchical compaction ([rsp.md](../docs/rsp.md#distance-resolution-target-stage-c)). Next is E (boundaries), or a Godot view of the new path.
+- 2026-12-06: Done. The new flow replaced the previous one ([rsp-flow.md](../docs/rsp-flow.md#previous-flow-removed)): random cuts are gone, inherited directions orient each pattern (A), and separations derived from the patterns are the abstract cells (B). Polygon cells, if still needed, will be derived from them (E).

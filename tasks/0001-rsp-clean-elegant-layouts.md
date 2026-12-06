@@ -36,3 +36,4 @@ There is an agreed, layout-level definition of quality, and generated layouts me
 
 - 2026-12-06: In the [target flow](../docs/rsp-flow.md#target-flow), layout quality is judged on the output of distance resolution (C) and boundaries (E).
 - 2026-12-06: The new path now produces positions (stage C, `resolve_distances`), so layout quality can be judged on its output.
+- 2026-12-06: The previous flow (cell subdivision and metric layout) was removed. Layout is now judged in `MargenRspGraphView` (marloth `scenes/rsp_graph_debug.tscn`) on stage C's output.

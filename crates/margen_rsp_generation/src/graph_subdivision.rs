@@ -8,7 +8,7 @@
 //!
 //! Runs beside the current subdivision (`subdivide_rsp_pass`), which it does not change.
 
-use margen_rsp::{RspAngle, RspConstraint, RspGraph, RspHistory, RspNode, RspNodeId};
+use margen_rsp::{RspAngle, RspConstraint, RspGraph, RspNode, RspNodeId};
 use mythic_dice::Dice;
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -416,16 +416,10 @@ pub fn inherited_direction_drift<'a>(graphs: impl IntoIterator<Item = &'a RspGra
 	drift
 }
 
-/// [`inherited_direction_drift`] of the current flow's subdivision history.
-pub fn history_direction_drift(history: &RspHistory) -> f64 {
-	inherited_direction_drift(history.layers.iter().map(|layer| &layer.graph))
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::{generate_skeletal_rsp, DEFAULT_LOOP_WEIGHT};
-	use margen_rsp::RspRoomRadius;
+	use crate::DEFAULT_LOOP_WEIGHT;
 	use std::collections::BTreeSet;
 
 	const EPS: f64 = 1e-9;
@@ -670,19 +664,5 @@ mod tests {
 		});
 		assert!((inherited_direction_drift([&before, &after]) - 0.5).abs() < 1e-6);
 		assert_eq!(inherited_direction_drift([&before]), 0.0);
-	}
-
-	#[test]
-	fn current_subdivision_drift_is_measurable() {
-		let mut max = 0.0f64;
-		for seed in 0..20 {
-			let mut dice = Dice::new(seed);
-			let history =
-				generate_skeletal_rsp(&mut dice, 3, DEFAULT_LOOP_WEIGHT, RspRoomRadius::default());
-			let drift = history_direction_drift(&history);
-			assert!(drift.is_finite() && drift <= PI + EPS);
-			max = max.max(drift);
-		}
-		eprintln!("current subdivision: max inherited direction drift {:.1}°", max.to_degrees());
 	}
 }
