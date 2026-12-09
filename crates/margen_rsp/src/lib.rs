@@ -94,6 +94,145 @@ pub fn length_point(a: RspPoint) -> f64 {
 	dot_point(a, a).sqrt()
 }
 
+/// Unit vector at `angle` (radians, 0 = +X east).
+pub fn unit_point(angle: f64) -> RspPoint {
+	RspPoint::new(angle.cos(), angle.sin())
+}
+
+/// Convex region of the plane, as its boundary points in counter-clockwise order. Empty when
+/// it has fewer than three points.
+///
+/// Named a region rather than a polygon: it is the planar form of an owned piece of space
+/// (`docs/rsp-realization.md`), which later stages may extend beyond 2D.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RspRegion {
+	pub points: Vec<RspPoint>,
+}
+
+impl RspRegion {
+	pub fn is_empty(&self) -> bool {
+		self.points.len() < 3
+	}
+}
+
+/// Convex hull of `points` (Andrew's monotone chain), counter-clockwise, without collinear
+/// points. Fewer than three distinct non-collinear points give an empty region.
+pub fn convex_hull(points: &[RspPoint]) -> RspRegion {
+	let mut sorted: Vec<RspPoint> = points.to_vec();
+	sorted.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+	sorted.dedup();
+	if sorted.len() < 3 {
+		return RspRegion::default();
+	}
+	let turn = |o: RspPoint, a: RspPoint, b: RspPoint| cross_point(a - o, b - o);
+	let mut hull: Vec<RspPoint> = Vec::with_capacity(sorted.len() * 2);
+	for pass in [sorted.clone(), sorted.iter().rev().copied().collect()] {
+		let start = hull.len();
+		for p in pass {
+			while hull.len() >= start + 2 && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+				hull.pop();
+			}
+			hull.push(p);
+		}
+		hull.pop();
+	}
+	if hull.len() < 3 {
+		return RspRegion::default();
+	}
+	RspRegion { points: hull }
+}
+
+/// The part of `region` where `normal · x ≤ offset`. Clipping a convex region by a half-plane
+/// keeps it convex and counter-clockwise.
+pub fn clip_half_plane(region: &RspRegion, normal: RspPoint, offset: f64) -> RspRegion {
+	if region.is_empty() {
+		return RspRegion::default();
+	}
+	let side = |p: RspPoint| dot_point(normal, p) - offset;
+	let n = region.points.len();
+	let mut out = Vec::with_capacity(n + 1);
+	for i in 0..n {
+		let p = region.points[i];
+		let q = region.points[(i + 1) % n];
+		let (dp, dq) = (side(p), side(q));
+		if dp <= 0.0 {
+			out.push(p);
+		}
+		if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
+			out.push(p + (q - p) * (dp / (dp - dq)));
+		}
+	}
+	if out.len() < 3 {
+		return RspRegion::default();
+	}
+	RspRegion { points: out }
+}
+
+/// Signed area (positive for counter-clockwise points).
+pub fn region_area(region: &RspRegion) -> f64 {
+	let n = region.points.len();
+	if n < 3 {
+		return 0.0;
+	}
+	(0..n)
+		.map(|i| cross_point(region.points[i], region.points[(i + 1) % n]))
+		.sum::<f64>()
+		* 0.5
+}
+
+/// Distance from `p` to the boundary of a convex counter-clockwise region: positive inside,
+/// negative outside (the most violated edge line). `-inf` for an empty region.
+pub fn region_depth(region: &RspRegion, p: RspPoint) -> f64 {
+	let n = region.points.len();
+	if n < 3 {
+		return f64::NEG_INFINITY;
+	}
+	(0..n)
+		.map(|i| {
+			let a = region.points[i];
+			let edge = region.points[(i + 1) % n] - a;
+			cross_point(edge, p - a) / length_point(edge)
+		})
+		.fold(f64::INFINITY, f64::min)
+}
+
+/// `p` lies inside `region` with at least `margin` to every edge line.
+pub fn region_contains(region: &RspRegion, p: RspPoint, margin: f64) -> bool {
+	region_depth(region, p) >= margin
+}
+
+/// Every turn of the region is counter-clockwise (within `eps`, scaled by edge lengths).
+pub fn region_is_convex(region: &RspRegion, eps: f64) -> bool {
+	let n = region.points.len();
+	if n < 3 {
+		return false;
+	}
+	(0..n).all(|i| {
+		let a = region.points[i];
+		let b = region.points[(i + 1) % n];
+		let c = region.points[(i + 2) % n];
+		cross_point(b - a, c - b) >= -eps * length_point(b - a) * length_point(c - b)
+	})
+}
+
+/// Two convex regions have disjoint interiors: some edge line of either one has the other
+/// wholly on its outer side (separating axis test, with `eps` slack for shared boundaries).
+pub fn regions_disjoint(a: &RspRegion, b: &RspRegion, eps: f64) -> bool {
+	let separates = |from: &RspRegion, other: &RspRegion| {
+		let n = from.points.len();
+		(0..n).any(|i| {
+			let p = from.points[i];
+			let edge = from.points[(i + 1) % n] - p;
+			let len = length_point(edge);
+			other
+				.points
+				.iter()
+				.all(|q| cross_point(edge, *q - p) / len <= eps)
+		})
+	};
+	a.is_empty() || b.is_empty() || separates(a, b) || separates(b, a)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -128,5 +267,61 @@ mod tests {
 		assert!((graph.constraints[0].angle - FRAC_PI_2).abs() < 1e-5);
 		assert_eq!(graph.constraints[0].subject, a);
 		assert_eq!(graph.constraints[0].reference, b);
+	}
+
+	fn square() -> RspRegion {
+		RspRegion {
+			points: vec![
+				RspPoint::new(0.0, 0.0),
+				RspPoint::new(2.0, 0.0),
+				RspPoint::new(2.0, 2.0),
+				RspPoint::new(0.0, 2.0),
+			],
+		}
+	}
+
+	#[test]
+	fn hull_of_square_with_interior_and_collinear_points() {
+		let mut points = square().points;
+		points.push(RspPoint::new(1.0, 1.0));
+		points.push(RspPoint::new(1.0, 0.0));
+		let hull = convex_hull(&points);
+		assert_eq!(hull.points.len(), 4);
+		assert!((region_area(&hull) - 4.0).abs() < 1e-12);
+	}
+
+	#[test]
+	fn hull_of_degenerate_points_is_empty() {
+		assert!(convex_hull(&[RspPoint::new(1.0, 1.0)]).is_empty());
+		let line = [RspPoint::new(0.0, 0.0), RspPoint::new(1.0, 1.0), RspPoint::new(2.0, 2.0)];
+		assert!(convex_hull(&line).is_empty());
+	}
+
+	#[test]
+	fn clip_keeps_all_none_or_a_part() {
+		let s = square();
+		let east = RspPoint::new(1.0, 0.0);
+		assert_eq!(clip_half_plane(&s, east, 5.0), s);
+		assert!(clip_half_plane(&s, east, -1.0).is_empty());
+		let half = clip_half_plane(&s, east, 1.0);
+		assert!((region_area(&half) - 2.0).abs() < 1e-12);
+		assert!(region_is_convex(&half, 1e-12));
+		// A diagonal cut through two vertices leaves a triangle without duplicate points.
+		let diagonal = clip_half_plane(&s, RspPoint::new(1.0, 1.0), 2.0);
+		assert_eq!(diagonal.points.len(), 3);
+		assert!((region_area(&diagonal) - 2.0).abs() < 1e-12);
+	}
+
+	#[test]
+	fn depth_containment_and_disjointness() {
+		let s = square();
+		assert!((region_depth(&s, RspPoint::new(1.0, 0.5)) - 0.5).abs() < 1e-12);
+		assert!(region_contains(&s, RspPoint::new(1.0, 1.0), 1.0));
+		assert!(!region_contains(&s, RspPoint::new(1.0, 1.0), 1.1));
+		assert!(region_depth(&s, RspPoint::new(3.0, 1.0)) < 0.0);
+		let east = clip_half_plane(&s, RspPoint::new(-1.0, 0.0), -1.0);
+		let west = clip_half_plane(&s, RspPoint::new(1.0, 0.0), 1.0);
+		assert!(regions_disjoint(&east, &west, 1e-12));
+		assert!(!regions_disjoint(&s, &east, 1e-12));
 	}
 }

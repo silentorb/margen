@@ -17,9 +17,9 @@ use margen_generation_structure::{
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
 use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
-	derive_separations, resolve_distances, single_node_design, start_end_design,
-	subdivide_graph_fully, validate_placement, RspDistanceConfig, RspGraphSubdivisionConfig,
-	DEFAULT_LOOP_WEIGHT,
+	derive_claims, derive_separations, resolve_distances, single_node_design, start_end_design,
+	subdivide_graph_fully, validate_claims, validate_placement, RspClaimOwner, RspDistanceConfig,
+	RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
 };
 use mythic_dice::Dice;
 use mythic_math::{Vector3, Vector3i};
@@ -861,7 +861,19 @@ pub struct MargenRspGraph {
 	layer_constraint_offsets: Vec<u32>,
 	layer_constraint_counts: Vec<u32>,
 	layer_constraints: Vec<MargenRspConstraint>,
+	/// Stage E: the world outline, then each claim's owner and points.
+	world_points: Vec<MargenVec2>,
+	claim_owner_kinds: Vec<u32>,
+	claim_owner_ids: Vec<u32>,
+	claim_point_offsets: Vec<u32>,
+	claim_point_counts: Vec<u32>,
+	claim_points: Vec<MargenVec2>,
 }
+
+/// [`margen_rsp_graph_claims`] owner kind: a node of any level (`owner_id` = node id).
+pub const MARGEN_RSP_CLAIM_NODE: u32 = 0;
+/// [`margen_rsp_graph_claims`] owner kind: a ternary split's gap (`owner_id` = split node id).
+pub const MARGEN_RSP_CLAIM_GAP: u32 = 1;
 
 fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<MargenRspGraph, String> {
 	let levels = config.subdivisions.max(0);
@@ -902,6 +914,8 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	let placement = resolve_distances(&history, &separations, &distance)
 		.map_err(|e| format!("RSP distance resolution failed: {e:?}"))?;
 	debug_assert_eq!(validate_placement(&history, &separations, &placement, &distance), Ok(()));
+	let claims = derive_claims(&history, &separations, &placement, distance.gap);
+	debug_assert_eq!(validate_claims(&history, &placement, &claims, distance.gap), Ok(()));
 
 	let mut nodes: std::collections::BTreeMap<u32, (u32, i32)> = std::collections::BTreeMap::new();
 	for graph in &history.graphs {
@@ -920,7 +934,24 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		layer_constraint_offsets: Vec::new(),
 		layer_constraint_counts: Vec::new(),
 		layer_constraints: Vec::new(),
+		world_points: claims.world.points.iter().map(|p| rsp_vec2(*p)).collect(),
+		claim_owner_kinds: Vec::with_capacity(claims.claims.len()),
+		claim_owner_ids: Vec::with_capacity(claims.claims.len()),
+		claim_point_offsets: Vec::with_capacity(claims.claims.len()),
+		claim_point_counts: Vec::with_capacity(claims.claims.len()),
+		claim_points: Vec::new(),
 	};
+	for claim in &claims.claims {
+		let (kind, id) = match claim.owner {
+			RspClaimOwner::Node(id) => (MARGEN_RSP_CLAIM_NODE, id.0),
+			RspClaimOwner::Gap { split } => (MARGEN_RSP_CLAIM_GAP, split.0),
+		};
+		target.claim_owner_kinds.push(kind);
+		target.claim_owner_ids.push(id);
+		target.claim_point_offsets.push(target.claim_points.len() as u32);
+		target.claim_point_counts.push(claim.region.points.len() as u32);
+		target.claim_points.extend(claim.region.points.iter().map(|p| rsp_vec2(*p)));
+	}
 	for (id, (parent, level)) in &nodes {
 		target.node_ids.push(*id);
 		target.parent_ids.push(*parent);
@@ -1049,6 +1080,49 @@ pub unsafe extern "C" fn margen_rsp_graph_layers(
 	MARGEN_OK
 }
 
+/// Stage E claims: the convex world outline (counter-clockwise), then every claim with its
+/// owner (`MARGEN_RSP_CLAIM_NODE` and a node id, or `MARGEN_RSP_CLAIM_GAP` and a split id) and
+/// its convex counter-clockwise points at `points[point_offsets[k] .. + point_counts[k]]`.
+/// Node claims come first by node id, then gap claims by split id. Pointers valid until
+/// `margen_rsp_graph_free`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_claims(
+	handle: *const MargenRspGraph,
+	out_world_points: *mut *const MargenVec2,
+	out_world_count: *mut usize,
+	out_owner_kinds: *mut *const u32,
+	out_owner_ids: *mut *const u32,
+	out_point_offsets: *mut *const u32,
+	out_point_counts: *mut *const u32,
+	out_points: *mut *const MargenVec2,
+	out_claim_count: *mut usize,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null()
+		|| out_world_points.is_null()
+		|| out_world_count.is_null()
+		|| out_owner_kinds.is_null()
+		|| out_owner_ids.is_null()
+		|| out_point_offsets.is_null()
+		|| out_point_counts.is_null()
+		|| out_points.is_null()
+		|| out_claim_count.is_null()
+	{
+		set_last_error("null pointer in margen_rsp_graph_claims");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_world_points = target.world_points.as_ptr();
+	*out_world_count = target.world_points.len();
+	*out_owner_kinds = target.claim_owner_kinds.as_ptr();
+	*out_owner_ids = target.claim_owner_ids.as_ptr();
+	*out_point_offsets = target.claim_point_offsets.as_ptr();
+	*out_point_counts = target.claim_point_counts.as_ptr();
+	*out_points = target.claim_points.as_ptr();
+	*out_claim_count = target.claim_owner_kinds.len();
+	MARGEN_OK
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1130,6 +1204,42 @@ mod tests {
 						assert!(nodes.iter().all(|n| levels[ids.binary_search(n).unwrap()] == 0));
 					}
 				}
+
+				let mut world: *const MargenVec2 = ptr::null();
+				let mut world_count = 0usize;
+				let mut kinds: *const u32 = ptr::null();
+				let mut owners: *const u32 = ptr::null();
+				let mut point_offsets: *const u32 = ptr::null();
+				let mut point_counts: *const u32 = ptr::null();
+				let mut points: *const MargenVec2 = ptr::null();
+				let mut claim_count = 0usize;
+				assert_eq!(
+					margen_rsp_graph_claims(
+						handle,
+						&mut world,
+						&mut world_count,
+						&mut kinds,
+						&mut owners,
+						&mut point_offsets,
+						&mut point_counts,
+						&mut points,
+						&mut claim_count,
+					),
+					MARGEN_OK
+				);
+				assert!(world_count >= 3);
+				let kinds = slice::from_raw_parts(kinds, claim_count);
+				let owners = slice::from_raw_parts(owners, claim_count);
+				let point_counts = slice::from_raw_parts(point_counts, claim_count);
+				assert!(kinds.iter().all(|k| *k == MARGEN_RSP_CLAIM_NODE || *k == MARGEN_RSP_CLAIM_GAP));
+				let node_claims: Vec<u32> = kinds
+					.iter()
+					.zip(owners)
+					.filter(|(k, _)| **k == MARGEN_RSP_CLAIM_NODE)
+					.map(|(_, id)| *id)
+					.collect();
+				assert_eq!(node_claims, ids, "one claim per node of every level, by id");
+				assert!(point_counts.iter().all(|c| *c >= 3));
 				margen_rsp_graph_free(handle);
 			}
 

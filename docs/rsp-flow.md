@@ -1,6 +1,6 @@
 # RSP generation flow
 
-RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Stages 0–C are built; the later stages are designed but not yet built.
+RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Stages 0–C and E are built; the later stages are designed but not yet built.
 
 Detail on each built stage lives in [rsp.md](rsp.md). The direction for everything after C (ownership, features, junctions and output) is in [rsp-realization.md](rsp-realization.md). The flow was agreed in [task 0004](../tasks/0004-rsp-target-flow.md) and replaced the [previous flow](#previous-flow-removed).
 
@@ -24,14 +24,14 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 | B | Separation constraints (`derive_separations`; secondary) | `RspSeparation` per design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); the minimum gap is set in C | Sidedness / abstract cells | — | Built |
 | C | Distance resolution (`resolve_distances`; forces rule) | `RspPlacement`: a position for every node in relative units, plus each split's spacing | Relative distance | — | Built |
 | D | Absolute scale | Positions in absolute units | Absolute scale (one designed unit, applied uniformly) | — | Planned |
-| E | Boundaries | Convex world outline and nested convex claims, cut by separation lines placed within C's gaps ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | — | Planned |
+| E | Boundaries | Convex world outline and nested convex claims, cut by separation lines placed within C's gaps ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | — | Built (`derive_claims`, [rsp.md](rsp.md#claims-stage-e)) |
 | F | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
 | G | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
 | H | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
 | I–K | Realization → C ABI | Features realized by modules, single-owner junctions, scene output ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path | Designed, not built (the previous flow's skinning is kept as source, out of the build) |
 
 ```text
-design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─→ C ABI (MargenRspGraph) → host
+design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─E→ RspClaims ─→ C ABI (MargenRspGraph) → host
 ```
 
 Stage A, in small steps per pass:
@@ -69,7 +69,7 @@ Entry point: `margen_generate_rsp_graph` runs 0 → C and exports every level's 
 
 Each is a later task.
 
-1. **D / E:** absolute scale, and the convex world with nested claims derived from C ([rsp-realization.md](rsp-realization.md#ownership)).
+1. **Junctions:** the boundaries between claims as features, with baseline kinds ([rsp-realization.md](rsp-realization.md#junctions); build order step 2). **D:** absolute scale.
 2. **F / G:** space allocation and sizing ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
 3. **H:** constructive footprint fit at a fixed scale.
 4. **I–K:** realization as designed in [rsp-realization.md](rsp-realization.md): junctions with baseline kinds, baseline modules, then alternatives. What still applies from the previous flow's skinning ([rsp-skinning.md](rsp-skinning.md)) is reference.

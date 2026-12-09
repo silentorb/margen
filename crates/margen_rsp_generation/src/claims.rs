@@ -1,0 +1,532 @@
+//! Claims (flow stage E, `docs/rsp-flow.md`; design in `docs/rsp-realization.md`).
+//!
+//! Who owns which space. The world is one convex region around the layout, and every node of
+//! every level owns a convex claim inside it: the design claims cover the world, and each
+//! split's children (plus, for a ternary split whose lines leave one, a central gap claim)
+//! cover their parent's claim exactly. Claims are ownership and topology, not final shape.
+//!
+//! Everything is derived from stages A–C in relative units; there are no decisions and no
+//! randomness. Small steps:
+//! 1. [`world_outline`]: hull of the leaves, each widened by a margin.
+//! 2. [`separation_lines`]: every separation becomes a line midway across the gap stage C
+//!    keeps between its two subtrees.
+//! 3. [`derive_claims`]: top-down, each claim is its parent's cut by its lines; ternary gaps
+//!    become claims of their split.
+
+use margen_rsp::{
+	clip_half_plane, convex_hull, dot_point, region_area, region_contains, region_is_convex,
+	regions_disjoint, unit_point, RspNodeId, RspPoint, RspRegion,
+};
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+
+use crate::distances::RspPlacement;
+use crate::graph_subdivision::{pattern_for, RspGraphHistory};
+use crate::separations::{node_parents, RspSeparation};
+
+/// What owns a claim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum RspClaimOwner {
+	/// A node of any level.
+	Node(RspNodeId),
+	/// The central region a ternary split's three lines leave to none of its children.
+	Gap { split: RspNodeId },
+}
+
+/// A convex owned region.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RspClaim {
+	pub owner: RspClaimOwner,
+	pub region: RspRegion,
+}
+
+/// A separation placed as a concrete line: the `reference` subtree lies where
+/// `unit(angle) · x ≤ offset`, the `subject` subtree where it is `≥ offset`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RspSeparationLine {
+	pub reference: RspNodeId,
+	pub subject: RspNodeId,
+	/// The separation's angle: the line's normal, pointing toward the subject.
+	pub angle: f64,
+	pub offset: f64,
+}
+
+/// Stage E output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RspClaims {
+	/// The convex world every claim lies in.
+	pub world: RspRegion,
+	/// One line per separation, in the order the separations were given.
+	pub lines: Vec<RspSeparationLine>,
+	/// Node claims by node id, then gap claims by split id.
+	pub claims: Vec<RspClaim>,
+}
+
+impl RspClaims {
+	/// Claim of `owner`, if any.
+	pub fn claim(&self, owner: RspClaimOwner) -> Option<&RspClaim> {
+		self.claims.iter().find(|c| c.owner == owner)
+	}
+}
+
+/// Claims that break an invariant (see [`validate_claims`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RspClaimsError {
+	/// The world or a claim is empty or not convex counter-clockwise.
+	NotConvex(Option<RspClaimOwner>),
+	/// A node has no claim.
+	MissingClaim(RspNodeId),
+	/// A leaf under `node` lies outside `node`'s claim or within `gap / 2` of its edge.
+	LeafNotInside { node: RspNodeId, leaf: RspNodeId },
+	/// A claim reaches outside its parent's claim (or the world).
+	OutsideParent(RspClaimOwner),
+	/// Two claims of one split (or of the design) overlap.
+	Overlap(RspClaimOwner, RspClaimOwner),
+	/// The claims under a parent (`None`: the world) do not cover it.
+	NotCovered(Option<RspNodeId>),
+}
+
+/// Smallest area a gap claim must have to be kept, as a share of `gap²`.
+const GAP_AREA_EPS: f64 = 1e-12;
+
+/// Step 1: the hull of every leaf, each widened to a regular octagon whose inscribed circle
+/// has radius `margin`, so every leaf lies at least `margin` inside the world. One node, two
+/// nodes or collinear nodes still give a proper region.
+pub fn world_outline(history: &RspGraphHistory, placement: &RspPlacement, margin: f64) -> RspRegion {
+	let Some(last) = history.graphs.last() else {
+		return RspRegion::default();
+	};
+	let radius = margin / (PI / 8.0).cos();
+	let corners: Vec<RspPoint> = last
+		.nodes
+		.keys()
+		.filter_map(|id| placement.positions.get(id))
+		.flat_map(|p| (0..8).map(move |k| *p + unit_point(PI / 8.0 + f64::from(k) * PI / 4.0) * radius))
+		.collect();
+	convex_hull(&corners)
+}
+
+/// Final-graph leaves under every node (the node itself for a leaf), with their positions.
+fn subtree_leaves(
+	history: &RspGraphHistory,
+	placement: &RspPlacement,
+) -> BTreeMap<RspNodeId, Vec<(RspNodeId, RspPoint)>> {
+	let parents = node_parents(history);
+	let mut leaves: BTreeMap<RspNodeId, Vec<(RspNodeId, RspPoint)>> = BTreeMap::new();
+	let Some(last) = history.graphs.last() else {
+		return leaves;
+	};
+	for leaf in last.nodes.keys() {
+		let Some(position) = placement.positions.get(leaf) else {
+			continue;
+		};
+		let mut node = Some(*leaf);
+		while let Some(id) = node {
+			leaves.entry(id).or_default().push((*leaf, *position));
+			node = parents.get(&id).copied().flatten();
+		}
+	}
+	leaves
+}
+
+/// Step 2: each separation as a line midway between its two subtrees. Stage C keeps at least
+/// `gap` between them, so every leaf ends up at least `gap / 2` from each line it is
+/// separated by.
+pub fn separation_lines(
+	history: &RspGraphHistory,
+	separations: &[RspSeparation],
+	placement: &RspPlacement,
+) -> Vec<RspSeparationLine> {
+	let leaves = subtree_leaves(history, placement);
+	let empty = Vec::new();
+	separations
+		.iter()
+		.map(|s| {
+			let angle = f64::from(s.angle);
+			let normal = unit_point(angle);
+			let reach = |id: RspNodeId, sign: f64| {
+				leaves
+					.get(&id)
+					.unwrap_or(&empty)
+					.iter()
+					.map(|(_, p)| sign * dot_point(normal, *p))
+					.fold(f64::NEG_INFINITY, f64::max)
+			};
+			let reference_far = reach(s.reference, 1.0);
+			let subject_near = -reach(s.subject, -1.0);
+			RspSeparationLine {
+				reference: s.reference,
+				subject: s.subject,
+				angle,
+				offset: (reference_far + subject_near) * 0.5,
+			}
+		})
+		.collect()
+}
+
+/// The part of `region` on `node`'s side of `line` (unchanged when `node` is on neither).
+fn clip_to_side(region: &RspRegion, line: &RspSeparationLine, node: RspNodeId) -> RspRegion {
+	let normal = unit_point(line.angle);
+	if node == line.reference {
+		clip_half_plane(region, normal, line.offset)
+	} else if node == line.subject {
+		clip_half_plane(region, normal * -1.0, -line.offset)
+	} else {
+		region.clone()
+	}
+}
+
+/// The claims of `members` (siblings) in `parent`: each is the parent cut down to its own side
+/// of every line between it and a sibling. For three members, also the gap their lines may
+/// leave: where every member loses to the next around a cycle.
+fn split_claims(
+	parent: &RspRegion,
+	members: &[RspNodeId],
+	lines: &BTreeMap<(RspNodeId, RspNodeId), RspSeparationLine>,
+	gap: f64,
+) -> (Vec<(RspNodeId, RspRegion)>, Option<RspRegion>) {
+	let line_between = |a: RspNodeId, b: RspNodeId| lines.get(&(a, b)).or_else(|| lines.get(&(b, a)));
+	let claims = members
+		.iter()
+		.map(|m| {
+			let region = members
+				.iter()
+				.filter(|other| *other != m)
+				.filter_map(|other| line_between(*m, *other))
+				.fold(parent.clone(), |region, line| clip_to_side(&region, line, *m));
+			(*m, region)
+		})
+		.collect();
+	let gap_region = match members {
+		[a, b, c] => [[*a, *b, *c], [*a, *c, *b]]
+			.iter()
+			.filter_map(|cycle| {
+				// Each member is on the losing side of its line with the next one: the region
+				// where member k lies on member k+1's side.
+				let mut region = parent.clone();
+				for k in 0..3 {
+					let (loser, winner) = (cycle[k], cycle[(k + 1) % 3]);
+					let line = line_between(loser, winner)?;
+					region = clip_to_side(&region, line, winner);
+				}
+				(region_area(&region) > GAP_AREA_EPS * gap * gap).then_some(region)
+			})
+			.next(),
+		_ => None,
+	};
+	(claims, gap_region)
+}
+
+/// Stage E: the world, its lines and the claims of every node of every level, plus the gap
+/// claims of ternary splits. `gap` is stage C's gap; the world margin is `gap / 2`.
+pub fn derive_claims(
+	history: &RspGraphHistory,
+	separations: &[RspSeparation],
+	placement: &RspPlacement,
+	gap: f64,
+) -> RspClaims {
+	let world = world_outline(history, placement, gap * 0.5);
+	let lines = separation_lines(history, separations, placement);
+	let by_pair: BTreeMap<(RspNodeId, RspNodeId), RspSeparationLine> =
+		lines.iter().map(|l| ((l.reference, l.subject), *l)).collect();
+
+	let mut node_claims: BTreeMap<RspNodeId, RspRegion> = BTreeMap::new();
+	let mut gap_claims: BTreeMap<RspNodeId, RspRegion> = BTreeMap::new();
+	if let Some(design) = history.graphs.first() {
+		let members: Vec<RspNodeId> = design.nodes.keys().copied().collect();
+		let (claims, _) = split_claims(&world, &members, &by_pair, gap);
+		node_claims.extend(claims);
+	}
+	for pass in &history.splits {
+		for (parent, split) in pass {
+			let parent_region = node_claims.get(parent).cloned().unwrap_or_default();
+			let (claims, gap_region) = split_claims(&parent_region, &split.children, &by_pair, gap);
+			node_claims.extend(claims);
+			if let Some(region) = gap_region {
+				gap_claims.insert(*parent, region);
+			}
+		}
+	}
+
+	let claims = node_claims
+		.into_iter()
+		.map(|(id, region)| RspClaim {
+			owner: RspClaimOwner::Node(id),
+			region,
+		})
+		.chain(gap_claims.into_iter().map(|(split, region)| RspClaim {
+			owner: RspClaimOwner::Gap { split },
+			region,
+		}))
+		.collect();
+	RspClaims { world, lines, claims }
+}
+
+/// Independent check of claims, without using the separation lines:
+/// - the world and every claim are convex and counter-clockwise;
+/// - every node has a claim, and every leaf under it lies at least `gap / 2` inside it;
+/// - the claims of each split (its children and its gap) lie inside the parent's claim,
+///   overlap nowhere, and their areas add up to the parent's; likewise the design claims
+///   in the world.
+pub fn validate_claims(
+	history: &RspGraphHistory,
+	placement: &RspPlacement,
+	claims: &RspClaims,
+	gap: f64,
+) -> Result<(), RspClaimsError> {
+	const EPS: f64 = 1e-9;
+	let scale = claims
+		.world
+		.points
+		.iter()
+		.map(|p| p.x.abs().max(p.y.abs()))
+		.fold(gap, f64::max);
+	let tolerance = EPS * scale;
+	if !region_is_convex(&claims.world, EPS) {
+		return Err(RspClaimsError::NotConvex(None));
+	}
+	for claim in &claims.claims {
+		if !region_is_convex(&claim.region, EPS) {
+			return Err(RspClaimsError::NotConvex(Some(claim.owner)));
+		}
+	}
+	let node_claim = |id: RspNodeId| {
+		claims
+			.claim(RspClaimOwner::Node(id))
+			.map(|c| &c.region)
+			.ok_or(RspClaimsError::MissingClaim(id))
+	};
+	for (node, leaves) in subtree_leaves(history, placement) {
+		let region = node_claim(node)?;
+		for (leaf, position) in leaves {
+			if !region_contains(region, position, gap * 0.5 - tolerance) {
+				return Err(RspClaimsError::LeafNotInside { node, leaf });
+			}
+		}
+	}
+
+	let check_cover = |parent: Option<RspNodeId>,
+	                   parent_region: &RspRegion,
+	                   members: Vec<(RspClaimOwner, &RspRegion)>|
+	 -> Result<(), RspClaimsError> {
+		for (owner, region) in &members {
+			if region
+				.points
+				.iter()
+				.any(|p| !region_contains(parent_region, *p, -tolerance))
+			{
+				return Err(RspClaimsError::OutsideParent(*owner));
+			}
+		}
+		for (i, (a, ra)) in members.iter().enumerate() {
+			for (b, rb) in &members[i + 1..] {
+				if !regions_disjoint(ra, rb, tolerance) {
+					return Err(RspClaimsError::Overlap(*a, *b));
+				}
+			}
+		}
+		let covered: f64 = members.iter().map(|(_, r)| region_area(r)).sum();
+		let total = region_area(parent_region);
+		if (covered - total).abs() > EPS * total.max(gap * gap) {
+			return Err(RspClaimsError::NotCovered(parent));
+		}
+		Ok(())
+	};
+
+	if let Some(design) = history.graphs.first() {
+		let members = design
+			.nodes
+			.keys()
+			.map(|id| Ok((RspClaimOwner::Node(*id), node_claim(*id)?)))
+			.collect::<Result<Vec<_>, RspClaimsError>>()?;
+		check_cover(None, &claims.world, members)?;
+	}
+	for pass in &history.splits {
+		for (parent, split) in pass {
+			let mut members = split
+				.children
+				.iter()
+				.map(|id| Ok((RspClaimOwner::Node(*id), node_claim(*id)?)))
+				.collect::<Result<Vec<_>, RspClaimsError>>()?;
+			let gap_owner = RspClaimOwner::Gap { split: *parent };
+			if let Some(gap_claim) = claims.claim(gap_owner) {
+				members.push((gap_owner, &gap_claim.region));
+			}
+			check_cover(Some(*parent), node_claim(*parent)?, members)?;
+		}
+	}
+	// Gap claims only exist for ternary splits.
+	for claim in &claims.claims {
+		if let RspClaimOwner::Gap { split } = claim.owner {
+			let ternary = history
+				.splits
+				.iter()
+				.find_map(|pass| pass.get(&split))
+				.is_some_and(|s| pattern_for(s.form).offsets.len() == 3);
+			if !ternary {
+				return Err(RspClaimsError::OutsideParent(claim.owner));
+			}
+		}
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		derive_separations, resolve_distances, single_node_design, start_end_design,
+		subdivide_graph_fully, RspDistanceConfig, RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
+	};
+	use mythic_dice::Dice;
+
+	struct Run {
+		history: RspGraphHistory,
+		placement: RspPlacement,
+		claims: RspClaims,
+		gap: f64,
+	}
+
+	fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
+		let mut dice = Dice::new(seed);
+		let history = subdivide_graph_fully(
+			design,
+			&mut dice,
+			DEFAULT_LOOP_WEIGHT,
+			&RspGraphSubdivisionConfig::default(),
+		);
+		let separations = derive_separations(&history).expect("separations");
+		let config = RspDistanceConfig::default();
+		let placement = resolve_distances(&history, &separations, &config).expect("placement");
+		let claims = derive_claims(&history, &separations, &placement, config.gap);
+		Run {
+			history,
+			placement,
+			claims,
+			gap: config.gap,
+		}
+	}
+
+	#[test]
+	fn single_node_owns_the_whole_world() {
+		let r = run(single_node_design(0), 1);
+		assert_eq!(r.claims.claims.len(), 1);
+		assert_eq!(r.claims.claims[0].region, r.claims.world);
+		// The octagon around one point, with inscribed radius gap / 2.
+		assert_eq!(r.claims.world.points.len(), 8);
+		assert!(region_contains(&r.claims.world, RspPoint::default(), 0.5 - 1e-12));
+		assert!(!region_contains(&r.claims.world, RspPoint::default(), 0.5 + 1e-9));
+		validate_claims(&r.history, &r.placement, &r.claims, r.gap).unwrap();
+	}
+
+	#[test]
+	fn start_and_end_split_the_world_at_the_design_line() {
+		let r = run(start_end_design(0), 1);
+		assert_eq!(r.claims.lines.len(), 1);
+		let line = r.claims.lines[0];
+		// The end lies east of the start, one gap apart: the line sits half way.
+		assert!((line.angle).abs() < 1e-6);
+		assert!((line.offset - 0.5).abs() < 1e-6);
+		assert_eq!(r.claims.claims.len(), 2);
+		validate_claims(&r.history, &r.placement, &r.claims, r.gap).unwrap();
+	}
+
+	#[test]
+	fn lines_sit_midway_between_their_subtrees() {
+		let r = run(start_end_design(3), 4);
+		let leaves = subtree_leaves(&r.history, &r.placement);
+		for line in &r.claims.lines {
+			let normal = unit_point(line.angle);
+			let near = |id: RspNodeId, sign: f64| {
+				leaves[&id]
+					.iter()
+					.map(|(_, p)| sign * (dot_point(normal, *p) - line.offset))
+					.fold(f64::INFINITY, f64::min)
+			};
+			let (reference, subject) = (near(line.reference, -1.0), near(line.subject, 1.0));
+			assert!((reference - subject).abs() < 1e-9, "{line:?}");
+			assert!(reference >= r.gap * 0.5 - 1e-9, "{line:?}");
+		}
+	}
+
+	#[test]
+	fn ternary_lines_that_miss_leave_a_gap_claim_and_concurrent_lines_do_not() {
+		let world = RspRegion {
+			points: vec![
+				RspPoint::new(-10.0, -10.0),
+				RspPoint::new(10.0, -10.0),
+				RspPoint::new(10.0, 10.0),
+				RspPoint::new(-10.0, 10.0),
+			],
+		};
+		let (a, b, c) = (RspNodeId(1), RspNodeId(2), RspNodeId(3));
+		// Children at 90°, 210° and 330°; each line's normal points from reference to subject.
+		let directions = [(a, 90.0_f64), (b, 210.0), (c, 330.0)];
+		let lines_with = |offset: f64| {
+			let mut lines = BTreeMap::new();
+			for (i, j) in [(0usize, 1usize), (1, 2), (2, 0)] {
+				let (ri, di) = directions[i];
+				let (rj, dj) = directions[j];
+				let d = unit_point(dj.to_radians()) - unit_point(di.to_radians());
+				let angle = d.y.atan2(d.x);
+				lines.insert(
+					(ri, rj),
+					RspSeparationLine {
+						reference: ri,
+						subject: rj,
+						angle,
+						offset,
+					},
+				);
+			}
+			lines
+		};
+		let parent_area = region_area(&world);
+		for (offset, expect_gap) in [(0.0, false), (0.3, true), (-0.3, true)] {
+			let (claims, gap) = split_claims(&world, &[a, b, c], &lines_with(offset), 1.0);
+			assert_eq!(gap.is_some(), expect_gap, "offset {offset}");
+			let covered: f64 = claims.iter().map(|(_, r)| region_area(r)).sum::<f64>()
+				+ gap.as_ref().map_or(0.0, region_area);
+			assert!((covered - parent_area).abs() < 1e-9, "offset {offset}");
+		}
+	}
+
+	#[test]
+	fn claims_are_valid_across_seeds_designs_and_depths() {
+		let mut gaps = 0usize;
+		let mut ternaries = 0usize;
+		let mut gap_areas: Vec<f64> = Vec::new();
+		for depth in 0..=5 {
+			for seed in 0..50 {
+				for design in [single_node_design(depth), start_end_design(depth)] {
+					let r = run(design.clone(), seed);
+					validate_claims(&r.history, &r.placement, &r.claims, r.gap)
+						.unwrap_or_else(|e| panic!("depth {depth} seed {seed}: {e:?}"));
+					assert_eq!(r.claims, run(design, seed).claims, "deterministic");
+					ternaries += r
+						.history
+						.splits
+						.iter()
+						.flat_map(|pass| pass.values())
+						.filter(|s| s.children.len() == 3)
+						.count();
+					for claim in &r.claims.claims {
+						if matches!(claim.owner, RspClaimOwner::Gap { .. }) {
+							gaps += 1;
+							gap_areas.push(region_area(&claim.region) / (r.gap * r.gap));
+						}
+					}
+				}
+			}
+		}
+		gap_areas.sort_by(f64::total_cmp);
+		let pick = |q: f64| gap_areas.get(((gap_areas.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(0.0);
+		println!(
+			"gap claims: {gaps} of {ternaries} ternary splits; area / gap²: min {:.4} median {:.4} p90 {:.4} max {:.4}",
+			pick(0.0),
+			pick(0.5),
+			pick(0.9),
+			pick(1.0)
+		);
+	}
+}

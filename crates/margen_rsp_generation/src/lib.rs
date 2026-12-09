@@ -5,12 +5,19 @@
 //! [`DEFAULT_LOOP_WEIGHT`] (or a caller-supplied `loop_weight`), with every intended
 //! direction frozen ([`subdivide_graph_fully`]). Separations ([`derive_separations`])
 //! then fix which side of each other any two nodes lie on, and distance resolution
-//! ([`resolve_distances`]) places every node as close as those constraints allow.
+//! ([`resolve_distances`]) places every node as close as those constraints allow. Claims
+//! ([`derive_claims`]) then give every node of every level a convex region of a convex world,
+//! so all space inside it is owned.
 
+mod claims;
 mod distances;
 mod graph_subdivision;
 mod separations;
 
+pub use claims::{
+	derive_claims, separation_lines, validate_claims, world_outline, RspClaim, RspClaimOwner, RspClaims,
+	RspClaimsError, RspSeparationLine,
+};
 pub use distances::{
 	crossing_edges, place_from_spacings, resolve_distances, validate_placement, RspCrossingEdge,
 	RspDistanceConfig, RspDistanceError, RspPlacement, RspPlacementError,

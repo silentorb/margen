@@ -34,7 +34,7 @@ Realization turns RSP's relative layout into something an engine can show. It re
   - A predefined shape that drives the graph from the design level is a possible future direction.
 - **Claims nest and stay convex.**
   - A split's separation lines ([rsp.md](rsp.md#separation-constraints-stage-b)) cut its parent's claim, so every claim at every level is convex and its children cover it exactly.
-  - Each line sits within the gap stage C guarantees, so every node lies strictly inside its own claim. This is the role of stage E (boundaries) in [rsp-flow.md](rsp-flow.md).
+  - Each line sits within the gap stage C guarantees, so every node lies strictly inside its own claim. This is the role of stage E (boundaries) in [rsp-flow.md](rsp-flow.md), **built** as `derive_claims` ([rsp.md](rsp.md#claims-stage-e)).
   - The three lines of a ternary split can leave a central triangle. It becomes a claim of its own (mass, a courtyard, a column), so nothing is left unowned.
 - **What can own space:**
   - walkable space;
@@ -113,7 +113,7 @@ Realization works from boundaries and junctions, never by sampling a claim's int
 Horizontal layout is primary. People walk far more than they climb or fly. Height variation comes later, and room over room after that if practical. Today's paradigms must not block either:
 
 1. **Topology concepts don't assume 2D.** Claims, junctions between two claims and junctions among several are cell-complex ideas. Today's version is 2D cells extruded upward, but nothing is named or shaped around "polygon" or "line".
-2. **Claims carry a vertical extent**, even while every extent is the same. "Floor at z = 0" and "one height per claim" may be properties of the baseline, never invariants of the model.
+2. **Claims carry a vertical extent**, even while every extent is the same. "Floor at z = 0" and "one height per claim" may be properties of the baseline, never invariants of the model. Stage E's claims are planar regions, each covering the whole vertical column (an unbounded extent); the stage that introduces heights makes the extent explicit.
 3. **Floors and ceilings are junctions too.** A room's ceiling is its junction with what is above it, today always mass or the outside. Room over room then needs no new concept: the claim above is a room, and the junction between them is realized as a slab. "A higher sector is a wall" and "a room above is a ceiling" are the same mechanism, sideways and vertical.
 4. **Horizontal junction kinds stay expressible:** slabs, openings in floors, stairwells.
 5. **RSP's planar directions** are fine for now, as long as nothing downstream depends on them beyond the stages that state that assumption.
@@ -148,7 +148,7 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI should
 - **Space allocation** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)): what each node and edge becomes, now framed as which features and junction kinds they emit.
 - **A predefined world shape** driving the graph from the design level.
 - **Build order:**
-  1. convex world and nested claims (stage E);
+  1. convex world and nested claims (stage E) — built;
   2. junction features with baseline kinds;
   3. baseline modules, which give simple rooms, openings and walls;
   4. alternatives and richer modules, one at a time.

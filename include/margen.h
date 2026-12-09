@@ -237,8 +237,8 @@ typedef struct MargenRspConstraint {
 	float angle;
 } MargenRspConstraint;
 
-/* RSP graph (docs/rsp-flow.md, target flow): design input -> graph subdivision ->
- * separations -> distance resolution. */
+/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision ->
+ * separations -> distance resolution -> claims. */
 
 /*
  * design: 0 = single node, 1 = start -> end (end east of start); anything else is
@@ -291,6 +291,28 @@ MargenStatus margen_rsp_graph_layers(
 	const uint32_t **out_constraint_offsets,
 	const uint32_t **out_constraint_counts,
 	const MargenRspConstraint **out_layer_constraints);
+
+/* Stage E claims owner kinds (margen_rsp_graph_claims). */
+#define MARGEN_RSP_CLAIM_NODE 0u /* owner id = node id (any level) */
+#define MARGEN_RSP_CLAIM_GAP 1u  /* owner id = id of the ternary split that left the gap */
+
+/*
+ * Stage E claims (docs/rsp.md, Claims): the convex world outline (counter-clockwise,
+ * relative units), then every claim with its owner kind and id and its convex
+ * counter-clockwise points at points[point_offsets[k] .. + point_counts[k]]. Node claims
+ * come first by node id (one per node of every level), then gap claims by split id.
+ * Pointers valid until margen_rsp_graph_free.
+ */
+MargenStatus margen_rsp_graph_claims(
+	const MargenRspGraph *handle,
+	const MargenVec2 **out_world_points,
+	size_t *out_world_count,
+	const uint32_t **out_owner_kinds,
+	const uint32_t **out_owner_ids,
+	const uint32_t **out_point_offsets,
+	const uint32_t **out_point_counts,
+	const MargenVec2 **out_points,
+	size_t *out_claim_count);
 
 #ifdef __cplusplus
 }

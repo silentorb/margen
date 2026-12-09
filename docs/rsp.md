@@ -8,8 +8,8 @@ The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow
 
 | Crate | Role |
 |-------|------|
-| `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points |
-| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision (A), separations (B) and distance resolution (C), with their validators |
+| `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points, convex regions (hull, half-plane clip, area, depth, disjointness) |
+| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision (A), separations (B), distance resolution (C) and claims (E), with their validators |
 | `margen_rsp_skinning` | **Out of the build.** Floor slabs from the previous flow's cells and layout, kept as source until skinning is rebuilt on this flow ([rsp-skinning.md](rsp-skinning.md)) |
 
 None of these crates depends on `margen_generation*`. Hosts consume results through `margen_ffi` / `include/margen.h`.
@@ -33,11 +33,12 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 
 ## C ABI
 
-Stages 0 → C ([rsp-flow.md](rsp-flow.md)):
+Stages 0 → C and E ([rsp-flow.md](rsp-flow.md)):
 - `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations and distance resolution. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in relative units).
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
-- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`.
+- `margen_rsp_graph_claims`: the world outline, then every claim with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, or `MARGEN_RSP_CLAIM_GAP` + split id) and its points, as offsets and counts.
+- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement` and `validate_claims`.
 
 Skinning has no C ABI while it is out of the build.
 
@@ -131,6 +132,30 @@ Stage C of the [flow](rsp-flow.md), in `distances.rs`. It is the first stage tha
 Over the test sweep, final edges average about 1.3 gaps long.
 
 **Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within the tolerance).
+
+**Randomness:** none.
+
+## Claims (stage E)
+
+Stage E of the [flow](rsp-flow.md), in `claims.rs`: **who owns which space**. It is the first step of [rsp-realization.md](rsp-realization.md#ownership). Claims are ownership and topology, not final shape. It is derived entirely from A–C in relative units, so it makes no decisions and uses no randomness.
+
+**Steps:**
+1. **World** (`world_outline`): the convex hull of every leaf, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. Every leaf lies at least `gap / 2` inside the world, and one node, two nodes or collinear nodes still give a proper region.
+2. **Lines** (`separation_lines`): every separation from B becomes a line with the separation's angle as its normal, placed midway between the reference subtree's farthest leaf and the subject subtree's nearest one. C keeps at least `gap` between them, so every leaf is at least `gap / 2` from each line it is separated by.
+3. **Claims** (`derive_claims`), top-down:
+   - The design claims are the world, cut by the design line when there are two design nodes.
+   - Each split's children get their parent's claim, cut down to their own side of each line to a sibling.
+   - Cutting a convex region by a line keeps it convex, so every node of every level owns a convex claim.
+4. **Gap claims:** a ternary split's three lines need not meet at one point. When they don't, they leave a triangle where every child is on the losing side of one line, around a cycle. That triangle becomes the split's gap claim, so everything inside the world is owned. What a gap becomes (mass, a courtyard, a column) is for later stages. Binary splits never leave gaps.
+
+**Model:** `RspClaims { world, lines, claims }`, with `RspClaim { owner: Node(id) | Gap { split }, region }`. `RspRegion` is a convex counter-clockwise point list, named a region rather than a polygon so the concept doesn't assume 2D. A claim covers the whole vertical column over its region; heights will make that extent explicit.
+
+**Check:** `validate_claims` verifies, without using the lines:
+- the world and every claim are convex and counter-clockwise;
+- every leaf under a node lies at least `gap / 2` inside the node's claim;
+- each split's children and gap (and the design claims in the world) lie inside their parent, don't overlap, and their areas add up to the parent's.
+
+**Gap sizes** (seeds 0–49, both designs, depths 0–5): 5 500 gap claims over 16 350 ternary splits. Area / gap²: median 0.003, p90 0.05, max 12. Most are slivers where the three lines nearly meet, so later stages must handle very small gaps sensibly.
 
 **Randomness:** none.
 
