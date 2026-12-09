@@ -1,6 +1,6 @@
 # RSP skinning
 
-> **Out of the build.** This describes skinning on the [previous RSP flow](rsp-flow.md#previous-flow-removed): it reads that flow's convex cells, room radii and metric layout, which were removed. `crates/margen_rsp_skinning` is kept as source only (excluded from the workspace; it does not compile), and its C ABI and margen-godot node (`MargenRspWorldMesh`) are gone. It stays as reference until skinning is rebuilt on the new flow (stages H–K in [rsp-flow.md](rsp-flow.md)).
+> **Out of the build.** This describes skinning on the [previous RSP flow](rsp-flow.md#previous-flow-removed): it reads that flow's convex cells, room radii and metric layout, which were removed. `crates/margen_rsp_skinning` is kept as source only (excluded from the workspace; it does not compile), and its C ABI and margen-godot node (`MargenRspWorldMesh`) are gone. It stays as reference until skinning is rebuilt on the new flow (stages H–K in [rsp-flow.md](rsp-flow.md)), following the direction in [rsp-realization.md](rsp-realization.md).
 
 `margen_rsp_skinning` turns a laid-out RSP layer ([rsp.md](rsp.md)) into floor slabs enclosed by walls and ceilings:
 

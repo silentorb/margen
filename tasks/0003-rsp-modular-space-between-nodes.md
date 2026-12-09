@@ -34,5 +34,6 @@ Requirements are agreed, a design follows from them, and RSP uses it.
 
 ## Notes
 
-- 2026-12-06: In the [target flow](../docs/rsp-flow.md#target-flow) this is space allocation (F), after absolute scale (D).
+- 2026-12-06: In the [target flow](../docs/rsp-flow.md#data-models-and-transitions) this is space allocation (F), after absolute scale (D).
 - 2026-12-06: The previous flow, including its floor-plan fit and composite rooms, was removed; skinning is kept as source only ([rsp-skinning.md](../docs/rsp-skinning.md)). This task is stage F of [rsp-flow.md](../docs/rsp-flow.md).
+- 2026-12-09: Requirements captured in [rsp-realization.md](../docs/rsp-realization.md): space allocation decides which features and junction kinds each node and edge emits; junctions realize the space between features, with a universal baseline and alternatives chosen by consensus; negative space (mass) is owned like rooms. Brainstorm in the [journal](../docs/journal/2026-12-09-rsp-realization-brainstorm.md).
