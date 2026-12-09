@@ -7,16 +7,18 @@
 //! then fix which side of each other any two nodes lie on, and distance resolution
 //! ([`resolve_distances`]) places every node as close as those constraints allow. Claims
 //! ([`derive_claims`]) then give every node of every level a convex region of a convex world,
-//! so all space inside it is owned.
+//! so all space inside it is owned, and junctions ([`derive_junctions`]) say where those
+//! owners meet.
 
 mod claims;
 mod distances;
 mod graph_subdivision;
+mod junctions;
 mod separations;
 
 pub use claims::{
-	derive_claims, separation_lines, validate_claims, world_outline, RspClaim, RspClaimOwner, RspClaims,
-	RspClaimsError, RspSeparationLine,
+	derive_claims, separation_lines, source_distance, validate_claims, world_outline, RspClaim,
+	RspClaimOwner, RspClaims, RspClaimsError, RspEdgeSource, RspSeparationLine,
 };
 pub use distances::{
 	crossing_edges, place_from_spacings, resolve_distances, validate_placement, RspCrossingEdge,
@@ -27,6 +29,10 @@ pub use graph_subdivision::{
 	orient_pattern, pattern_for, sibling_angle, single_node_design, split_graph_node,
 	start_end_design, subdivide_graph_fully, subdivide_graph_pass, wrap_angle, RspExit,
 	RspGraphHistory, RspGraphSplit, RspGraphSubdivisionConfig, RspOrientation, RspPattern,
+};
+pub use junctions::{
+	derive_junctions, level_tiling, validate_junctions, RspJunction, RspJunctionOwner, RspJunctions,
+	RspJunctionsError, RspMeetingPoint,
 };
 pub use separations::{
 	derive_separations, design_separations, index_separations, separating_direction,

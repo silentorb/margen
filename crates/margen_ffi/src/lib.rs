@@ -17,9 +17,10 @@ use margen_generation_structure::{
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
 use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
-	derive_claims, derive_separations, resolve_distances, single_node_design, start_end_design,
-	subdivide_graph_fully, validate_claims, validate_placement, RspClaimOwner, RspDistanceConfig,
-	RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
+	derive_claims, derive_junctions, derive_separations, resolve_distances, single_node_design,
+	start_end_design, subdivide_graph_fully, validate_claims, validate_junctions, validate_placement,
+	RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig, RspJunctionOwner,
+	DEFAULT_LOOP_WEIGHT,
 };
 use mythic_dice::Dice;
 use mythic_math::{Vector3, Vector3i};
@@ -822,6 +823,40 @@ pub struct MargenRspConstraint {
 }
 
 const RSP_NO_PARENT: u32 = u32::MAX;
+/// "None" for indices in [`MargenRspJunction`].
+const RSP_NONE: u32 = u32::MAX;
+
+/// A junction ([`margen_rsp_graph_junctions`]): where two owners meet, on one line.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MargenRspJunction {
+	/// Level whose tiling it belongs to (0 = design).
+	pub level: i32,
+	/// `MARGEN_RSP_CLAIM_NODE`, `MARGEN_RSP_CLAIM_GAP` or `MARGEN_RSP_OUTSIDE`; the first owner
+	/// is on the left of `ends[0] → ends[1]`.
+	pub owner_kinds: [u32; 2],
+	/// Node or split id; 0 for the outside.
+	pub owner_ids: [u32; 2],
+	/// Meeting point indices.
+	pub ends: [u32; 2],
+	/// `MARGEN_RSP_SOURCE_SEPARATION` (index of the separation line) or
+	/// `MARGEN_RSP_SOURCE_WORLD` (index of the world edge, from world point i to i + 1).
+	pub source_kind: u32,
+	pub source_index: u32,
+	/// Final level: index of the realized constraint in the last layer, else `UINT32_MAX`.
+	pub connection: u32,
+	/// The containing junction one level up, else `UINT32_MAX`.
+	pub parent: u32,
+}
+
+/// A meeting point ([`margen_rsp_graph_junctions`]): where junctions end.
+#[repr(C)]
+pub struct MargenRspMeetingPoint {
+	pub level: i32,
+	/// Owners meeting here (counting the outside): 3+ is a corner, 2 a bend of the world.
+	pub owner_count: u32,
+	pub position: MargenVec2,
+}
 
 /// Configuration for [`margen_generate_rsp_graph`] (design input,
 /// graph subdivision, separations and distance resolution). Values that are not finite or
@@ -868,12 +903,29 @@ pub struct MargenRspGraph {
 	claim_point_offsets: Vec<u32>,
 	claim_point_counts: Vec<u32>,
 	claim_points: Vec<MargenVec2>,
+	/// Junction topology of every level.
+	junctions: Vec<MargenRspJunction>,
+	meeting_points: Vec<MargenRspMeetingPoint>,
 }
 
 /// [`margen_rsp_graph_claims`] owner kind: a node of any level (`owner_id` = node id).
 pub const MARGEN_RSP_CLAIM_NODE: u32 = 0;
 /// [`margen_rsp_graph_claims`] owner kind: a ternary split's gap (`owner_id` = split node id).
 pub const MARGEN_RSP_CLAIM_GAP: u32 = 1;
+/// [`MargenRspJunction`] owner kind: beyond the world outline (`owner_id` = 0).
+pub const MARGEN_RSP_OUTSIDE: u32 = 2;
+/// [`MargenRspJunction`] source kind: a separation line.
+pub const MARGEN_RSP_SOURCE_SEPARATION: u32 = 0;
+/// [`MargenRspJunction`] source kind: an edge of the world outline.
+pub const MARGEN_RSP_SOURCE_WORLD: u32 = 1;
+
+fn rsp_junction_owner(owner: RspJunctionOwner) -> (u32, u32) {
+	match owner {
+		RspJunctionOwner::Claim(RspClaimOwner::Node(id)) => (MARGEN_RSP_CLAIM_NODE, id.0),
+		RspJunctionOwner::Claim(RspClaimOwner::Gap { split }) => (MARGEN_RSP_CLAIM_GAP, split.0),
+		RspJunctionOwner::Outside => (MARGEN_RSP_OUTSIDE, 0),
+	}
+}
 
 fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<MargenRspGraph, String> {
 	let levels = config.subdivisions.max(0);
@@ -916,6 +968,8 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	debug_assert_eq!(validate_placement(&history, &separations, &placement, &distance), Ok(()));
 	let claims = derive_claims(&history, &separations, &placement, distance.gap);
 	debug_assert_eq!(validate_claims(&history, &placement, &claims, distance.gap), Ok(()));
+	let junctions = derive_junctions(&history, &claims);
+	debug_assert_eq!(validate_junctions(&history, &claims, &junctions), Ok(()));
 
 	let mut nodes: std::collections::BTreeMap<u32, (u32, i32)> = std::collections::BTreeMap::new();
 	for graph in &history.graphs {
@@ -940,6 +994,36 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		claim_point_offsets: Vec::with_capacity(claims.claims.len()),
 		claim_point_counts: Vec::with_capacity(claims.claims.len()),
 		claim_points: Vec::new(),
+		junctions: junctions
+			.junctions
+			.iter()
+			.map(|j| {
+				let owners = j.owners.map(rsp_junction_owner);
+				let (source_kind, source_index) = match j.source {
+					RspEdgeSource::Separation(i) => (MARGEN_RSP_SOURCE_SEPARATION, i as u32),
+					RspEdgeSource::World(i) => (MARGEN_RSP_SOURCE_WORLD, i as u32),
+				};
+				MargenRspJunction {
+					level: j.level as i32,
+					owner_kinds: owners.map(|o| o.0),
+					owner_ids: owners.map(|o| o.1),
+					ends: j.ends.map(|e| e as u32),
+					source_kind,
+					source_index,
+					connection: j.connection.map_or(RSP_NONE, |c| c as u32),
+					parent: j.parent.map_or(RSP_NONE, |p| p as u32),
+				}
+			})
+			.collect(),
+		meeting_points: junctions
+			.points
+			.iter()
+			.map(|p| MargenRspMeetingPoint {
+				level: p.level as i32,
+				owner_count: p.owners.len() as u32,
+				position: rsp_vec2(p.position),
+			})
+			.collect(),
 	};
 	for claim in &claims.claims {
 		let (kind, id) = match claim.owner {
@@ -1123,6 +1207,36 @@ pub unsafe extern "C" fn margen_rsp_graph_claims(
 	MARGEN_OK
 }
 
+/// Junction topology of every level (docs/rsp.md, Junctions): each junction (two owners
+/// meeting on one line, with its meeting points, the final-level constraint it realizes and
+/// its parent one level up), then every meeting point. Ordered by level, design first.
+/// Pointers valid until `margen_rsp_graph_free`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_junctions(
+	handle: *const MargenRspGraph,
+	out_junctions: *mut *const MargenRspJunction,
+	out_junction_count: *mut usize,
+	out_points: *mut *const MargenRspMeetingPoint,
+	out_point_count: *mut usize,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null()
+		|| out_junctions.is_null()
+		|| out_junction_count.is_null()
+		|| out_points.is_null()
+		|| out_point_count.is_null()
+	{
+		set_last_error("null pointer in margen_rsp_graph_junctions");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_junctions = target.junctions.as_ptr();
+	*out_junction_count = target.junctions.len();
+	*out_points = target.meeting_points.as_ptr();
+	*out_point_count = target.meeting_points.len();
+	MARGEN_OK
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1240,6 +1354,38 @@ mod tests {
 					.collect();
 				assert_eq!(node_claims, ids, "one claim per node of every level, by id");
 				assert!(point_counts.iter().all(|c| *c >= 3));
+
+				let mut junctions: *const MargenRspJunction = ptr::null();
+				let mut junction_count = 0usize;
+				let mut meeting: *const MargenRspMeetingPoint = ptr::null();
+				let mut meeting_count = 0usize;
+				assert_eq!(
+					margen_rsp_graph_junctions(
+						handle,
+						&mut junctions,
+						&mut junction_count,
+						&mut meeting,
+						&mut meeting_count
+					),
+					MARGEN_OK
+				);
+				let junctions = slice::from_raw_parts(junctions, junction_count);
+				let meeting = slice::from_raw_parts(meeting, meeting_count);
+				let last = layer_count - 1;
+				let last_edges = constraint_counts[last] as usize;
+				let mut connected = vec![0; last_edges];
+				for j in junctions {
+					assert!(j.owner_kinds.iter().all(|k| *k <= MARGEN_RSP_OUTSIDE));
+					assert!(j.ends.iter().all(|e| (*e as usize) < meeting_count));
+					assert!(j.source_kind <= MARGEN_RSP_SOURCE_WORLD);
+					assert!(j.parent == RSP_NONE || junctions[j.parent as usize].level + 1 == j.level);
+					if j.connection != RSP_NONE {
+						assert_eq!(j.level as usize, last);
+						connected[j.connection as usize] += 1;
+					}
+				}
+				assert!(connected.iter().all(|c| *c == 1), "every final edge realized once");
+				assert!(meeting.iter().all(|p| p.owner_count >= 2));
 				margen_rsp_graph_free(handle);
 			}
 

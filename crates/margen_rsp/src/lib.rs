@@ -145,27 +145,61 @@ pub fn convex_hull(points: &[RspPoint]) -> RspRegion {
 /// The part of `region` where `normal · x ≤ offset`. Clipping a convex region by a half-plane
 /// keeps it convex and counter-clockwise.
 pub fn clip_half_plane(region: &RspRegion, normal: RspPoint, offset: f64) -> RspRegion {
-	if region.is_empty() {
-		return RspRegion::default();
+	let tags = vec![(); region.points.len()];
+	clip_half_plane_tagged(region, &tags, normal, offset, ()).0
+}
+
+/// [`clip_half_plane`] that carries one tag per edge (edge `i` runs from point `i` to point
+/// `i + 1`): kept parts of an edge keep its tag, and the new edge along the cut gets `cut_tag`.
+/// Returns the clipped region and its tags (both empty when nothing is left).
+pub fn clip_half_plane_tagged<T: Copy>(
+	region: &RspRegion,
+	tags: &[T],
+	normal: RspPoint,
+	offset: f64,
+	cut_tag: T,
+) -> (RspRegion, Vec<T>) {
+	if region.is_empty() || tags.len() != region.points.len() {
+		return (RspRegion::default(), Vec::new());
 	}
 	let side = |p: RspPoint| dot_point(normal, p) - offset;
 	let n = region.points.len();
-	let mut out = Vec::with_capacity(n + 1);
+	let mut points = Vec::with_capacity(n + 1);
+	let mut out_tags = Vec::with_capacity(n + 1);
 	for i in 0..n {
 		let p = region.points[i];
 		let q = region.points[(i + 1) % n];
+		let tag = tags[i];
 		let (dp, dq) = (side(p), side(q));
+		let crossing = || p + (q - p) * (dp / (dp - dq));
 		if dp <= 0.0 {
-			out.push(p);
-		}
-		if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
-			out.push(p + (q - p) * (dp / (dp - dq)));
+			if dq <= 0.0 {
+				// The whole edge is kept.
+				points.push(p);
+				out_tags.push(tag);
+			} else if dp < 0.0 {
+				// Leaves through the cut: keep up to the crossing, then follow the cut.
+				points.push(p);
+				out_tags.push(tag);
+				let x = crossing();
+				points.push(x);
+				out_tags.push(cut_tag);
+			} else {
+				// Starts on the cut and leaves: the kept boundary follows the cut from here.
+				points.push(p);
+				out_tags.push(cut_tag);
+			}
+		} else if dq < 0.0 {
+			// Enters through the cut: the rest of the edge is kept.
+			let x = crossing();
+			points.push(x);
+			out_tags.push(tag);
 		}
 	}
-	if out.len() < 3 {
-		return RspRegion::default();
+	if points.len() < 3 {
+		return (RspRegion::default(), Vec::new());
 	}
-	RspRegion { points: out }
+	(RspRegion { points }, out_tags)
 }
 
 /// Signed area (positive for counter-clockwise points).
@@ -310,6 +344,38 @@ mod tests {
 		let diagonal = clip_half_plane(&s, RspPoint::new(1.0, 1.0), 2.0);
 		assert_eq!(diagonal.points.len(), 3);
 		assert!((region_area(&diagonal) - 2.0).abs() < 1e-12);
+	}
+
+	#[test]
+	fn tagged_clip_keeps_edge_tags_and_tags_the_cut() {
+		let s = square();
+		let tags = [0, 1, 2, 3]; // south, east, north, west
+		let east = RspPoint::new(1.0, 0.0);
+		let (all, all_tags) = clip_half_plane_tagged(&s, &tags, east, 5.0, 9);
+		assert_eq!((all, all_tags), (s.clone(), tags.to_vec()));
+		assert!(clip_half_plane_tagged(&s, &tags, east, -1.0, 9).1.is_empty());
+		// Keep the west half: south and north are shortened, east is replaced by the cut.
+		let (half, half_tags) = clip_half_plane_tagged(&s, &tags, east, 1.0, 9);
+		assert_eq!(half.points.len(), 4);
+		assert_eq!(half_tags, vec![0, 9, 2, 3]);
+		// Through two vertices: the diagonal replaces east and north, with no zero-length edge.
+		let (tri, tri_tags) = clip_half_plane_tagged(&s, &tags, RspPoint::new(1.0, 1.0), 2.0, 9);
+		assert_eq!(tri.points.len(), 3);
+		assert_eq!(tri_tags, vec![0, 9, 3]);
+		// Keep the east half: the cut enters through north and leaves through south.
+		let (east_half, east_tags) = clip_half_plane_tagged(&s, &tags, east * -1.0, -1.0, 9);
+		assert_eq!(east_half.points.len(), 4);
+		let mut sorted = east_tags.clone();
+		sorted.sort();
+		assert_eq!(sorted, vec![0, 1, 2, 9]);
+		// Each tag still names the edge's line: the cut edge lies on x = 1.
+		let n = east_half.points.len();
+		for i in 0..n {
+			if east_tags[i] == 9 {
+				assert!((east_half.points[i].x - 1.0).abs() < 1e-12);
+				assert!((east_half.points[(i + 1) % n].x - 1.0).abs() < 1e-12);
+			}
+		}
 	}
 
 	#[test]

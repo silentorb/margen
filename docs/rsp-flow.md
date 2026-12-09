@@ -25,13 +25,14 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 | C | Distance resolution (`resolve_distances`; forces rule) | `RspPlacement`: a position for every node in relative units, plus each split's spacing | Relative distance | — | Built |
 | D | Absolute scale | Positions in absolute units | Absolute scale (one designed unit, applied uniformly) | — | Planned |
 | E | Boundaries | Convex world outline and nested convex claims, cut by separation lines placed within C's gaps ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | — | Built (`derive_claims`, [rsp.md](rsp.md#claims-stage-e)) |
+| E′ | Junction topology | Per level: junctions where two owners (claims, or the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
 | F | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
 | G | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
 | H | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
 | I–K | Realization → C ABI | Features realized by modules, single-owner junctions, scene output ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path | Designed, not built (the previous flow's skinning is kept as source, out of the build) |
 
 ```text
-design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─E→ RspClaims ─→ C ABI (MargenRspGraph) → host
+design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─E→ RspClaims ─E′→ RspJunctions ─→ C ABI (MargenRspGraph) → host
 ```
 
 Stage A, in small steps per pass:
@@ -69,7 +70,7 @@ Entry point: `margen_generate_rsp_graph` runs 0 → C and exports every level's 
 
 Each is a later task.
 
-1. **Junctions:** the boundaries between claims as features, with baseline kinds ([rsp-realization.md](rsp-realization.md#junctions); build order step 2). **D:** absolute scale.
+1. **Junction kinds and the baseline:** a design brainstorm first ([task 0005](../tasks/0005-rsp-junction-baseline.md); build order step 2, second half). **D:** absolute scale.
 2. **F / G:** space allocation and sizing ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
 3. **H:** constructive footprint fit at a fixed scale.
 4. **I–K:** realization as designed in [rsp-realization.md](rsp-realization.md): junctions with baseline kinds, baseline modules, then alternatives. What still applies from the previous flow's skinning ([rsp-skinning.md](rsp-skinning.md)) is reference.

@@ -149,7 +149,9 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI should
 - **A predefined world shape** driving the graph from the design level.
 - **Build order:**
   1. convex world and nested claims (stage E) — built;
-  2. junction features with baseline kinds;
+  2. junction features with baseline kinds:
+     - topology (junctions, meeting points, connections, nesting) — built ([rsp.md](rsp.md#junctions));
+     - kinds and their baseline — to design ([task 0005](../tasks/0005-rsp-junction-baseline.md));
   3. baseline modules, which give simple rooms, openings and walls;
   4. alternatives and richer modules, one at a time.
 

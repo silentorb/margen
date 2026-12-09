@@ -238,7 +238,7 @@ typedef struct MargenRspConstraint {
 } MargenRspConstraint;
 
 /* RSP graph (docs/rsp-flow.md): design input -> graph subdivision ->
- * separations -> distance resolution -> claims. */
+ * separations -> distance resolution -> claims -> junctions. */
 
 /*
  * design: 0 = single node, 1 = start -> end (end east of start); anything else is
@@ -313,6 +313,42 @@ MargenStatus margen_rsp_graph_claims(
 	const uint32_t **out_point_counts,
 	const MargenVec2 **out_points,
 	size_t *out_claim_count);
+
+/* Junction owner kind beside MARGEN_RSP_CLAIM_NODE / _GAP: beyond the world outline. */
+#define MARGEN_RSP_OUTSIDE 2u
+/* Junction source kinds: the line a junction lies on. */
+#define MARGEN_RSP_SOURCE_SEPARATION 0u /* source_index = separation line index */
+#define MARGEN_RSP_SOURCE_WORLD 1u      /* source_index = world edge (point i to i + 1) */
+
+/* Where two owners meet on one line. Indices are UINT32_MAX when absent. */
+typedef struct MargenRspJunction {
+	int32_t level;           /* level whose tiling it belongs to (0 = design) */
+	uint32_t owner_kinds[2]; /* NODE, GAP or OUTSIDE; owner 0 is left of ends[0] -> ends[1] */
+	uint32_t owner_ids[2];   /* node or split id; 0 for the outside */
+	uint32_t ends[2];        /* meeting point indices */
+	uint32_t source_kind;
+	uint32_t source_index;
+	uint32_t connection; /* final level: realized constraint index in the last layer */
+	uint32_t parent;     /* containing junction one level up */
+} MargenRspJunction;
+
+/* Where junctions end. */
+typedef struct MargenRspMeetingPoint {
+	int32_t level;
+	uint32_t owner_count; /* counting the outside: 3+ is a corner, 2 a bend of the world */
+	MargenVec2 position;
+} MargenRspMeetingPoint;
+
+/*
+ * Junction topology of every level (docs/rsp.md, Junctions): every junction, then every
+ * meeting point, ordered by level, design first. Pointers valid until margen_rsp_graph_free.
+ */
+MargenStatus margen_rsp_graph_junctions(
+	const MargenRspGraph *handle,
+	const MargenRspJunction **out_junctions,
+	size_t *out_junction_count,
+	const MargenRspMeetingPoint **out_points,
+	size_t *out_point_count);
 
 #ifdef __cplusplus
 }
