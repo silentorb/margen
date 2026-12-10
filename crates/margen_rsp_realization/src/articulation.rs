@@ -8,7 +8,8 @@ use margen_rsp_generation::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::capability::RspAccept;
-use crate::model::{RspArticulationScale, RspChoice, RspFormKind};
+use crate::mesh::RspMeshPart;
+use crate::model::{RspArticulationScale, RspChoice, RspForm, RspFormKind};
 use crate::roles::{RspRole, RspSideDeclaration, BASELINE};
 
 /// What meets at a segment junction.
@@ -108,6 +109,8 @@ pub struct RspSegmentArticulation {
 	/// Resolve the band thickness from every side's capability and the preferred thickness.
 	pub band: fn(&[RspAccept], f64) -> RspBand,
 	pub build: fn(&RspSegmentContext) -> Result<RspSegmentResult, String>,
+	/// Mesh one of the forms it built.
+	pub mesh: fn(&RspForm) -> Vec<RspMeshPart>,
 }
 
 /// A resolver for corners.
@@ -115,6 +118,8 @@ pub struct RspSegmentArticulation {
 pub struct RspCornerArticulation {
 	pub name: &'static str,
 	pub build: fn(&RspCornerContext) -> Result<RspCornerResult, String>,
+	/// Mesh one of the forms it built.
+	pub mesh: fn(&RspForm) -> Vec<RspMeshPart>,
 }
 
 /// Configured articulations: per case, the baseline first, then alternatives.

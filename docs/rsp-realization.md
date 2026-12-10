@@ -1,6 +1,6 @@
 # RSP realization
 
-> **Status: design, mostly not built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), stages 0–C) and the engine's output. Built so far: claims (stage E), junction topology and baseline articulation ([rsp.md](rsp.md#articulation-baseline)). How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
+> **Status: baseline built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), stages 0–C) and the engine's output. Built so far, baselines only: claims (stage E), junction topology, articulation ([rsp.md](rsp.md#articulation-baseline)), and room modules with the scene output ([rsp.md](rsp.md#baseline-modules-and-scene)). Alternatives are next. How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
 
 Realization turns RSP's relative layout into something an engine can show. It replaces the idea of a single "skinning" step with a major intermediate model: owned space, features that realize it, and junctions where features meet.
 
@@ -168,6 +168,7 @@ Prefabs are never cut. A connected junction needs an opening, so modules must ch
 - **Rims:** the strip between a space claim and its floor is its rim. Wall bodies take the rim along their junctions, as far as the floor reaches. Corners take the rest. So walls end at the feet of the floor's corners, and walls plus posts partition the rims: no overlap, and a closed room-side shell, by construction.
 - **Short junctions:** a junction with no rim left between its corners is absorbed by them. Meeting points around one floor corner form one corner, so short junctions and sliver gaps become one fattened corner.
 - **Opening (connected junction):** at the point of the junction nearest the straight line between the two nodes, with width `w` and height `h`. Each side's module must reach the opening from inside its claim, whether it fills the claim with a room or runs a corridor to it.
+- **Threshold:** the band's floor under an opening belongs to the junction, as a form through the floor slab. Rooms never build into the band, so the threshold joins the two rooms' floors.
 - **Corner:** a post filling the corner's rim. Its contract shape is the rim pieces and where the arriving walls end; an expressed alternative (a pillar) would fill or cover the same rim differently. In acute claim corners too sharp to hold floor, the post becomes a long wedge of solid.
 - **Vertical:** the floor is at 0 with one ceiling height everywhere, but heights are carried per side so that differences stay expressible ([Verticality](#verticality-deferred-not-blocked)).
 - **Gaps are poché:** servant mass by default. Allocation can later turn a gap into a niche, a column, a stair or a secret.
@@ -217,7 +218,7 @@ The output is a scene description:
 - placed element instances with transforms;
 - metadata linking each part to the feature and graph element it realizes.
 
-A single mesh is its simplest case: one chunk and no instances. The C ABI should take this shape from the start.
+A single mesh is its simplest case: one chunk and no instances. The C ABI takes this shape from the start: `margen_rsp_graph_scene` gives chunks by owner (room or form) and surface, and one placement, the player spawn. Instances come with placed elements.
 
 ## Fit with the guidelines
 
@@ -247,7 +248,7 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI should
   2. junction features with baseline kinds:
      - topology (junctions, meeting points, connections, nesting) — built ([rsp.md](rsp.md#junctions));
      - cases, articulations and their baseline — built ([rsp.md](rsp.md#articulation-baseline); [task 0005](../tasks/0005-rsp-junction-baseline.md));
-  3. baseline modules, which give simple rooms, openings and walls;
+  3. baseline modules, which give simple rooms, openings and walls — built ([rsp.md](rsp.md#baseline-modules-and-scene); [task 0006](../tasks/0006-rsp-baseline-modules.md));
   4. alternatives and richer modules, one at a time.
 
-The previous skinning ([rsp-skinning.md](rsp-skinning.md)) is superseded by this direction. What still applies from it (overlap arguments, extrusion, closed-mesh tests) is reference for step 3.
+The previous flow's skinning is superseded by this direction and removed (its crate and doc are in git history before the baseline modules).

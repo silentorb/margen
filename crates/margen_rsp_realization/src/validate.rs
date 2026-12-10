@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::articulation::RspJunctionCase;
 use crate::geometry::segment_span_in_region;
-use crate::model::{RspArticulation, RspArticulationConfig, RspFormOwner};
+use crate::model::{RspArticulation, RspArticulationConfig, RspFormKind, RspFormOwner};
 
 /// Articulation that breaks an invariant (see [`validate_articulation`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +23,8 @@ pub enum RspArticulationCheckError {
 	BadOpening(usize),
 	/// A form belongs to a junction that shouldn't realize anything.
 	BadOwner(usize),
+	/// An opening has no threshold under it.
+	MissingThreshold(usize),
 }
 
 fn bounds(region: &RspRegion) -> (RspPoint, RspPoint) {
@@ -34,12 +36,12 @@ fn bounds(region: &RspRegion) -> (RspPoint, RspPoint) {
 
 /// Independent check of the final level's articulation:
 /// - every form and floor is convex;
-/// - no two forms overlap, and no form overlaps a floor;
+/// - no two forms overlap (in plan and in height), and no form overlaps a floor in plan;
 /// - each floor lies inside its claim, with its leaf at least `gap / 2` less the band's half
 ///   thickness (and the concurrent snap) inside;
 /// - the room-side shell is closed: every floor edge is lined end to end by forms;
 /// - every final constraint has exactly one opening, of positive width, on the junction
-///   between its two nodes;
+///   between its two nodes, and a threshold of that junction under its centre;
 /// - only realizing junctions of the final level own forms.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_articulation(
@@ -68,12 +70,13 @@ pub fn validate_articulation(
 	}
 
 	// Convexity, then overlaps by a sweep over bounding boxes.
-	let mut items: Vec<(String, &RspRegion, bool)> = Vec::new();
+	// Floors have no height range here: they meet forms in plan only.
+	let mut items: Vec<(String, &RspRegion, Option<(f64, f64)>)> = Vec::new();
 	for (i, form) in articulation.forms.iter().enumerate() {
-		items.push((format!("form {i} {:?} {:?}", form.kind, form.owner), &form.footprint, true));
+		items.push((format!("form {i} {:?} {:?}", form.kind, form.owner), &form.footprint, Some(form.z)));
 	}
 	for floor in &articulation.floors {
-		items.push((format!("floor {:?}", floor.claim), &floor.region, false));
+		items.push((format!("floor {:?}", floor.claim), &floor.region, None));
 	}
 	for (name, region, _) in &items {
 		if !region_is_convex(region, 1e-9) {
@@ -89,9 +92,10 @@ pub fn validate_articulation(
 			if lo_b.y >= hi_a.y - tolerance || lo_a.y >= hi_b.y - tolerance || hi_b.x <= lo_a.x + tolerance {
 				continue;
 			}
-			let (form_a, form_b) = (items[ia].2, items[ib].2);
-			if !form_a && !form_b {
-				continue; // floors sit inside disjoint claims
+			match (items[ia].2, items[ib].2) {
+				(None, None) => continue, // floors sit inside disjoint claims
+				(Some(za), Some(zb)) if za.1 <= zb.0 + tolerance || zb.1 <= za.0 + tolerance => continue,
+				_ => {}
 			}
 			if !regions_disjoint(items[ia].1, items[ib].1, tolerance) {
 				return Err(RspArticulationCheckError::Overlap(items[ia].0.clone(), items[ib].0.clone()));
@@ -165,6 +169,16 @@ pub fn validate_articulation(
 			};
 			if !ok {
 				return Err(RspArticulationCheckError::BadOpening(edge));
+			}
+			let o = found[0];
+			let floored = articulation.forms.iter().any(|f| {
+				f.kind == RspFormKind::Threshold
+					&& f.owner == RspFormOwner::Junction(o.junction)
+					&& f.z.1.abs() <= tolerance
+					&& region_contains(&f.footprint, o.center, -tolerance)
+			});
+			if !floored {
+				return Err(RspArticulationCheckError::MissingThreshold(edge));
 			}
 		}
 	}

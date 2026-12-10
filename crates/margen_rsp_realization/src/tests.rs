@@ -31,13 +31,16 @@ fn a_connected_wall_opens_at_the_crossing() {
 	};
 	let result = baseline_wall(&ctx(2.0)).unwrap();
 	let kinds: Vec<RspFormKind> = result.forms.iter().map(|f| f.0).collect();
-	assert_eq!(kinds, vec![RspFormKind::Wall, RspFormKind::Lintel, RspFormKind::Wall]);
+	assert_eq!(kinds, vec![RspFormKind::Wall, RspFormKind::Lintel, RspFormKind::Threshold, RspFormKind::Wall]);
 	assert_eq!(result.opening, Some((2.0, 0.6)));
 	assert_eq!(result.forms[1].2, (0.75, 1.0));
+	// The threshold floors the opening, under the lintel, through the floor slab.
+	assert_eq!(result.forms[2].2, (-0.1, 0.0));
+	assert_eq!(result.forms[2].1, result.forms[1].1);
 	// Near an end, the opening slides inside the wall.
 	let near = baseline_wall(&ctx(0.0)).unwrap();
 	assert!((near.opening.unwrap().0 - 0.4).abs() < 1e-12);
-	assert_eq!(near.forms.len(), 2, "no wall piece left of it");
+	assert_eq!(near.forms.len(), 3, "no wall piece left of it");
 	// A short wall narrows the opening to fit.
 	let short = RspSegmentContext { to: p(0.5, 0.0), ..ctx(0.25) };
 	assert!((baseline_wall(&short).unwrap().opening.unwrap().1 - 0.3).abs() < 1e-12);
@@ -147,6 +150,7 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 	let (mut narrowest, mut longest_post, mut merged, mut maps) = (f64::INFINITY, 0.0f64, 0usize, 0usize);
 	let mut failures = Vec::new();
 	let (mut widths, mut posts): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+	let (mut triangles, mut rooms): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
 	for depth in 0..=5 {
 		for seed in 0..50 {
 			for design in [single_node_design(depth), start_end_design(depth)] {
@@ -163,6 +167,24 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 					continue;
 				}
 				assert_eq!(art, articulate_run(&r).unwrap(), "deterministic");
+				let scene = match realize_scene(&r.history, &r.placement, &r.junctions, &art, seed, 1.0, &config, &baseline_pool(), &baseline_modules()) {
+					Ok(scene) => scene,
+					Err(e) => {
+						failures.push(format!("depth {depth} seed {seed} scene: {e:?}"));
+						continue;
+					}
+				};
+				if let Err(e) = validate_scene(&art, &scene, 1.0, &config) {
+					failures.push(format!("depth {depth} seed {seed} scene: {e:?}"));
+					continue;
+				}
+				assert_eq!(
+					scene,
+					realize_scene(&r.history, &r.placement, &r.junctions, &art, seed, 1.0, &config, &baseline_pool(), &baseline_modules()).unwrap(),
+					"deterministic scene"
+				);
+				triangles.push(scene.indices.len() as f64 / 3.0);
+				rooms.push(art.floors.len() as f64);
 				maps += 1;
 				widths.extend(art.openings.iter().map(|o| o.width));
 				for form in art.forms.iter().filter(|f| f.kind == RspFormKind::Post) {
@@ -194,5 +216,84 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 	println!("opening widths: {}", quantiles(&mut widths));
 	println!("post piece sizes: {}", quantiles(&mut posts));
 	println!("post pieces over 1 gap: {}", posts.iter().filter(|s| **s > 1.0).count());
+	println!("triangles per map: {}", quantiles(&mut triangles));
+	println!("rooms per map: {}", quantiles(&mut rooms));
 	assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+}
+
+fn square_room() -> RspRoomFeature {
+	RspRoomFeature {
+		claim: margen_rsp_generation::RspClaimOwner::Node(margen_rsp::RspNodeId(3)),
+		path: RspFeaturePath(vec![RSP_FEATURE_ROOM, 3]),
+		floor: margen_rsp::RspRegion {
+			points: vec![p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)],
+		},
+		bottom: -0.1,
+		ceiling: 1.0,
+		top: 1.1,
+		openings: Vec::new(),
+	}
+}
+
+#[test]
+fn the_baseline_room_is_a_floor_and_a_ceiling_inside_its_contract() {
+	let room = square_room();
+	let parts = baseline_room(&room, &mut Dice::new(0)).unwrap();
+	assert_eq!(parts.iter().map(|p| p.surface).collect::<Vec<_>>(), vec![RspSurface::Floor, RspSurface::Ceiling]);
+	assert!(parts.iter().all(|p| is_closed(&p.triangles, 1e-9)));
+	assert!(within_room(&room, &parts, 1e-9));
+	let top = parts[0].triangles.iter().flatten().map(|q| q.z).fold(f64::NEG_INFINITY, f64::max);
+	assert_eq!(top, 0.0, "the floor's top is at 0");
+	let low = parts[1].triangles.iter().flatten().map(|q| q.z).fold(f64::INFINITY, f64::min);
+	assert_eq!(low, 1.0, "the ceiling's underside is at the ceiling height");
+}
+
+#[test]
+fn a_module_building_outside_its_contract_is_reported() {
+	let room = square_room();
+	let mut parts = baseline_room(&room, &mut Dice::new(0)).unwrap();
+	parts[0].triangles[0][0].x = 2.5;
+	assert!(!within_room(&room, &parts, 1e-9));
+	let high = vec![RspMeshPart {
+		surface: RspSurface::Floor,
+		triangles: prism(&room.floor, 0.0, 1.5),
+	}];
+	assert!(!within_room(&room, &high, 1e-9));
+}
+
+#[test]
+fn modules_come_from_the_pool_in_order() {
+	let picky = RspRoomModule {
+		name: "picky",
+		accepts: |f| f.openings.len() > 2,
+		realize: |_, _| Err("unused".into()),
+	};
+	let mut pool = baseline_modules();
+	pool.room.insert(0, picky);
+	assert_eq!(pool.room_for(&square_room()).unwrap().name, BASELINE);
+}
+
+#[test]
+fn dice_repeat_by_path_and_differ_between_paths() {
+	let roll = |seed: i32, path: Vec<u32>| feature_dice(seed, &RspFeaturePath(path)).get_int(1_000_000);
+	assert_eq!(roll(1, vec![1, 5]), roll(1, vec![1, 5]));
+	assert_ne!(roll(1, vec![1, 5]), roll(1, vec![1, 6]));
+	assert_ne!(roll(1, vec![1, 5]), roll(2, vec![1, 5]));
+}
+
+#[test]
+fn a_lintel_over_its_threshold_is_not_an_overlap() {
+	// One connected junction between two square rooms, checked end to end on a real map.
+	let r = run(start_end_design(0), 0);
+	let art = articulate_run(&r).unwrap();
+	assert!(art.forms.iter().any(|f| f.kind == RspFormKind::Threshold));
+	assert_eq!(validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, 1.0, &RspArticulationConfig::default()), Ok(()));
+	let mut lifted = art.clone();
+	for f in lifted.forms.iter_mut().filter(|f| f.kind == RspFormKind::Threshold) {
+		f.z = (0.5, 0.9);
+	}
+	assert!(matches!(
+		validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &lifted, 1.0, &RspArticulationConfig::default()),
+		Err(RspArticulationCheckError::Overlap(..))
+	));
 }

@@ -17,6 +17,8 @@ pub struct RspArticulationConfig {
 	pub ceiling_height: f64,
 	/// Opening height as a share of the ceiling height.
 	pub opening_height: f64,
+	/// Floor slab thickness: floors and thresholds reach this far below z = 0.
+	pub floor_thickness: f64,
 }
 
 impl Default for RspArticulationConfig {
@@ -26,6 +28,7 @@ impl Default for RspArticulationConfig {
 			opening_width: 0.6,
 			ceiling_height: 1.0,
 			opening_height: 0.75,
+			floor_thickness: 0.1,
 		}
 	}
 }
@@ -37,6 +40,7 @@ pub struct RspArticulationScale {
 	pub opening_width: f64,
 	pub ceiling: f64,
 	pub opening_height: f64,
+	pub floor: f64,
 }
 
 impl RspArticulationConfig {
@@ -46,6 +50,7 @@ impl RspArticulationConfig {
 			opening_width: self.opening_width * gap,
 			ceiling: self.ceiling_height * gap,
 			opening_height: self.opening_height * self.ceiling_height * gap,
+			floor: self.floor_thickness * gap,
 		}
 	}
 }
@@ -61,6 +66,8 @@ pub enum RspFormKind {
 	Lintel,
 	/// Hides a mismatch the sides' capabilities couldn't resolve.
 	Cover,
+	/// The band under an opening, at floor level: the floor you cross between two rooms.
+	Threshold,
 }
 
 /// Who owns a form.

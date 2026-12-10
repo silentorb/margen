@@ -30,10 +30,10 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 | F | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
 | G | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
 | H | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
-| I–K | Realization → C ABI | Features realized by modules, single-owner junctions, scene output ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path | Designed, not built (the previous flow's skinning is kept as source, out of the build) |
+| I–K | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
 
 ```text
-design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─E→ RspClaims ─E′→ RspJunctions ─E″→ RspArticulation ─→ C ABI (MargenRspGraph) → host
+design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─E→ RspClaims ─E′→ RspJunctions ─E″→ RspArticulation ─I–K→ RspScene ─→ C ABI (MargenRspGraph) → host
 ```
 
 Stage A, in small steps per pass:
@@ -71,10 +71,10 @@ Entry point: `margen_generate_rsp_graph` runs 0 → C and exports every level's 
 
 Each is a later task.
 
-1. **Baseline modules** (build step 3): rooms realized inside their floor contracts, and the first meshes and scene output. **D:** absolute scale.
-2. **F / G:** space allocation and sizing ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
+1. **F / G:** space allocation and sizing ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
+2. **D:** absolute scale.
 3. **H:** constructive footprint fit at a fixed scale.
-4. **I–K:** realization as designed in [rsp-realization.md](rsp-realization.md): junctions with baseline kinds, baseline modules, then alternatives. What still applies from the previous flow's skinning ([rsp-skinning.md](rsp-skinning.md)) is reference.
+4. **I–K:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
 
 ## Previous flow (removed)
 
@@ -97,4 +97,4 @@ Why it was replaced ([journal review](journal/2026-12-06-rsp-guideline-review.md
 | 2 cell subdivision | A (graph subdivision), B (separations) and C (distances); E will derive polygons if they are still needed |
 | 3 metric layout, 4 re-centring | C, then D. No relaxation, clamp, clearance scale-up or re-centring |
 | 5 floor-plan fit | To become F (space allocation, including composites), G (sizing; radii no longer in subdivision) and H (constructive fit at a fixed scale) |
-| 6–8 skinning, C ABI | Graph ABI replaced (`margen_generate_rsp_graph`); skinning kept as source in `margen_rsp_skinning`, out of the workspace, until I–K are rebuilt |
+| 6–8 skinning, C ABI | Graph ABI replaced (`margen_generate_rsp_graph`); skinning replaced by realization (I–K), and its crate removed (last at `9ccd9a7`) |

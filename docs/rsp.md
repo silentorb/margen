@@ -10,8 +10,7 @@ The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow
 |-------|------|
 | `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points, convex regions (hull, half-plane clip with optional per-edge tags, area, depth, disjointness) |
 | `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision (A), separations (B), distance resolution (C), claims (E) and junctions, with their validators |
-| `margen_rsp_realization` | Realization ([rsp-realization.md](rsp-realization.md)): roles and capabilities, junction cases, articulation pools and the top-down choice, the baseline articulations, and their validator |
-| `margen_rsp_skinning` | **Out of the build.** Floor slabs from the previous flow's cells and layout, kept as source until skinning is rebuilt on this flow ([rsp-skinning.md](rsp-skinning.md)) |
+| `margen_rsp_realization` | Realization ([rsp-realization.md](rsp-realization.md)): roles and capabilities, junction cases, articulation pools and the top-down choice, the baseline articulations; room features, module pools and the baseline room; the scene description; and their validators |
 
 None of these crates depends on `margen_generation*`. Hosts consume results through `margen_ffi` / `include/margen.h`.
 
@@ -34,16 +33,15 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 
 ## C ABI
 
-Stages 0 → C, E, junctions and articulation ([rsp-flow.md](rsp-flow.md)):
+Stages 0 → C, E, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)):
 - `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations and distance resolution. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in relative units).
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
 - `margen_rsp_graph_claims`: the world outline, then every claim with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, or `MARGEN_RSP_CLAIM_GAP` + split id) and its points, as offsets and counts.
 - `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source line, realized final constraint and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
-- `margen_rsp_graph_articulation`: the final level's forms (`MargenRspForm`: `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL` or `_COVER`; owned by a junction or a corner; heights; footprint), floors (`MargenRspFloor`: claim and points) and openings (`MargenRspOpening`: junction, constraint, centre, width, height). Footprints and floors index one shared point array.
-- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_claims`, `validate_junctions` and `validate_articulation`; an articulation error fails generation with its message.
-
-Skinning has no C ABI while it is out of the build.
+- `margen_rsp_graph_articulation`: the final level's forms (`MargenRspForm`: `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL`, `_COVER` or `_THRESHOLD`; owned by a junction or a corner; heights; footprint), floors (`MargenRspFloor`: claim and points) and openings (`MargenRspOpening`: junction, constraint, centre, width, height). Footprints and floors index one shared point array.
+- `margen_rsp_graph_scene`: the realized final level, a flat-shaded triangle mesh (margen XYZ, Z up, gap units, counter-clockwise outward, floor tops at z = 0), its chunks (`MargenRspChunk`: owner `MARGEN_RSP_CHUNK_ROOM` + claim, or `MARGEN_RSP_CHUNK_FORM` + form index; surface `MARGEN_RSP_SURFACE_*`; index range) and the player spawn.
+- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_claims`, `validate_junctions`, `validate_articulation` and `validate_scene`; an articulation or realization error fails generation with its message.
 
 ## Graph subdivision (stage A)
 
@@ -207,24 +205,24 @@ In `margen_rsp_realization`, after junctions: **what happens where owners meet**
 4. **Floors:** each space claim is inset to its bands' faces. That floor region is the claim's contract. The strip between claim and floor is its **rim**.
 5. **Wall bodies** take the rim along their junction, as far as the floor reaches on every space side, so walls end at the feet of the floor corners. A side that isn't space builds nothing: space–mass and space–outside walls reach only into the space. A wall with no length left is absorbed by its corners; a connection whose wall has none is a reported failure (`NoRoomForOpening`).
 6. **Corners:** the rest of every rim goes to its corners. This covers the fans from each floor corner out to the claim's corner points, and the pieces between wall bodies (T-corners). Meeting points around one floor corner form one corner, so short junctions and sliver gaps merge into one. A corner's owner is the finest split among the lines meeting there (the T-corner rule). The baseline corner articulation (`baseline_post`) realizes its whole rim as posts.
-7. **Openings:** each connected wall opens at the point nearest the line between its two nodes, up to 0.6 gap wide (narrower when the wall is shorter), with a lintel from 0.75 of the ceiling up.
+7. **Openings:** each connected wall opens at the point nearest the line between its two nodes, up to 0.6 gap wide (narrower when the wall is shorter), with a lintel from 0.75 of the ceiling up and a **threshold** under it: the band's floor, through the floor slab, owned by the junction. Rooms never build into the band, so the threshold is what you walk on between two rooms.
 
 Because walls and posts partition the rims, nothing overlaps and the room-side shell is closed by construction.
 
 **Model** (`RspArticulation`):
 - `choices` per junction of every level (case, owner, articulation);
 - `corners` (meeting points, owner, articulation, arriving walls);
-- `forms` (`Wall`, `Post`, `Lintel`, `Cover`; owner; convex footprint; height range);
+- `forms` (`Wall`, `Post`, `Lintel`, `Cover`, `Threshold`; owner; convex footprint; height range);
 - `floors` and `openings`.
 
-Numbers come from `RspArticulationConfig`, in gap units until stage D: band 0.2, opening up to 0.6, ceiling 1, opening height 0.75 of the ceiling. Articulations are functions in pools (`RspArticulationPool`): a specialized articulation is registered for a case and chosen when every side supports it.
+Numbers come from `RspArticulationConfig`, in gap units until stage D: band 0.2, opening up to 0.6, ceiling 1, opening height 0.75 of the ceiling, floor slab 0.1. Articulations are functions in pools (`RspArticulationPool`): a specialized articulation is registered for a case and chosen when every side supports it.
 
 **Check:** `validate_articulation` verifies that:
 - forms and floors are convex;
-- no two forms overlap, and no form overlaps a floor;
+- no two forms overlap (in plan and in height: a lintel over its threshold is fine), and no form overlaps a floor in plan;
 - floors lie inside their claims, with each leaf clear inside;
 - every floor edge is lined end to end by forms;
-- every final constraint has exactly one opening, of positive width, on the junction between its nodes;
+- every final constraint has exactly one opening, of positive width, on the junction between its nodes, with a threshold of that junction under its centre;
 - only realizing final junctions own forms.
 
 **Measurements** (seeds 0–49, both designs, depths 0–5; all 600 maps valid):
@@ -232,6 +230,47 @@ Numbers come from `RspArticulationConfig`, in gap units until stage D: band 0.2,
 - **Post pieces:** median 0.12 gap across. 0.9 % are over 1 gap, and the largest is 5.7: wedges filling acute claim corners too sharp to hold floor. That is valid poché, but a visible design question for baseline modules and allocation.
 
 **Randomness:** none.
+
+## Baseline modules and scene
+
+In `margen_rsp_realization`, after articulation: **what rooms build inside their contracts**, and the scene that hosts load ([rsp-realization.md](rsp-realization.md#features-and-modules)).
+
+**Steps** (`realize_scene`):
+1. **Features** (`room_features`): every floor contract becomes a room feature with:
+   - its claim;
+   - its feature path (`[RSP_FEATURE_ROOM, node id]`);
+   - its floor region;
+   - its heights: the slab's bottom, the ceiling, and the ceiling slab's top;
+   - the openings on its junctions.
+2. **Modules** (`RspModulePool`): each room is realized by the first module in the room pool that accepts it. The baseline is last and accepts everything. Modules are functions that see only their feature, with dice seeded from the generation seed and the feature path (`feature_dice`), so swapping one module never reshuffles another.
+3. **Contract check** (`within_room`): a module's output must stay in its floor region and height range. A violation is a reported failure naming the module and room (`OutsideContract`), as is a module's own failure (`ModuleFailed`).
+4. **Forms:** each form is meshed by the articulation that built it (its `mesh` function), found through the form's junction choice or corner. The baselines extrude every form's footprint over its height range (`baseline_form_mesh`).
+5. **Spawn:** the centroid of the start room's floor. The start room is the final-level descendant of design node 0 nearest that node, or the lowest-id room.
+
+**Baseline room** (`baseline_room`): a floor slab filling the whole floor region (top at 0, 0.1 gap thick) and a ceiling slab over it. The floor reaches every band face, so it reaches every opening.
+
+**Why the shell is closed:** everything emitted is a closed convex solid (`prism`):
+- room floor and ceiling slabs;
+- walls, posts, lintels, cover forms and thresholds.
+
+Articulation already proves that floors and forms tile every room's rim in plan. Walls and posts span floor to ceiling, slabs close top and bottom, and each opening has a threshold below and a lintel above. So every room is sealed except through its openings. Faces where two solids touch are hidden but still emitted.
+
+**Scene** (`RspScene`):
+- positions, normals and indices of a flat-shaded triangle mesh (margen XYZ, counter-clockwise outward);
+- chunks: one owner's triangles of one surface, where the owner is a room (by claim) or a form (by index), and the surface is `Floor`, `Ceiling`, `Wall`, `Post`, `Lintel`, `Threshold` or `Cover`;
+- the spawn.
+
+Placed instances come later; the shape leaves room for them.
+
+**Check:** `validate_scene` verifies that:
+- every chunk's index range is valid;
+- every room's mesh stays in its contract, and every form's in its footprint and height range;
+- every room and form has a mesh, and each one's mesh is closed (every directed edge has its reverse);
+- the spawn lies on a floor.
+
+**Measurements** (seeds 0–49, both designs, depths 0–5; all 600 maps valid): rooms per map median 14, max 311; triangles per map median 2 916, max 63 888 (flat shaded, hidden faces included).
+
+**Randomness:** the dice are wired per feature path, but the baseline uses none.
 
 ## Out of scope (for now)
 

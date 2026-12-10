@@ -9,7 +9,8 @@ use crate::articulation::{
 };
 use crate::capability::{intersect_accepts, pick, RspAccept};
 use crate::geometry::band_region;
-use crate::model::RspFormKind;
+use crate::mesh::{prism, RspMeshPart, RspSurface};
+use crate::model::{RspForm, RspFormKind};
 use crate::roles::BASELINE;
 
 const EPS: f64 = 1e-9;
@@ -29,9 +30,9 @@ pub fn baseline_band(sides: &[RspAccept], preferred: f64) -> RspBand {
 	}
 }
 
-/// A wall between its corners; on a connected junction, an opening with a lintel at the
-/// point nearest the line between the two nodes, as wide as the wall allows up to the
-/// configured width.
+/// A wall between its corners; on a connected junction, an opening with a lintel above and a
+/// threshold below, at the point nearest the line between the two nodes, as wide as the wall
+/// allows up to the configured width.
 pub fn baseline_wall(ctx: &RspSegmentContext) -> Result<RspSegmentResult, String> {
 	let span = ctx.to - ctx.from;
 	let length = margen_rsp::length_point(span);
@@ -62,6 +63,7 @@ pub fn baseline_wall(ctx: &RspSegmentContext) -> Result<RspSegmentResult, String
 			result
 				.forms
 				.push(piece(open_from, open_to, RspFormKind::Lintel, (ctx.scale.opening_height, ctx.scale.ceiling)));
+			result.forms.push(piece(open_from, open_to, RspFormKind::Threshold, (-ctx.scale.floor, 0.0)));
 			if b - open_to > EPS {
 				result.forms.push(piece(open_to, b, kind, full));
 			}
@@ -84,22 +86,33 @@ pub fn baseline_post(ctx: &RspCornerContext) -> Result<RspCornerResult, String> 
 	})
 }
 
+/// Every baseline form is a solid: its footprint over its height range.
+pub fn baseline_form_mesh(form: &RspForm) -> Vec<RspMeshPart> {
+	vec![RspMeshPart {
+		surface: RspSurface::of_form(form.kind),
+		triangles: prism(&form.footprint, form.z.0, form.z.1),
+	}]
+}
+
 /// The baseline pool: one articulation per case, none for the empty case.
 pub fn baseline_pool() -> RspArticulationPool {
 	let wall = RspSegmentArticulation {
 		name: BASELINE,
 		band: baseline_band,
 		build: baseline_wall,
+		mesh: baseline_form_mesh,
 	};
 	let edge = RspSegmentArticulation {
 		name: BASELINE,
 		band: baseline_band,
 		build: baseline_edge,
+		mesh: baseline_form_mesh,
 	};
 	let nothing = RspSegmentArticulation {
 		name: BASELINE,
 		band: baseline_band,
 		build: |_| Ok(RspSegmentResult::default()),
+		mesh: baseline_form_mesh,
 	};
 	RspArticulationPool {
 		segment: [
@@ -116,6 +129,7 @@ pub fn baseline_pool() -> RspArticulationPool {
 		corner: vec![RspCornerArticulation {
 			name: BASELINE,
 			build: baseline_post,
+			mesh: baseline_form_mesh,
 		}],
 	}
 }

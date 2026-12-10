@@ -23,7 +23,8 @@ use margen_rsp_generation::{
 	DEFAULT_LOOP_WEIGHT,
 };
 use margen_rsp_realization::{
-	articulate, validate_articulation, RspArticulationConfig, RspFormKind, RspFormOwner,
+	articulate, baseline_modules, baseline_pool, realize_scene, validate_articulation, validate_scene,
+	RspArticulationConfig, RspChunkOwner, RspFormKind, RspFormOwner, RspPoint3, RspSurface,
 };
 use mythic_dice::Dice;
 use mythic_math::{Vector3, Vector3i};
@@ -856,7 +857,7 @@ pub struct MargenRspJunction {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MargenRspForm {
-	/// `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL` or `_COVER`.
+	/// `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL`, `_COVER` or `_THRESHOLD`.
 	pub kind: u32,
 	/// `MARGEN_RSP_FORM_OWNER_JUNCTION` (index into the junctions) or `_CORNER`.
 	pub owner_kind: u32,
@@ -888,6 +889,22 @@ pub struct MargenRspOpening {
 	pub center: MargenVec2,
 	pub width: f32,
 	pub height: f32,
+}
+
+/// One owner's triangles of one surface ([`margen_rsp_graph_scene`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MargenRspChunk {
+	/// `MARGEN_RSP_CHUNK_ROOM` (a room feature) or `MARGEN_RSP_CHUNK_FORM`.
+	pub owner_kind: u32,
+	/// Room: the claim's node or split id. Form: index into the articulation's forms.
+	pub owner_id: u32,
+	/// Room: `MARGEN_RSP_CLAIM_NODE` or `MARGEN_RSP_CLAIM_GAP`; form: 0.
+	pub claim_kind: u32,
+	/// `MARGEN_RSP_SURFACE_*`.
+	pub surface: u32,
+	pub index_begin: u32,
+	pub index_count: u32,
 }
 
 /// A meeting point ([`margen_rsp_graph_junctions`]): where junctions end.
@@ -952,6 +969,12 @@ pub struct MargenRspGraph {
 	floors: Vec<MargenRspFloor>,
 	articulation_points: Vec<MargenVec2>,
 	openings: Vec<MargenRspOpening>,
+	/// Realized final level: flat-shaded mesh, chunks and the player spawn.
+	scene_positions: Vec<MargenVec3>,
+	scene_normals: Vec<MargenVec3>,
+	scene_indices: Vec<u32>,
+	scene_chunks: Vec<MargenRspChunk>,
+	spawn: Option<MargenVec3>,
 }
 
 /// [`margen_rsp_graph_claims`] owner kind: a node of any level (`owner_id` = node id).
@@ -969,9 +992,29 @@ pub const MARGEN_RSP_FORM_WALL: u32 = 0;
 pub const MARGEN_RSP_FORM_POST: u32 = 1;
 pub const MARGEN_RSP_FORM_LINTEL: u32 = 2;
 pub const MARGEN_RSP_FORM_COVER: u32 = 3;
+pub const MARGEN_RSP_FORM_THRESHOLD: u32 = 4;
 /// [`MargenRspForm`] owner kinds.
 pub const MARGEN_RSP_FORM_OWNER_JUNCTION: u32 = 0;
 pub const MARGEN_RSP_FORM_OWNER_CORNER: u32 = 1;
+/// [`MargenRspChunk`] owner kinds.
+pub const MARGEN_RSP_CHUNK_ROOM: u32 = 0;
+pub const MARGEN_RSP_CHUNK_FORM: u32 = 1;
+/// [`MargenRspChunk`] surfaces.
+pub const MARGEN_RSP_SURFACE_FLOOR: u32 = 0;
+pub const MARGEN_RSP_SURFACE_CEILING: u32 = 1;
+pub const MARGEN_RSP_SURFACE_WALL: u32 = 2;
+pub const MARGEN_RSP_SURFACE_POST: u32 = 3;
+pub const MARGEN_RSP_SURFACE_LINTEL: u32 = 4;
+pub const MARGEN_RSP_SURFACE_THRESHOLD: u32 = 5;
+pub const MARGEN_RSP_SURFACE_COVER: u32 = 6;
+
+fn rsp_vec3(p: RspPoint3) -> MargenVec3 {
+	MargenVec3 {
+		x: p.x as f32,
+		y: p.y as f32,
+		z: p.z as f32,
+	}
+}
 
 fn rsp_junction_owner(owner: RspJunctionOwner) -> (u32, u32) {
 	match owner {
@@ -1031,6 +1074,19 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		validate_articulation(&history, &placement, &claims, &junctions, &articulation, distance.gap, &articulation_config),
 		Ok(())
 	);
+	let scene = realize_scene(
+		&history,
+		&placement,
+		&junctions,
+		&articulation,
+		seed,
+		distance.gap,
+		&articulation_config,
+		&baseline_pool(),
+		&baseline_modules(),
+	)
+	.map_err(|e| format!("RSP realization failed: {e:?}"))?;
+	debug_assert_eq!(validate_scene(&articulation, &scene, distance.gap, &articulation_config), Ok(()));
 
 	let mut nodes: std::collections::BTreeMap<u32, (u32, i32)> = std::collections::BTreeMap::new();
 	for graph in &history.graphs {
@@ -1088,6 +1144,37 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		forms: Vec::with_capacity(articulation.forms.len()),
 		floors: Vec::with_capacity(articulation.floors.len()),
 		articulation_points: Vec::new(),
+		scene_positions: scene.positions.iter().map(|p| rsp_vec3(*p)).collect(),
+		scene_normals: scene.normals.iter().map(|p| rsp_vec3(*p)).collect(),
+		scene_indices: scene.indices.clone(),
+		scene_chunks: scene
+			.chunks
+			.iter()
+			.map(|c| {
+				let (owner_kind, owner_id, claim_kind) = match c.owner {
+					RspChunkOwner::Room(RspClaimOwner::Node(id)) => (MARGEN_RSP_CHUNK_ROOM, id.0, MARGEN_RSP_CLAIM_NODE),
+					RspChunkOwner::Room(RspClaimOwner::Gap { split }) => (MARGEN_RSP_CHUNK_ROOM, split.0, MARGEN_RSP_CLAIM_GAP),
+					RspChunkOwner::Form(f) => (MARGEN_RSP_CHUNK_FORM, f as u32, 0),
+				};
+				MargenRspChunk {
+					owner_kind,
+					owner_id,
+					claim_kind,
+					surface: match c.surface {
+						RspSurface::Floor => MARGEN_RSP_SURFACE_FLOOR,
+						RspSurface::Ceiling => MARGEN_RSP_SURFACE_CEILING,
+						RspSurface::Wall => MARGEN_RSP_SURFACE_WALL,
+						RspSurface::Post => MARGEN_RSP_SURFACE_POST,
+						RspSurface::Lintel => MARGEN_RSP_SURFACE_LINTEL,
+						RspSurface::Threshold => MARGEN_RSP_SURFACE_THRESHOLD,
+						RspSurface::Cover => MARGEN_RSP_SURFACE_COVER,
+					},
+					index_begin: c.index_begin as u32,
+					index_count: c.index_count as u32,
+				}
+			})
+			.collect(),
+		spawn: scene.spawn.map(rsp_vec3),
 		openings: articulation
 			.openings
 			.iter()
@@ -1111,6 +1198,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 				RspFormKind::Post => MARGEN_RSP_FORM_POST,
 				RspFormKind::Lintel => MARGEN_RSP_FORM_LINTEL,
 				RspFormKind::Cover => MARGEN_RSP_FORM_COVER,
+				RspFormKind::Threshold => MARGEN_RSP_FORM_THRESHOLD,
 			},
 			owner_kind,
 			owner_index,
@@ -1388,6 +1476,60 @@ pub unsafe extern "C" fn margen_rsp_graph_articulation(
 	MARGEN_OK
 }
 
+/// The realized final level (docs/rsp.md, Baseline modules and scene): a flat-shaded triangle
+/// mesh in margen XYZ (Z up, gap units, counter-clockwise outward; floors' tops at z = 0),
+/// its chunks (one owner's triangles of one surface), and the player spawn on the start
+/// room's floor (`out_has_spawn` 0 when there is none). Pointers valid until
+/// `margen_rsp_graph_free`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_scene(
+	handle: *const MargenRspGraph,
+	out_positions: *mut *const MargenVec3,
+	out_normals: *mut *const MargenVec3,
+	out_vertex_count: *mut usize,
+	out_indices: *mut *const u32,
+	out_index_count: *mut usize,
+	out_chunks: *mut *const MargenRspChunk,
+	out_chunk_count: *mut usize,
+	out_spawn: *mut MargenVec3,
+	out_has_spawn: *mut i32,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null()
+		|| out_positions.is_null()
+		|| out_normals.is_null()
+		|| out_vertex_count.is_null()
+		|| out_indices.is_null()
+		|| out_index_count.is_null()
+		|| out_chunks.is_null()
+		|| out_chunk_count.is_null()
+		|| out_spawn.is_null()
+		|| out_has_spawn.is_null()
+	{
+		set_last_error("null pointer in margen_rsp_graph_scene");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_positions = target.scene_positions.as_ptr();
+	*out_normals = target.scene_normals.as_ptr();
+	*out_vertex_count = target.scene_positions.len();
+	*out_indices = target.scene_indices.as_ptr();
+	*out_index_count = target.scene_indices.len();
+	*out_chunks = target.scene_chunks.as_ptr();
+	*out_chunk_count = target.scene_chunks.len();
+	match target.spawn {
+		Some(p) => {
+			*out_spawn = p;
+			*out_has_spawn = 1;
+		}
+		None => {
+			*out_spawn = MargenVec3 { x: 0.0, y: 0.0, z: 0.0 };
+			*out_has_spawn = 0;
+		}
+	}
+	MARGEN_OK
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1561,7 +1703,7 @@ mod tests {
 				let floors = slice::from_raw_parts(floors, floor_count);
 				let openings = slice::from_raw_parts(openings, opening_count);
 				for f in forms {
-					assert!(f.kind <= MARGEN_RSP_FORM_COVER && f.owner_kind <= MARGEN_RSP_FORM_OWNER_CORNER);
+					assert!(f.kind <= MARGEN_RSP_FORM_THRESHOLD && f.owner_kind <= MARGEN_RSP_FORM_OWNER_CORNER);
 					assert!(f.point_count >= 3 && (f.point_offset + f.point_count) as usize <= art_point_count);
 					assert!(f.z_low < f.z_high);
 				}
@@ -1570,6 +1712,41 @@ mod tests {
 				}
 				assert_eq!(opening_count, last_edges, "one opening per final connection");
 				assert!(openings.iter().enumerate().all(|(k, o)| o.connection as usize == k && o.width > 0.0));
+
+				let mut positions: *const MargenVec3 = ptr::null();
+				let mut normals: *const MargenVec3 = ptr::null();
+				let mut indices: *const u32 = ptr::null();
+				let mut chunks: *const MargenRspChunk = ptr::null();
+				let (mut vertex_count, mut index_count, mut chunk_count) = (0usize, 0usize, 0usize);
+				let mut spawn = MargenVec3 { x: 0.0, y: 0.0, z: 0.0 };
+				let mut has_spawn = 0i32;
+				assert_eq!(
+					margen_rsp_graph_scene(
+						handle,
+						&mut positions,
+						&mut normals,
+						&mut vertex_count,
+						&mut indices,
+						&mut index_count,
+						&mut chunks,
+						&mut chunk_count,
+						&mut spawn,
+						&mut has_spawn
+					),
+					MARGEN_OK
+				);
+				let indices = slice::from_raw_parts(indices, index_count);
+				let chunks = slice::from_raw_parts(chunks, chunk_count);
+				assert!(index_count > 0 && index_count % 3 == 0 && indices.iter().all(|i| (*i as usize) < vertex_count));
+				assert!(chunks.iter().all(|c| (c.index_begin + c.index_count) as usize <= index_count
+					&& c.surface <= MARGEN_RSP_SURFACE_COVER
+					&& c.owner_kind <= MARGEN_RSP_CHUNK_FORM));
+				let rooms = chunks.iter().filter(|c| c.owner_kind == MARGEN_RSP_CHUNK_ROOM).count();
+				let form_chunks = chunks.iter().filter(|c| c.owner_kind == MARGEN_RSP_CHUNK_FORM).count();
+				assert_eq!(rooms, 2 * floor_count, "a floor and a ceiling per room");
+				assert_eq!(form_chunks, form_count, "one chunk per form");
+				assert_eq!(has_spawn, 1);
+				assert_eq!(spawn.z, 0.0);
 				margen_rsp_graph_free(handle);
 			}
 

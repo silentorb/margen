@@ -9,7 +9,7 @@ The workspace is **many small crates**. Unreal **modules** map to Cargo **crates
 | Area | Crates | Role |
 |------|--------|------|
 | **Generation** | `margen_generation`, `margen_generation_graphing`, `margen_generation_structure`, `margen_generation_graphing_analysis`, `margen_generation_population`, `margen_generation_surfacing` | UE Generation* modules, one crate each (DAG enforced by Cargo). |
-| **RSP (experimental)** | `margen_rsp`, `margen_rsp_generation`, `margen_rsp_realization` | Relative Space Partitioning model, generators and realization (parallel to hex pipeline). See [`docs/rsp.md`](docs/rsp.md). |
+| **RSP (experimental)** | `margen_rsp`, `margen_rsp_generation`, `margen_rsp_realization` | Relative Space Partitioning model, generators and realization: articulation, modules and the scene (parallel to hex pipeline). See [`docs/rsp.md`](docs/rsp.md). |
 | **C ABI** | `margen_ffi` | `cdylib` / `staticlib`; header [`include/margen.h`](include/margen.h). |
 
 **Mythic** utilities (`mythic_math`, `mythic_dice`, `mythic_distribution`, …) live in the sibling repo **mythic-rs** (`../mythic-rs`), a suite of engine-agnostic game libraries. margen takes Cargo path dependencies on them through the root `[workspace.dependencies]`, and crates use `{ workspace = true }`. General-purpose utilities belong there, not here.

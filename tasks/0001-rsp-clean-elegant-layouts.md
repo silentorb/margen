@@ -17,7 +17,7 @@ RSP layouts (subdivision, cell partition, node placement) that are geometrically
 
 ## Context
 
-The higher the layout's quality, the more easily it translates to later concrete stages such as skinning. That ease is a by-product of quality, not a target. The current skinning (`docs/rsp-skinning.md`) is a quick experiment that is likely to be redesigned, so layout must not be designed around it.
+The higher the layout's quality, the more easily it translates to later concrete stages such as skinning. That ease is a by-product of quality, not a target. The skinning of that time (since removed) was a quick experiment that is likely to be redesigned, so layout must not be designed around it.
 
 ## Constraints
 

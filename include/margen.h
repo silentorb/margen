@@ -238,7 +238,7 @@ typedef struct MargenRspConstraint {
 } MargenRspConstraint;
 
 /* RSP graph (docs/rsp-flow.md): design input -> graph subdivision ->
- * separations -> distance resolution -> claims -> junctions -> articulation. */
+ * separations -> distance resolution -> claims -> junctions -> articulation -> scene. */
 
 /*
  * design: 0 = single node, 1 = start -> end (end east of start); anything else is
@@ -355,6 +355,7 @@ MargenStatus margen_rsp_graph_junctions(
 #define MARGEN_RSP_FORM_POST 1u
 #define MARGEN_RSP_FORM_LINTEL 2u
 #define MARGEN_RSP_FORM_COVER 3u
+#define MARGEN_RSP_FORM_THRESHOLD 4u /* floor under an opening, z <= 0 */
 #define MARGEN_RSP_FORM_OWNER_JUNCTION 0u /* owner_index = junction index */
 #define MARGEN_RSP_FORM_OWNER_CORNER 1u   /* owner_index = corner index */
 
@@ -388,7 +389,7 @@ typedef struct MargenRspOpening {
 
 /*
  * Baseline articulation of the final level (docs/rsp.md, Articulation): every form (walls,
- * posts, lintels, cover forms), every space claim's floor, and every connection's opening (by
+ * posts, lintels, cover forms, thresholds), every space claim's floor, and every connection's opening (by
  * constraint index). Forms and floors index the shared points (counter-clockwise, relative
  * units). Pointers valid until margen_rsp_graph_free.
  */
@@ -402,6 +403,45 @@ MargenStatus margen_rsp_graph_articulation(
 	size_t *out_point_count,
 	const MargenRspOpening **out_openings,
 	size_t *out_opening_count);
+
+/* Scene chunk owner kinds and surfaces (margen_rsp_graph_scene). */
+#define MARGEN_RSP_CHUNK_ROOM 0u /* owner_id = the room claim's node or split id */
+#define MARGEN_RSP_CHUNK_FORM 1u /* owner_id = form index (margen_rsp_graph_articulation) */
+#define MARGEN_RSP_SURFACE_FLOOR 0u
+#define MARGEN_RSP_SURFACE_CEILING 1u
+#define MARGEN_RSP_SURFACE_WALL 2u
+#define MARGEN_RSP_SURFACE_POST 3u
+#define MARGEN_RSP_SURFACE_LINTEL 4u
+#define MARGEN_RSP_SURFACE_THRESHOLD 5u
+#define MARGEN_RSP_SURFACE_COVER 6u
+
+/* One owner's triangles of one surface: indices[index_begin .. + index_count]. */
+typedef struct MargenRspChunk {
+	uint32_t owner_kind;
+	uint32_t owner_id;
+	uint32_t claim_kind; /* rooms: MARGEN_RSP_CLAIM_NODE / _GAP; forms: 0 */
+	uint32_t surface;
+	uint32_t index_begin;
+	uint32_t index_count;
+} MargenRspChunk;
+
+/*
+ * The realized final level (docs/rsp.md, Baseline modules and scene): a flat-shaded
+ * triangle mesh in margen XYZ (Z up, gap units, counter-clockwise outward; floor tops at
+ * z = 0), its chunks, and the player spawn on the start room's floor (*out_has_spawn = 0
+ * when there is none). Pointers valid until margen_rsp_graph_free.
+ */
+MargenStatus margen_rsp_graph_scene(
+	const MargenRspGraph *handle,
+	const MargenVec3 **out_positions,
+	const MargenVec3 **out_normals,
+	size_t *out_vertex_count,
+	const uint32_t **out_indices,
+	size_t *out_index_count,
+	const MargenRspChunk **out_chunks,
+	size_t *out_chunk_count,
+	MargenVec3 *out_spawn,
+	int32_t *out_has_spawn);
 
 #ifdef __cplusplus
 }
