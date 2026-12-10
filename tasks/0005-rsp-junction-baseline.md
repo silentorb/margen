@@ -1,7 +1,7 @@
 ---
 id: 5
 title: Design and build the RSP junction cases and baseline articulations
-status: in-progress
+status: done
 area: rsp-realization
 created: 2026-12-09
 related:
@@ -32,13 +32,13 @@ Measurements to design against (seeds 0–49, both designs, depths 0–5): 5.5 %
 
 Answered on 2026-12-10 (see Notes) except:
 - How a design states tiers, and whether they may differ between branches.
-- Baseline numbers (band thickness, opening size, ceiling height) relative to the gap, until stage D sets absolute scale.
-- The cover-form vocabulary, and how a cover form is sized.
+- Baseline numbers: defaults chosen (band 0.2, opening 0.6, ceiling 1, opening height 0.75, in gap units); revisit at stage D.
+- The cover-form vocabulary: the baseline cover is the whole band, at the thickest side's value; trims and reveals are still to design.
 
 ## Done when
 
 - The cases, their baseline parameters and ownership are documented in [rsp-realization.md](../docs/rsp-realization.md). Done 2026-12-10.
-- Junction cases and baseline articulations are built, with their contracts checked.
+- Junction cases and baseline articulations are built, with their contracts checked. Done 2026-12-10.
 
 ## Notes
 
@@ -51,3 +51,7 @@ Answered on 2026-12-10 (see Notes) except:
   - **Baseline:** a wall band inside the gap; posts at corners; short junctions collapse into posts; the opening at the point nearest the line between the nodes; floor 0 with one ceiling height carried per side; gaps are poché (mass). Before allocation, node claims present space.
   - **Passes and tiers:** a pass is mechanical subdivision, a tier is meaning over passes. The hierarchy is used only mechanically for now; anything visible waits for tiers.
   - **Still open:** how tiers are stated; baseline numbers relative to the gap; the cover-form vocabulary.
+- 2026-12-10: Built in `margen_rsp_realization` ([rsp.md](../docs/rsp.md#articulation-baseline)). Two refinements came out of building it, and are now in the design:
+  - **Sides that aren't space build nothing**, so space–mass and space–outside walls are one-sided.
+  - **Posts fill the rim.** Every space claim is its floor plus a rim. Wall bodies take the rim along their junctions, and corners take the rest, so forms partition the rims. An earlier attempt built posts as rings around each corner, and failed on merged corners.
+  - Over 600 maps: all valid. Over 99 % of openings are full width, and the narrowest is 0.2 gap. 0.9 % of post pieces exceed 1 gap (up to 5.7): wedges in acute claim corners, a design question for baseline modules and allocation.

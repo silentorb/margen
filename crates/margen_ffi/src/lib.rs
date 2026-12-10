@@ -22,6 +22,9 @@ use margen_rsp_generation::{
 	RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig, RspJunctionOwner,
 	DEFAULT_LOOP_WEIGHT,
 };
+use margen_rsp_realization::{
+	articulate, validate_articulation, RspArticulationConfig, RspFormKind, RspFormOwner,
+};
 use mythic_dice::Dice;
 use mythic_math::{Vector3, Vector3i};
 use std::cell::RefCell;
@@ -849,6 +852,44 @@ pub struct MargenRspJunction {
 	pub parent: u32,
 }
 
+/// A form ([`margen_rsp_graph_articulation`]): a convex footprint with a height range.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MargenRspForm {
+	/// `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL` or `_COVER`.
+	pub kind: u32,
+	/// `MARGEN_RSP_FORM_OWNER_JUNCTION` (index into the junctions) or `_CORNER`.
+	pub owner_kind: u32,
+	pub owner_index: u32,
+	pub z_low: f32,
+	pub z_high: f32,
+	/// Counter-clockwise footprint at `points[point_offset .. + point_count]`.
+	pub point_offset: u32,
+	pub point_count: u32,
+}
+
+/// A space claim's floor contract ([`margen_rsp_graph_articulation`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MargenRspFloor {
+	/// `MARGEN_RSP_CLAIM_NODE` or `MARGEN_RSP_CLAIM_GAP`, and the node or split id.
+	pub owner_kind: u32,
+	pub owner_id: u32,
+	pub point_offset: u32,
+	pub point_count: u32,
+}
+
+/// A connection's opening contract ([`margen_rsp_graph_articulation`]).
+#[repr(C)]
+pub struct MargenRspOpening {
+	pub junction: u32,
+	/// Index of the realized constraint in the last layer.
+	pub connection: u32,
+	pub center: MargenVec2,
+	pub width: f32,
+	pub height: f32,
+}
+
 /// A meeting point ([`margen_rsp_graph_junctions`]): where junctions end.
 #[repr(C)]
 pub struct MargenRspMeetingPoint {
@@ -906,6 +947,11 @@ pub struct MargenRspGraph {
 	/// Junction topology of every level.
 	junctions: Vec<MargenRspJunction>,
 	meeting_points: Vec<MargenRspMeetingPoint>,
+	/// Baseline articulation of the final level.
+	forms: Vec<MargenRspForm>,
+	floors: Vec<MargenRspFloor>,
+	articulation_points: Vec<MargenVec2>,
+	openings: Vec<MargenRspOpening>,
 }
 
 /// [`margen_rsp_graph_claims`] owner kind: a node of any level (`owner_id` = node id).
@@ -918,6 +964,14 @@ pub const MARGEN_RSP_OUTSIDE: u32 = 2;
 pub const MARGEN_RSP_SOURCE_SEPARATION: u32 = 0;
 /// [`MargenRspJunction`] source kind: an edge of the world outline.
 pub const MARGEN_RSP_SOURCE_WORLD: u32 = 1;
+/// [`MargenRspForm`] kinds.
+pub const MARGEN_RSP_FORM_WALL: u32 = 0;
+pub const MARGEN_RSP_FORM_POST: u32 = 1;
+pub const MARGEN_RSP_FORM_LINTEL: u32 = 2;
+pub const MARGEN_RSP_FORM_COVER: u32 = 3;
+/// [`MargenRspForm`] owner kinds.
+pub const MARGEN_RSP_FORM_OWNER_JUNCTION: u32 = 0;
+pub const MARGEN_RSP_FORM_OWNER_CORNER: u32 = 1;
 
 fn rsp_junction_owner(owner: RspJunctionOwner) -> (u32, u32) {
 	match owner {
@@ -970,6 +1024,13 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	debug_assert_eq!(validate_claims(&history, &placement, &claims, distance.gap), Ok(()));
 	let junctions = derive_junctions(&history, &claims);
 	debug_assert_eq!(validate_junctions(&history, &claims, &junctions), Ok(()));
+	let articulation_config = RspArticulationConfig::default();
+	let articulation = articulate(&history, &placement, &claims, &junctions, distance.gap, &articulation_config)
+		.map_err(|e| format!("RSP articulation failed: {e:?}"))?;
+	debug_assert_eq!(
+		validate_articulation(&history, &placement, &claims, &junctions, &articulation, distance.gap, &articulation_config),
+		Ok(())
+	);
 
 	let mut nodes: std::collections::BTreeMap<u32, (u32, i32)> = std::collections::BTreeMap::new();
 	for graph in &history.graphs {
@@ -1024,7 +1085,55 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 				position: rsp_vec2(p.position),
 			})
 			.collect(),
+		forms: Vec::with_capacity(articulation.forms.len()),
+		floors: Vec::with_capacity(articulation.floors.len()),
+		articulation_points: Vec::new(),
+		openings: articulation
+			.openings
+			.iter()
+			.map(|o| MargenRspOpening {
+				junction: o.junction as u32,
+				connection: o.connection as u32,
+				center: rsp_vec2(o.center),
+				width: o.width as f32,
+				height: o.height as f32,
+			})
+			.collect(),
 	};
+	for form in &articulation.forms {
+		let (owner_kind, owner_index) = match form.owner {
+			RspFormOwner::Junction(j) => (MARGEN_RSP_FORM_OWNER_JUNCTION, j as u32),
+			RspFormOwner::Corner(c) => (MARGEN_RSP_FORM_OWNER_CORNER, c as u32),
+		};
+		target.forms.push(MargenRspForm {
+			kind: match form.kind {
+				RspFormKind::Wall => MARGEN_RSP_FORM_WALL,
+				RspFormKind::Post => MARGEN_RSP_FORM_POST,
+				RspFormKind::Lintel => MARGEN_RSP_FORM_LINTEL,
+				RspFormKind::Cover => MARGEN_RSP_FORM_COVER,
+			},
+			owner_kind,
+			owner_index,
+			z_low: form.z.0 as f32,
+			z_high: form.z.1 as f32,
+			point_offset: target.articulation_points.len() as u32,
+			point_count: form.footprint.points.len() as u32,
+		});
+		target.articulation_points.extend(form.footprint.points.iter().map(|p| rsp_vec2(*p)));
+	}
+	for floor in &articulation.floors {
+		let (owner_kind, owner_id) = match floor.claim {
+			RspClaimOwner::Node(id) => (MARGEN_RSP_CLAIM_NODE, id.0),
+			RspClaimOwner::Gap { split } => (MARGEN_RSP_CLAIM_GAP, split.0),
+		};
+		target.floors.push(MargenRspFloor {
+			owner_kind,
+			owner_id,
+			point_offset: target.articulation_points.len() as u32,
+			point_count: floor.region.points.len() as u32,
+		});
+		target.articulation_points.extend(floor.region.points.iter().map(|p| rsp_vec2(*p)));
+	}
 	for claim in &claims.claims {
 		let (kind, id) = match claim.owner {
 			RspClaimOwner::Node(id) => (MARGEN_RSP_CLAIM_NODE, id.0),
@@ -1237,6 +1346,48 @@ pub unsafe extern "C" fn margen_rsp_graph_junctions(
 	MARGEN_OK
 }
 
+/// Baseline articulation of the final level (docs/rsp.md, Articulation): every form (walls,
+/// posts, lintels, cover forms) with its owner, heights and footprint; every space claim's
+/// floor contract; and every connection's opening contract, by constraint index. Footprints
+/// and floors index the shared `points`. Pointers valid until `margen_rsp_graph_free`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_articulation(
+	handle: *const MargenRspGraph,
+	out_forms: *mut *const MargenRspForm,
+	out_form_count: *mut usize,
+	out_floors: *mut *const MargenRspFloor,
+	out_floor_count: *mut usize,
+	out_points: *mut *const MargenVec2,
+	out_point_count: *mut usize,
+	out_openings: *mut *const MargenRspOpening,
+	out_opening_count: *mut usize,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null()
+		|| out_forms.is_null()
+		|| out_form_count.is_null()
+		|| out_floors.is_null()
+		|| out_floor_count.is_null()
+		|| out_points.is_null()
+		|| out_point_count.is_null()
+		|| out_openings.is_null()
+		|| out_opening_count.is_null()
+	{
+		set_last_error("null pointer in margen_rsp_graph_articulation");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_forms = target.forms.as_ptr();
+	*out_form_count = target.forms.len();
+	*out_floors = target.floors.as_ptr();
+	*out_floor_count = target.floors.len();
+	*out_points = target.articulation_points.as_ptr();
+	*out_point_count = target.articulation_points.len();
+	*out_openings = target.openings.as_ptr();
+	*out_opening_count = target.openings.len();
+	MARGEN_OK
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1386,6 +1537,39 @@ mod tests {
 				}
 				assert!(connected.iter().all(|c| *c == 1), "every final edge realized once");
 				assert!(meeting.iter().all(|p| p.owner_count >= 2));
+
+				let mut forms: *const MargenRspForm = ptr::null();
+				let mut floors: *const MargenRspFloor = ptr::null();
+				let mut art_points: *const MargenVec2 = ptr::null();
+				let mut openings: *const MargenRspOpening = ptr::null();
+				let (mut form_count, mut floor_count, mut art_point_count, mut opening_count) = (0usize, 0usize, 0usize, 0usize);
+				assert_eq!(
+					margen_rsp_graph_articulation(
+						handle,
+						&mut forms,
+						&mut form_count,
+						&mut floors,
+						&mut floor_count,
+						&mut art_points,
+						&mut art_point_count,
+						&mut openings,
+						&mut opening_count
+					),
+					MARGEN_OK
+				);
+				let forms = slice::from_raw_parts(forms, form_count);
+				let floors = slice::from_raw_parts(floors, floor_count);
+				let openings = slice::from_raw_parts(openings, opening_count);
+				for f in forms {
+					assert!(f.kind <= MARGEN_RSP_FORM_COVER && f.owner_kind <= MARGEN_RSP_FORM_OWNER_CORNER);
+					assert!(f.point_count >= 3 && (f.point_offset + f.point_count) as usize <= art_point_count);
+					assert!(f.z_low < f.z_high);
+				}
+				for f in floors {
+					assert!(f.point_count >= 3 && (f.point_offset + f.point_count) as usize <= art_point_count);
+				}
+				assert_eq!(opening_count, last_edges, "one opening per final connection");
+				assert!(openings.iter().enumerate().all(|(k, o)| o.connection as usize == k && o.width > 0.0));
 				margen_rsp_graph_free(handle);
 			}
 

@@ -10,6 +10,7 @@ The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow
 |-------|------|
 | `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points, convex regions (hull, half-plane clip with optional per-edge tags, area, depth, disjointness) |
 | `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision (A), separations (B), distance resolution (C), claims (E) and junctions, with their validators |
+| `margen_rsp_realization` | Realization ([rsp-realization.md](rsp-realization.md)): roles and capabilities, junction cases, articulation pools and the top-down choice, the baseline articulations, and their validator |
 | `margen_rsp_skinning` | **Out of the build.** Floor slabs from the previous flow's cells and layout, kept as source until skinning is rebuilt on this flow ([rsp-skinning.md](rsp-skinning.md)) |
 
 None of these crates depends on `margen_generation*`. Hosts consume results through `margen_ffi` / `include/margen.h`.
@@ -33,13 +34,14 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 
 ## C ABI
 
-Stages 0 → C, E and junctions ([rsp-flow.md](rsp-flow.md)):
+Stages 0 → C, E, junctions and articulation ([rsp-flow.md](rsp-flow.md)):
 - `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations and distance resolution. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in relative units).
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
 - `margen_rsp_graph_claims`: the world outline, then every claim with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, or `MARGEN_RSP_CLAIM_GAP` + split id) and its points, as offsets and counts.
 - `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source line, realized final constraint and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
-- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_claims` and `validate_junctions`.
+- `margen_rsp_graph_articulation`: the final level's forms (`MargenRspForm`: `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL` or `_COVER`; owned by a junction or a corner; heights; footprint), floors (`MargenRspFloor`: claim and points) and openings (`MargenRspOpening`: junction, constraint, centre, width, height). Footprints and floors index one shared point array.
+- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_claims`, `validate_junctions` and `validate_articulation`; an articulation error fails generation with its message.
 
 Skinning has no C ABI while it is out of the build.
 
@@ -165,7 +167,7 @@ Stage E of the [flow](rsp-flow.md), in `claims.rs`: **who owns which space**. It
 
 ## Junctions
 
-After stage E, in `junctions.rs`: **where owners meet**. It is the topology half of [rsp-realization.md](rsp-realization.md#junctions) build step 2. It is derived from A–E, so it makes no decisions and uses no randomness. How junctions are realized (junction cases and articulations) is designed in [rsp-realization.md](rsp-realization.md#articulation) and not built yet ([task 0005](../tasks/0005-rsp-junction-baseline.md)).
+After stage E, in `junctions.rs`: **where owners meet**. It is the topology half of [rsp-realization.md](rsp-realization.md#junctions) build step 2. It is derived from A–E, so it makes no decisions and uses no randomness. How junctions are realized is the next section, [Articulation (baseline)](#articulation-baseline).
 
 **Model:** `RspJunctions { junctions, points }`.
 - A **tiling** per level (`level_tiling`): that level's node claims plus the gaps of splits made before it. Together they cover the world exactly.
@@ -188,6 +190,46 @@ After stage E, in `junctions.rs`: **where owners meet**. It is the topology half
 - a junction has a parent exactly when its line existed one level up, and the parent joins the coarser owners on the same line.
 
 **Measurements** (seeds 0–49, both designs, depths 0–5; final levels): 136 138 junctions. 5.5 % are shorter than `gap / 20`, and the shortest is about `2·10⁻⁵ gap`; these come from gap slivers. The shortest connection is 0.46 gap. An earlier probe (100 seeds at each depth from 2 to 5, 63 800 edges) found every connected pair sharing a boundary of at least 0.53 gap: no connection needs a detour through a third claim. How to realize very short junctions is a baseline design question.
+
+**Randomness:** none.
+
+## Articulation (baseline)
+
+In `margen_rsp_realization`, after junctions: **what happens where owners meet**. It builds the mechanism designed in [rsp-realization.md](rsp-realization.md#articulation), with baseline articulations only.
+
+**Steps** (`articulate`):
+1. **Declare** (`declare_baseline`): before space allocation, node claims present space, gap claims (poché) mass, and the outside outside. Every side accepts any wall thickness (`RspAccept::Any`) and supports only the baseline.
+2. **Choose, top-down** (`choose_articulations`), for every junction of every level:
+   - its case (`junction_case`) from the two roles and whether that level's graph joins them;
+   - its owner from provenance: the split whose line it lies on, or the root for design lines and world edges;
+   - its articulation by consensus from the pool (`choose`), inheriting its parent's choice while that is still a candidate.
+3. **Bands:** each realizing final junction resolves its band thickness from the sides' capabilities (`baseline_band`). With no common value, the band takes the thickest side's value and becomes a cover form.
+4. **Floors:** each space claim is inset to its bands' faces. That floor region is the claim's contract. The strip between claim and floor is its **rim**.
+5. **Wall bodies** take the rim along their junction, as far as the floor reaches on every space side, so walls end at the feet of the floor corners. A side that isn't space builds nothing: space–mass and space–outside walls reach only into the space. A wall with no length left is absorbed by its corners; a connection whose wall has none is a reported failure (`NoRoomForOpening`).
+6. **Corners:** the rest of every rim goes to its corners. This covers the fans from each floor corner out to the claim's corner points, and the pieces between wall bodies (T-corners). Meeting points around one floor corner form one corner, so short junctions and sliver gaps merge into one. A corner's owner is the finest split among the lines meeting there (the T-corner rule). The baseline corner articulation (`baseline_post`) realizes its whole rim as posts.
+7. **Openings:** each connected wall opens at the point nearest the line between its two nodes, up to 0.6 gap wide (narrower when the wall is shorter), with a lintel from 0.75 of the ceiling up.
+
+Because walls and posts partition the rims, nothing overlaps and the room-side shell is closed by construction.
+
+**Model** (`RspArticulation`):
+- `choices` per junction of every level (case, owner, articulation);
+- `corners` (meeting points, owner, articulation, arriving walls);
+- `forms` (`Wall`, `Post`, `Lintel`, `Cover`; owner; convex footprint; height range);
+- `floors` and `openings`.
+
+Numbers come from `RspArticulationConfig`, in gap units until stage D: band 0.2, opening up to 0.6, ceiling 1, opening height 0.75 of the ceiling. Articulations are functions in pools (`RspArticulationPool`): a specialized articulation is registered for a case and chosen when every side supports it.
+
+**Check:** `validate_articulation` verifies that:
+- forms and floors are convex;
+- no two forms overlap, and no form overlaps a floor;
+- floors lie inside their claims, with each leaf clear inside;
+- every floor edge is lined end to end by forms;
+- every final constraint has exactly one opening, of positive width, on the junction between its nodes;
+- only realizing final junctions own forms.
+
+**Measurements** (seeds 0–49, both designs, depths 0–5; all 600 maps valid):
+- **Openings:** over 99 % are the full 0.6 gap; the narrowest is 0.2.
+- **Post pieces:** median 0.12 gap across. 0.9 % are over 1 gap, and the largest is 5.7: wedges filling acute claim corners too sharp to hold floor. That is valid poché, but a visible design question for baseline modules and allocation.
 
 **Randomness:** none.
 

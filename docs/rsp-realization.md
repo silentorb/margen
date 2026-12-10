@@ -1,6 +1,6 @@
 # RSP realization
 
-> **Status: design, mostly not built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), stages 0–C) and the engine's output. Built so far: claims (stage E) and junction topology ([rsp.md](rsp.md#junctions)). How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
+> **Status: design, mostly not built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), stages 0–C) and the engine's output. Built so far: claims (stage E), junction topology and baseline articulation ([rsp.md](rsp.md#articulation-baseline)). How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
 
 Realization turns RSP's relative layout into something an engine can show. It replaces the idea of a single "skinning" step with a major intermediate model: owned space, features that realize it, and junctions where features meet.
 
@@ -121,7 +121,7 @@ The case is derived from what meets, never from which modules meet, so the set o
 | space–outside | Outer wall |
 | space–open | Edge (railing or drop); needs heights, so later |
 | mass–mass, mass–outside | Nothing |
-| Corner (point) | A post at the meeting point, sized to the thickest wall there |
+| Corner (point) | A post filling the rim the walls leave around the corner |
 
 Only junctions with a space or open side cost anything: mass between rooms is free.
 
@@ -164,10 +164,11 @@ Prefabs are never cut. A connected junction needs an opening, so modules must ch
 
 ### Baseline parameters
 
-- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap stage C guarantees. Each side builds up to the band's face and never into it.
-- **Short junctions:** a junction shorter than the band is thick collapses into its corner posts. A gap claim thinner than the band is absorbed the same way, as a fattened corner.
+- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap stage C guarantees. Each side builds up to the band's face and never into it. A side that isn't space builds nothing, so a space–mass or space–outside wall is only the space half of the band.
+- **Rims:** the strip between a space claim and its floor is its rim. Wall bodies take the rim along their junctions, as far as the floor reaches. Corners take the rest. So walls end at the feet of the floor's corners, and walls plus posts partition the rims: no overlap, and a closed room-side shell, by construction.
+- **Short junctions:** a junction with no rim left between its corners is absorbed by them. Meeting points around one floor corner form one corner, so short junctions and sliver gaps become one fattened corner.
 - **Opening (connected junction):** at the point of the junction nearest the straight line between the two nodes, with width `w` and height `h`. Each side's module must reach the opening from inside its claim, whether it fills the claim with a room or runs a corridor to it.
-- **Corner:** a post at the meeting point.
+- **Corner:** a post filling the corner's rim. Its contract shape is the rim pieces and where the arriving walls end; an expressed alternative (a pillar) would fill or cover the same rim differently. In acute claim corners too sharp to hold floor, the post becomes a long wedge of solid.
 - **Vertical:** the floor is at 0 with one ceiling height everywhere, but heights are carried per side so that differences stay expressible ([Verticality](#verticality-deferred-not-blocked)).
 - **Gaps are poché:** servant mass by default. Allocation can later turn a gap into a niche, a column, a stair or a secret.
 - **Before allocation (F)**, every node claim presents space, gaps are mass, and the outside is outside. That gives packed rooms with walls, an opening on every connection and posts at corners, which is enough for baseline modules. Allocation later changes roles, not the mechanism.
@@ -235,8 +236,9 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI should
   - That requires telling *adjacent* apart from *connected*: today a constraint is always a traversable connection ([rsp.md](rsp.md#angle-model-2d)).
   - The ternary central triangle may become an explicit node.
 - **Tiers:** how a design states them, and whether they may differ between branches.
-- **Baseline numbers:** band thickness, opening width and height, and ceiling height, relative to the gap until stage D sets absolute scale.
-- **Cover forms:** the baseline vocabulary (trim, reveal, post) and how one is sized.
+- **Baseline numbers:** defaults chosen in gap units (band 0.2, opening 0.6, ceiling 1, opening height 0.75); revisit when stage D sets absolute scale.
+- **Cover forms:** the baseline cover is the whole band at the thickest side's value; a richer vocabulary (trim, reveal) is still to design.
+- **Acute corners:** claim corners too sharp to hold floor become long solid wedges. Baseline modules or allocation may want to treat them.
 - **Choosing among alternatives:** how owners weigh context, patterns and variation.
 - **Space allocation** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)): what each node and edge becomes, now framed as which features and junction kinds they emit.
 - **A predefined world shape** driving the graph from the design level.
@@ -244,7 +246,7 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI should
   1. convex world and nested claims (stage E) — built;
   2. junction features with baseline kinds:
      - topology (junctions, meeting points, connections, nesting) — built ([rsp.md](rsp.md#junctions));
-     - cases, articulations and their baseline — designed ([Articulation](#articulation); [task 0005](../tasks/0005-rsp-junction-baseline.md)), to be planned and built;
+     - cases, articulations and their baseline — built ([rsp.md](rsp.md#articulation-baseline); [task 0005](../tasks/0005-rsp-junction-baseline.md));
   3. baseline modules, which give simple rooms, openings and walls;
   4. alternatives and richer modules, one at a time.
 

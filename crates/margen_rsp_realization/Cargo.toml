@@ -1,0 +1,13 @@
+[package]
+name = "margen_rsp_realization"
+version = "0.1.0"
+edition = "2021"
+description = "RSP realization: junction cases, articulations and their contracts"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+margen_rsp = { path = "../margen_rsp" }
+margen_rsp_generation = { path = "../margen_rsp_generation" }
+
+[dev-dependencies]
+mythic_dice = { workspace = true }

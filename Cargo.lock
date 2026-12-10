@@ -36,6 +36,7 @@ dependencies = [
  "margen_generation_surfacing",
  "margen_rsp",
  "margen_rsp_generation",
+ "margen_rsp_realization",
  "mythic_dice",
  "mythic_math",
 ]
@@ -105,6 +106,15 @@ name = "margen_rsp_generation"
 version = "0.1.0"
 dependencies = [
  "margen_rsp",
+ "mythic_dice",
+]
+
+[[package]]
+name = "margen_rsp_realization"
+version = "0.1.0"
+dependencies = [
+ "margen_rsp",
+ "margen_rsp_generation",
  "mythic_dice",
 ]
 

@@ -9,6 +9,7 @@ members = [
     "crates/margen_generation_surfacing",
     "crates/margen_rsp",
     "crates/margen_rsp_generation",
+    "crates/margen_rsp_realization",
     "crates/margen_ffi",
 ]
 # Kept as source only while RSP skinning is rebuilt on the new flow (docs/rsp-skinning.md);

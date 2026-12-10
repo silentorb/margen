@@ -238,7 +238,7 @@ typedef struct MargenRspConstraint {
 } MargenRspConstraint;
 
 /* RSP graph (docs/rsp-flow.md): design input -> graph subdivision ->
- * separations -> distance resolution -> claims -> junctions. */
+ * separations -> distance resolution -> claims -> junctions -> articulation. */
 
 /*
  * design: 0 = single node, 1 = start -> end (end east of start); anything else is
@@ -349,6 +349,59 @@ MargenStatus margen_rsp_graph_junctions(
 	size_t *out_junction_count,
 	const MargenRspMeetingPoint **out_points,
 	size_t *out_point_count);
+
+/* Articulation form kinds and owner kinds (margen_rsp_graph_articulation). */
+#define MARGEN_RSP_FORM_WALL 0u
+#define MARGEN_RSP_FORM_POST 1u
+#define MARGEN_RSP_FORM_LINTEL 2u
+#define MARGEN_RSP_FORM_COVER 3u
+#define MARGEN_RSP_FORM_OWNER_JUNCTION 0u /* owner_index = junction index */
+#define MARGEN_RSP_FORM_OWNER_CORNER 1u   /* owner_index = corner index */
+
+/* A convex footprint with a height range; points at points[point_offset .. + point_count]. */
+typedef struct MargenRspForm {
+	uint32_t kind;
+	uint32_t owner_kind;
+	uint32_t owner_index;
+	float z_low;
+	float z_high;
+	uint32_t point_offset;
+	uint32_t point_count;
+} MargenRspForm;
+
+/* A space claim's floor contract (MARGEN_RSP_CLAIM_NODE / _GAP and the node or split id). */
+typedef struct MargenRspFloor {
+	uint32_t owner_kind;
+	uint32_t owner_id;
+	uint32_t point_offset;
+	uint32_t point_count;
+} MargenRspFloor;
+
+/* A connection's opening contract. */
+typedef struct MargenRspOpening {
+	uint32_t junction;
+	uint32_t connection; /* realized constraint index in the last layer */
+	MargenVec2 center;
+	float width;
+	float height;
+} MargenRspOpening;
+
+/*
+ * Baseline articulation of the final level (docs/rsp.md, Articulation): every form (walls,
+ * posts, lintels, cover forms), every space claim's floor, and every connection's opening (by
+ * constraint index). Forms and floors index the shared points (counter-clockwise, relative
+ * units). Pointers valid until margen_rsp_graph_free.
+ */
+MargenStatus margen_rsp_graph_articulation(
+	const MargenRspGraph *handle,
+	const MargenRspForm **out_forms,
+	size_t *out_form_count,
+	const MargenRspFloor **out_floors,
+	size_t *out_floor_count,
+	const MargenVec2 **out_points,
+	size_t *out_point_count,
+	const MargenRspOpening **out_openings,
+	size_t *out_opening_count);
 
 #ifdef __cplusplus
 }
