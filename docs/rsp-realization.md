@@ -1,6 +1,6 @@
 # RSP realization
 
-> **Status: design, not built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), stages 0–C) and the engine's output. Nothing here is implemented yet. How it was reached is in the [2026-12-09 journal entry](journal/2026-12-09-rsp-realization-brainstorm.md).
+> **Status: design, mostly not built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), stages 0–C) and the engine's output. Built so far: claims (stage E) and junction topology ([rsp.md](rsp.md#junctions)). How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
 
 Realization turns RSP's relative layout into something an engine can show. It replaces the idea of a single "skinning" step with a major intermediate model: owned space, features that realize it, and junctions where features meet.
 
@@ -24,6 +24,17 @@ Realization turns RSP's relative layout into something an engine can show. It re
 | Domain operations (repeat, mirror, bend) | Modifiers on features |
 | Detail is a higher-frequency layer that never moves the coarse shape | Later features add detail and never edit earlier ones ([abstract-to-concrete.md](abstract-to-concrete.md)) |
 | Discretization comes late | Mesh density and resolution are chosen only at output |
+
+**Architectural articulation.** In architecture, articulation is how distinct parts are joined, and whether the joint is expressed or hidden. It gives realization its vocabulary ([Articulation](#articulation)):
+
+| Architectural idea | In realization |
+|---|---|
+| The joint is where character lives (Kahn, Scarpa) | Junctions are features, and their articulations are where variety goes |
+| Articulated versus fused joints | Articulations may be expressed (a pillar, a frame) or hidden (seamless alignment) |
+| The reveal: a deliberate recess so materials never meet flush and tolerances disappear | The wall band: sides stop at the band's face; cover forms hide what can't be matched |
+| Hierarchy of articulation: major joints read stronger than minor ones | Later, articulation can follow semantic tiers ([Passes and tiers](#passes-and-tiers)) |
+| Poché: the solid between rooms, holding the servant spaces | Gap claims and mass are servant space, not waste |
+| Stereotomic (carved from mass) versus tectonic (assembled from members) | Two possible building cultures over the same junction topology |
 
 **DOOM's topology without its geometry.** DOOM's sectors, lines and vertices form a clean, fully owned topology. Its walls are often relationships between sectors rather than thin objects: a much higher sector *is* the wall of a lower one. That organisation is kept. DOOM's geometric limits are not: one floor and ceiling height per sector, straight vertical walls, and no room over room. Here the topology is an integration layer, and geometry is realized freely on top of it.
 
@@ -80,14 +91,94 @@ Claims decide ownership, not shape. What a module builds inside its claim, and h
   - Both sides read the same spec and conform to it, and neighbours never negotiate. In the doorframe example, the wall cuts exactly the spec's outline, the doorway owns the reveal, and the frame submodule works inside the same outline.
 - **Contracts can be checked.** A module receives only a claim and its specs, so its output can be checked: it stays within its claim and emits only surfaces it owns. A violation is a reported failure naming the module, which keeps configured modules from silently breaking their neighbours.
 
-## Baseline and consensus
+## Articulation
 
-- **Every junction kind has a baseline realization** that every module supports: the lowest common denominator. Its shared parameters must be enough for any two modules to meet correctly without anything else.
-- **Modules may declare alternatives** for a junction kind. Alternatives are different, not necessarily more intricate.
-- **The candidates for a junction** are the baseline plus every alternative that all of its participants support. With no shared alternative, the candidate is the baseline alone.
-- **The junction's owner picks** among the candidates from context (tags, the pattern's preferences, bounded variation). Picking the baseline is legitimate even when alternatives exist.
-- **There are no pairwise compatibility rules.** Modules declare what they can realize and never what they can meet. Adding an alternative touches only the modules that opt in; everyone else keeps the baseline. A grid of prefabs whose edges carried required and forbidden properties of their neighbours collapsed under its own weight exactly because compatibility lived between peers.
-- **Style travels as context.** Matching trim across a boundary, or a wing's architectural style, comes down as inherited tags that both sides read. It is never negotiated.
+### Terms
+
+| Term | Meaning |
+|---|---|
+| **Junction** | The topological place: a segment where two owners meet, or a point (corner) where three or more meet ([rsp.md](rsp.md#junctions)) |
+| **Role** | What a side presents at a junction: **space** (walkable), **mass** (solid), **open** (a drop or void that can be seen into) or **outside** |
+| **Junction case** | The unordered pair of roles, whether a graph edge crosses it (connected), and segment or point |
+| **Articulation** | The resolver for one junction: it integrates the features meeting there and may inject a form of its own |
+| **Contract** | What an articulation hands the features: the values they build to |
+| **Capability** | What a feature's chosen realization can accept at a junction |
+| **Cover form** | A form an articulation injects to hide a mismatch it can't resolve |
+
+### Roles are per side
+
+A role belongs to a side of a junction, not to a whole claim. A module can put a room inside part of its claim and leave solid around it, so it presents space at some junctions and mass at others. The baseline module presents space at every junction.
+
+### Junction cases and the baseline
+
+The case is derived from what meets, never from which modules meet, so the set of cases is small and closed. Each case has one **baseline articulation**:
+
+| Case | Baseline articulation |
+|---|---|
+| space–space, connected | Wall with an opening |
+| space–space, not connected | Wall |
+| space–mass | Wall face; the mass side builds nothing |
+| space–outside | Outer wall |
+| space–open | Edge (railing or drop); needs heights, so later |
+| mass–mass, mass–outside | Nothing |
+| Corner (point) | A post at the meeting point, sized to the thickest wall there |
+
+Only junctions with a space or open side cost anything: mass between rooms is free.
+
+### Articulations
+
+- **Articulations are polymorphic.** The baseline is one default articulation per case. Specialized articulations come from configured pools, like modules, and are used when a junction's context allows.
+- **They may be hidden or expressed.** At a corner of three walls, a hidden articulation aligns the walls' ends seamlessly at the shared vertex. An expressed one places a pillar mesh and stops the walls at its faces.
+- **Each case defines its contract's shape; articulations fill in the values.** For a corner, the shape is "for each arriving wall, the end cut it stops at". The hidden articulation hands out miter cuts through the vertex; the pillar articulation hands out cuts at the pillar's faces. The walls do the same thing either way, and never learn which articulation was chosen.
+- **Features support every case's contract shape, and nothing else.** That shape is the lowest common denominator. All variety lives in articulations.
+- **Consensus picks the candidates.** The candidates for a junction are the baseline plus every articulation that all of its participants support. With none shared, the baseline alone. Alternatives are different, not better, and picking the baseline is always legitimate.
+- **There are no pairwise compatibility rules.** Modules declare what they can realize and support, never what they can meet. Adding an articulation touches only the modules that opt in. A grid of prefabs whose edges carried required and forbidden properties of their neighbours collapsed under its own weight exactly because compatibility lived between peers.
+- **Style travels as context.** Matching trim across a boundary, or a wing's style, comes down as inherited tags that both sides and the articulation read. It is never negotiated.
+
+### Capabilities and cover forms
+
+Features can be realized as generated meshes or placed prefabs, and one junction may join both. Articulations never branch on the kind of realization. Instead, each feature's chosen realization declares what it can accept at the junction (where a wall end can stop, how thick a face can be, what opening widths it hosts):
+
+| Realization | Accepts |
+|---|---|
+| Generated mesh | Anything |
+| Rigid prefab | Exactly one value: what it is |
+| Stretchable prefab (scalable within limits, 9-slice) | An interval |
+| Bundle of size variants (later; like an icon file holding several sizes) | A discrete set; the chosen value picks the variant |
+
+The articulation intersects what every side accepts:
+- **Not empty:** it picks a value from the intersection, which becomes the contract, and every side conforms.
+- **Empty** (rigid pieces that don't match): it injects a **cover form**, such as trim, a reveal or a post, sized to hide the mismatch. This is the baseline fallback.
+
+Prefabs are never cut. A connected junction needs an opening, so modules must choose connection-capable realizations for connected junctions (a prefab wall without a doorway accepts no opening). That is a selection rule when realizations are chosen, not an articulation problem.
+
+### Resolution order and ownership
+
+- **Ownership comes from provenance.** A segment junction lies on a separation line, and the split that drew the line owns it; the root owns the world's edges. That is "the parent sets the interface spec", from data that already exists.
+- **Top-down.** Each line is decided once by its owner, and finer junctions along it refine within that decision. A long wall keeps one articulation along its length unless a finer junction's participants support an alternative.
+- **Three phases per level, coarse to fine:**
+  1. **Declare:** each feature's module picks how it will realize (which prefab, or a mesh), and declares its roles per side, its capabilities and the articulations it supports.
+  2. **Articulate:** each junction's owner picks an articulation from the candidates. The articulation intersects capabilities and hands out contracts and any forms it injects.
+  3. **Realize:** features build to their contracts.
+- **T-corners.** Where a finer line meets a coarser one, the corner belongs to the finer split and conforms to the coarser wall. The coarser wall stays continuous, and the partition butts into its face. Corners where every line comes from the same split belong to that split.
+
+### Baseline parameters
+
+- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap stage C guarantees. Each side builds up to the band's face and never into it.
+- **Short junctions:** a junction shorter than the band is thick collapses into its corner posts. A gap claim thinner than the band is absorbed the same way, as a fattened corner.
+- **Opening (connected junction):** at the point of the junction nearest the straight line between the two nodes, with width `w` and height `h`. Each side's module must reach the opening from inside its claim, whether it fills the claim with a room or runs a corridor to it.
+- **Corner:** a post at the meeting point.
+- **Vertical:** the floor is at 0 with one ceiling height everywhere, but heights are carried per side so that differences stay expressible ([Verticality](#verticality-deferred-not-blocked)).
+- **Gaps are poché:** servant mass by default. Allocation can later turn a gap into a niche, a column, a stair or a secret.
+- **Before allocation (F)**, every node claim presents space, gaps are mass, and the outside is outside. That gives packed rooms with walls, an opening on every connection and posts at corners, which is enough for baseline modules. Allocation later changes roles, not the mechanism.
+
+### Passes and tiers
+
+- **A pass** is mechanical: one round of subdivision. It is how RSP gets quantity, and it stays meaning-free: subdivide again for more detail.
+- **A tier** is semantic: a concept such as region, wing or room. A tier can span several passes. For example, rooms might take three passes to reach the intended count, and every line those passes draw is still a line between rooms.
+- **Tiers are a labelling over passes**, which the design input could state ("two passes of region, then three of room"). The subdivision algorithm doesn't change.
+- **The hierarchy is used sparingly at first, and only mechanically:** ownership, top-down order and the T-corner rule. They say only that a coarser line was decided first, not that it means something.
+- **Anything that makes the hierarchy visible waits for tiers:** heavier articulation for structural walls, a wing's facade, a region's style, grouping one wall across passes. It must key on tiers, not pass numbers; otherwise two room-to-room walls would differ only because different passes drew them. Until then, the baseline treats every wall alike.
 
 ## Placed elements
 
@@ -143,7 +234,9 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI should
   - Mass could appear as nodes in RSP's abstract levels, so intent ("solid between these regions") is stated early rather than left over.
   - That requires telling *adjacent* apart from *connected*: today a constraint is always a traversable connection ([rsp.md](rsp.md#angle-model-2d)).
   - The ternary central triangle may become an explicit node.
-- **The baseline.** Which junction kinds exist, and which shared parameters their baseline needs. This is the foundational design work.
+- **Tiers:** how a design states them, and whether they may differ between branches.
+- **Baseline numbers:** band thickness, opening width and height, and ceiling height, relative to the gap until stage D sets absolute scale.
+- **Cover forms:** the baseline vocabulary (trim, reveal, post) and how one is sized.
 - **Choosing among alternatives:** how owners weigh context, patterns and variation.
 - **Space allocation** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)): what each node and edge becomes, now framed as which features and junction kinds they emit.
 - **A predefined world shape** driving the graph from the design level.
@@ -151,7 +244,7 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI should
   1. convex world and nested claims (stage E) — built;
   2. junction features with baseline kinds:
      - topology (junctions, meeting points, connections, nesting) — built ([rsp.md](rsp.md#junctions));
-     - kinds and their baseline — to design ([task 0005](../tasks/0005-rsp-junction-baseline.md));
+     - cases, articulations and their baseline — designed ([Articulation](#articulation); [task 0005](../tasks/0005-rsp-junction-baseline.md)), to be planned and built;
   3. baseline modules, which give simple rooms, openings and walls;
   4. alternatives and richer modules, one at a time.
 

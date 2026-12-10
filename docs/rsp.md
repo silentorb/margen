@@ -165,7 +165,7 @@ Stage E of the [flow](rsp-flow.md), in `claims.rs`: **who owns which space**. It
 
 ## Junctions
 
-After stage E, in `junctions.rs`: **where owners meet**. It is the topology half of [rsp-realization.md](rsp-realization.md#junctions) build step 2. It is derived from A–E, so it makes no decisions and uses no randomness. Junction kinds and their baseline realizations aren't designed yet ([task 0005](../tasks/0005-rsp-junction-baseline.md)).
+After stage E, in `junctions.rs`: **where owners meet**. It is the topology half of [rsp-realization.md](rsp-realization.md#junctions) build step 2. It is derived from A–E, so it makes no decisions and uses no randomness. How junctions are realized (junction cases and articulations) is designed in [rsp-realization.md](rsp-realization.md#articulation) and not built yet ([task 0005](../tasks/0005-rsp-junction-baseline.md)).
 
 **Model:** `RspJunctions { junctions, points }`.
 - A **tiling** per level (`level_tiling`): that level's node claims plus the gaps of splits made before it. Together they cover the world exactly.

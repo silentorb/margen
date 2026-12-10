@@ -70,7 +70,7 @@ Entry point: `margen_generate_rsp_graph` runs 0 → C and exports every level's 
 
 Each is a later task.
 
-1. **Junction kinds and the baseline:** a design brainstorm first ([task 0005](../tasks/0005-rsp-junction-baseline.md); build order step 2, second half). **D:** absolute scale.
+1. **Junction cases and baseline articulations:** designed ([rsp-realization.md](rsp-realization.md#articulation)); next is an implementation plan ([task 0005](../tasks/0005-rsp-junction-baseline.md); build order step 2, second half). **D:** absolute scale.
 2. **F / G:** space allocation and sizing ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
 3. **H:** constructive footprint fit at a fixed scale.
 4. **I–K:** realization as designed in [rsp-realization.md](rsp-realization.md): junctions with baseline kinds, baseline modules, then alternatives. What still applies from the previous flow's skinning ([rsp-skinning.md](rsp-skinning.md)) is reference.

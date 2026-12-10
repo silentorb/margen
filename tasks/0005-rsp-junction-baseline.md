@@ -1,7 +1,7 @@
 ---
 id: 5
-title: Design the RSP junction kinds and their baseline
-status: open
+title: Design and build the RSP junction cases and baseline articulations
+status: in-progress
 area: rsp-realization
 created: 2026-12-09
 related:
@@ -12,7 +12,7 @@ related:
 
 ## Goal
 
-Decide which junction kinds exist, and the shared parameters each kind's baseline needs, so that any two modules meet correctly through the baseline alone. This is the foundational design work named in [rsp-realization.md](../docs/rsp-realization.md#open-questions-and-next-steps), and the second half of its build order step 2.
+Decide which junction kinds exist, and the shared parameters each kind's baseline needs, so that any two modules meet correctly through the baseline alone. Then build it. This is the foundational design work named in [rsp-realization.md](../docs/rsp-realization.md#open-questions-and-next-steps), and the second half of its build order step 2.
 
 ## Context
 
@@ -30,11 +30,24 @@ Measurements to design against (seeds 0–49, both designs, depths 0–5): 5.5 %
 
 ## Open questions
 
-- The kinds: space–space, space–mass, space–outside, connection openings, corners at meeting points? Or kinds derived from the owners' allocation?
-- Who owns a junction, and how its spec flows down to finer junctions (parents).
-- How very short junctions and meeting points of many owners are realized.
-- What allocation (F) must decide before junctions can be realized.
+Answered on 2026-12-10 (see Notes) except:
+- How a design states tiers, and whether they may differ between branches.
+- Baseline numbers (band thickness, opening size, ceiling height) relative to the gap, until stage D sets absolute scale.
+- The cover-form vocabulary, and how a cover form is sized.
 
 ## Done when
 
-The kinds, their baseline parameters and ownership are documented in [rsp-realization.md](../docs/rsp-realization.md), with an implementation plan for the baseline.
+- The cases, their baseline parameters and ownership are documented in [rsp-realization.md](../docs/rsp-realization.md). Done 2026-12-10.
+- Junction cases and baseline articulations are built, with their contracts checked.
+
+## Notes
+
+- 2026-12-10: Designed in a brainstorm ([journal](../docs/journal/2026-12-10-rsp-articulation-brainstorm.md)) and captured in [rsp-realization.md](../docs/rsp-realization.md#articulation):
+  - **Articulation** is the term for the polymorphic resolver of one junction. Articulations may be hidden or expressed, and may inject forms.
+  - **Roles are per side** (space, mass, open, outside). The case is the pair of roles, plus connected or not, plus segment or point. Each case has one baseline articulation; specialized ones come from pools, by consensus.
+  - **Each case defines a contract shape**, and articulations fill in its values. Features support every shape and never learn which articulation was chosen.
+  - **Capabilities, not types:** mesh, rigid, stretchable and (later) bundled prefabs declare what they accept. Articulations intersect those, and a cover form is the fallback. Prefabs are never cut.
+  - **Ownership from provenance**, resolved top-down: declare, articulate, realize per level. T-corners go to the finer split, which butts into the coarser wall.
+  - **Baseline:** a wall band inside the gap; posts at corners; short junctions collapse into posts; the opening at the point nearest the line between the nodes; floor 0 with one ceiling height carried per side; gaps are poché (mass). Before allocation, node claims present space.
+  - **Passes and tiers:** a pass is mechanical subdivision, a tier is meaning over passes. The hierarchy is used only mechanically for now; anything visible waits for tiers.
+  - **Still open:** how tiers are stated; baseline numbers relative to the gap; the cover-form vocabulary.
