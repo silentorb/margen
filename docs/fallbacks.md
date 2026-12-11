@@ -1,12 +1,13 @@
-# Fallbacks inventory
+# Fallbacks and provisional methods inventory
 
-Creative fallbacks are steps that compensate, at least partly, for what an earlier step produced. [abstract-to-concrete.md](abstract-to-concrete.md#intentional-steps-never-fix-upstream-problems-downstream) allows them, with this inventory, so that none becomes a hidden crutch.
+Creative fallbacks are steps that compensate, at least partly, for what an earlier step produced. Provisional methods are trial-and-error steps (probing, retrying, rejection sampling, bounded search) allowed with the user's permission until a more robust abstraction replaces them. [abstract-to-concrete.md](abstract-to-concrete.md#intentional-steps-never-fix-upstream-problems-downstream) allows both, with this inventory, so that none becomes a hidden crutch.
 
 **Kinds:**
 - **Robustness:** the earlier output is reasonable, and the fallback makes the result dependable for every reasonable input.
 - **Creative fix:** the earlier step is the real cause, and the fallback stands in until an upstream solution is practical.
+- **Provisional method:** trial and error standing in for a decision that could be made from the data directly.
 
-**Review:** go through the list periodically, and whenever an upstream step it names changes. For each entry, ask whether an upstream solution has become practical. If one has, plan it and remove the entry.
+**Review:** go through the list periodically, and whenever an upstream step it names changes. For each entry, ask whether an upstream solution (or, for a provisional method, a robust abstraction) has become practical. If one has, plan it and remove the entry.
 
 ## Inventory
 
@@ -18,3 +19,4 @@ Creative fallbacks are steps that compensate, at least partly, for what an earli
 | Acute claim corners filled with long wedge posts | Articulation, baseline corner | Claim corners too sharp to hold floor | Creative fix | **Replaced upstream with atoms:** atoms have practically no corner under 60°. Kept for line-cut claims | 2026-12-11 |
 | Atom edges shorter than a billionth of the world merged into their endpoints | Atoms, `drop_tiny_edges` | Rounding where several atom walls nearly meet in one point | Robustness | None needed; numeric only | 2026-12-11 |
 | Floor edges of rounding length, and floor edges split at a collinear point, merged | Articulation, `resolve.rs` (atoms only) | Uninset walls inside a room meeting in one point | Robustness | None needed; numeric only | 2026-12-11 |
+| Atom fill by Poisson-disk sampling: up to 24 random candidates per point, kept when far enough from every other atom | Atoms, `derive_atoms` (fill step) | — (bounded rejection sampling, seeded and deterministic) | Provisional method | A constructive fill that places each atom from the space around it, such as a front-advancing or lattice-free packing | 2026-12-11 |

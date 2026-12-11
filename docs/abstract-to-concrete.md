@@ -24,6 +24,8 @@ By default, later steps should not need to clean up, repair or reinterpret earli
 
 The risk is that fallbacks become crutches for earlier steps. So every fallback is listed in [fallbacks.md](fallbacks.md), with what it compensates for and what upstream solution could replace it. The inventory is reviewed periodically, and a fallback is replaced whenever an upstream solution becomes practical.
 
+**Provisional methods are allowed, with the user's permission and the same inventory.** Trial and error (probing, retrying, rejection sampling, bounded search) may be used while prototyping, and as a short-term solution when the user allows it. In theory every such method is replaceable by a more robust abstraction: trial and error is usually a naive way of querying the current data to decide how to change it, and a mature step makes that decision from the data directly. Each provisional method in product code is listed in [fallbacks.md](fallbacks.md) with the abstraction that could replace it.
+
 Early steps are low fidelity, but their output must still be logical and practical: sound as it stands, not waiting for refinement (see also [distilled-creativity.md](distilled-creativity.md)). In frequency terms, adding higher frequencies (detail) must not change the lower frequencies (the established shape).
 
 ## Many small steps
