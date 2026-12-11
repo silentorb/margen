@@ -238,15 +238,21 @@ typedef struct MargenRspConstraint {
 } MargenRspConstraint;
 
 /* RSP graph (docs/rsp-flow.md): design input -> graph subdivision ->
- * separations -> distance resolution -> absolute scale -> claims -> junctions ->
- * articulation -> scene. Every output is in metres. */
+ * separations -> distance resolution -> absolute scale -> atoms (or line-cut claims)
+ * -> junctions -> articulation -> scene. Every output is in metres. */
+
+/* MargenRspGraphConfig.realization: how stage E divides the world. */
+#define MARGEN_RSP_REALIZATION_ATOMS 0u  /* convex atoms grown from the hierarchy (default) */
+#define MARGEN_RSP_REALIZATION_CLAIMS 1u /* nested convex claims cut by separation lines */
 
 /*
  * design: 0 = single node, 1 = start -> end (end east of start); anything else is
  * MARGEN_ERR_INVALID_ARGUMENT. subdivisions: level of the design nodes (clamped >= 0).
  * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
- * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap 4 (metres
- * between the two sides of every separation, > 0; stage D), angle_tolerance 20 degrees (radians, in (0, pi/2)).
+ * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap (metres
+ * between the two sides of every separation, > 0; stage D; default 10 with atoms, 4 with
+ * claims), angle_tolerance 20 degrees (radians, in (0, pi/2)). realization:
+ * MARGEN_RSP_REALIZATION_ATOMS or _CLAIMS (anything else is atoms).
  */
 typedef struct MargenRspGraphConfig {
 	int32_t design;
@@ -255,6 +261,7 @@ typedef struct MargenRspGraphConfig {
 	float orientation_jitter;
 	float gap;
 	float angle_tolerance;
+	uint32_t realization;
 } MargenRspGraphConfig;
 
 MargenStatus margen_generate_rsp_graph(
@@ -295,13 +302,17 @@ MargenStatus margen_rsp_graph_layers(
 
 /* Stage E claims owner kinds (margen_rsp_graph_claims). */
 #define MARGEN_RSP_CLAIM_NODE 0u /* owner id = node id (any level) */
-#define MARGEN_RSP_CLAIM_GAP 1u  /* owner id = id of the ternary split that left the gap */
+#define MARGEN_RSP_CLAIM_GAP 1u  /* owner id = id of the split that left the gap (atoms: owned space) */
+#define MARGEN_RSP_CLAIM_ROUTE 3u  /* atoms: owner id = final-layer constraint index the route realizes */
+#define MARGEN_RSP_CLAIM_DESIGN 4u /* atoms: space between design nodes; owner id = 0 */
 
 /*
  * Stage E claims (docs/rsp.md, Claims): the convex world outline (counter-clockwise,
  * metres), then every claim with its owner kind and id and its convex
- * counter-clockwise points at points[point_offsets[k] .. + point_counts[k]]. Node claims
- * come first by node id (one per node of every level), then gap claims by split id.
+ * counter-clockwise points at points[point_offsets[k] .. + point_counts[k]]. Line-cut
+ * claims: node claims first by node id (one per node of every level), then gap claims by
+ * split id. Atoms: one claim per atom (final-level owners: rooms, routes, owned space);
+ * a room is several atoms.
  * Pointers valid until margen_rsp_graph_free.
  */
 MargenStatus margen_rsp_graph_claims(
@@ -320,16 +331,18 @@ MargenStatus margen_rsp_graph_claims(
 /* Junction source kinds: the line a junction lies on. */
 #define MARGEN_RSP_SOURCE_SEPARATION 0u /* source_index = separation line index */
 #define MARGEN_RSP_SOURCE_WORLD 1u      /* source_index = world edge (point i to i + 1) */
+#define MARGEN_RSP_SOURCE_ATOM 2u       /* atoms: source_index = wall between two atoms */
 
 /* Where two owners meet on one line. Indices are UINT32_MAX when absent. */
 typedef struct MargenRspJunction {
 	int32_t level;           /* level whose tiling it belongs to (0 = design) */
-	uint32_t owner_kinds[2]; /* NODE, GAP or OUTSIDE; owner 0 is left of ends[0] -> ends[1] */
+	uint32_t owner_kinds[2]; /* NODE, GAP, ROUTE, DESIGN or OUTSIDE; owner 0 is left of ends[0] -> ends[1] */
 	uint32_t owner_ids[2];   /* node or split id; 0 for the outside */
 	uint32_t ends[2];        /* meeting point indices */
 	uint32_t source_kind;
 	uint32_t source_index;
-	uint32_t connection; /* final level: realized constraint index in the last layer */
+	uint32_t connection; /* final level: realized constraint index in the last layer (atoms: two
+	                        junctions, a route's ends, when the rooms don't touch) */
 	uint32_t parent;     /* containing junction one level up */
 } MargenRspJunction;
 
@@ -390,9 +403,10 @@ typedef struct MargenRspOpening {
 
 /*
  * Baseline articulation of the final level (docs/rsp.md, Articulation): every form (walls,
- * posts, lintels, cover forms, thresholds), every space claim's floor, and every connection's opening (by
- * constraint index). Forms and floors index the shared points (counter-clockwise, relative
- * units). Pointers valid until margen_rsp_graph_free.
+ * posts, lintels, cover forms, thresholds), every space claim's floor (atoms: one per
+ * atom of a room or route), and every connection's openings (by constraint index; atoms:
+ * two when it runs through a route). Forms and floors index the shared points
+ * (counter-clockwise, metres). Pointers valid until margen_rsp_graph_free.
  */
 MargenStatus margen_rsp_graph_articulation(
 	const MargenRspGraph *handle,

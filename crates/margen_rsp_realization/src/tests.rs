@@ -1,6 +1,6 @@
 use margen_rsp::RspPoint;
 use margen_rsp_generation::{
-	derive_claims, derive_junctions, derive_separations, resolve_distances, single_node_design, start_end_design,
+	derive_atoms, derive_claims, derive_junctions, RspAtomConfig, derive_separations, resolve_distances, single_node_design, start_end_design,
 	subdivide_graph_fully, apply_absolute_scale, RspClaims, RspDistanceConfig, RspGraphHistory, RspGraphSubdivisionConfig, RspJunctions,
 	RspPlacement, DEFAULT_LOOP_WEIGHT,
 };
@@ -121,14 +121,26 @@ struct Run {
 /// Stage D's default: 4 m between separated subtrees.
 const GAP: f64 = 4.0;
 
+/// The atom model's default gap: about two atoms between separated subtrees.
+const ATOM_GAP: f64 = 10.0;
+
 fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
+	run_mode(design, seed, false)
+}
+
+/// Stages A–E′ with line-cut claims, or with atoms.
+fn run_mode(design: margen_rsp::RspGraph, seed: i32, atoms: bool) -> Run {
 	let mut dice = Dice::new(seed);
 	let history = subdivide_graph_fully(design, &mut dice, DEFAULT_LOOP_WEIGHT, &RspGraphSubdivisionConfig::default());
 	let separations = derive_separations(&history).expect("separations");
 	let config = RspDistanceConfig::default();
 	let relative = resolve_distances(&history, &separations, &config).expect("placement");
-	let placement = apply_absolute_scale(&relative, GAP);
-	let claims = derive_claims(&history, &separations, &placement);
+	let placement = apply_absolute_scale(&relative, if atoms { ATOM_GAP } else { GAP });
+	let claims = if atoms {
+		derive_atoms(&history, &placement, &RspAtomConfig::default(), &mut dice).expect("atoms")
+	} else {
+		derive_claims(&history, &separations, &placement)
+	};
 	let junctions = derive_junctions(&history, &claims);
 	Run {
 		history,
@@ -157,15 +169,29 @@ fn start_and_end_get_one_opening_between_them() {
 
 #[test]
 fn articulation_is_valid_across_seeds_designs_and_depths() {
+	sweep(false, (0..=5).collect());
+}
+
+/// The same sweep on atoms; `ATOM_DEPTHS` (comma-separated) overrides the depths.
+#[test]
+fn articulation_on_atoms_is_valid_across_seeds_designs_and_depths() {
+	let depths = std::env::var("ATOM_DEPTHS")
+		.ok()
+		.map(|s| s.split(',').filter_map(|d| d.parse().ok()).collect())
+		.unwrap_or_else(|| (0..=5).collect());
+	sweep(true, depths);
+}
+
+fn sweep(atoms: bool, depths: Vec<i32>) {
 	let config = RspArticulationConfig::default();
 	let (mut narrowest, mut longest_post, mut merged, mut maps) = (f64::INFINITY, 0.0f64, 0usize, 0usize);
 	let mut failures = Vec::new();
 	let (mut widths, mut posts): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
 	let (mut triangles, mut rooms): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
-	for depth in 0..=5 {
+	for depth in depths {
 		for seed in 0..50 {
 			for design in [single_node_design(depth), start_end_design(depth)] {
-				let r = run(design, seed);
+				let r = run_mode(design, seed, atoms);
 				let art = match articulate_run(&r) {
 					Ok(art) => art,
 					Err(e) => {
@@ -216,6 +242,10 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 			}
 		}
 	}
+	println!("{}", if atoms { "atoms" } else { "line-cut claims" });
+	if maps == 0 {
+		panic!("{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+	}
 	println!(
 		"maps: {maps}; narrowest opening: {narrowest:.3} m; longest post piece: {longest_post:.3} m; merged corners: {merged}"
 	);
@@ -226,7 +256,7 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 	};
 	println!("opening widths: {}", quantiles(&mut widths));
 	println!("post piece sizes: {}", quantiles(&mut posts));
-	println!("post pieces over 1 gap: {}", posts.iter().filter(|s| **s > GAP).count());
+	println!("post pieces over 4 m: {}", posts.iter().filter(|s| **s > GAP).count());
 	println!("triangles per map: {}", quantiles(&mut triangles));
 	println!("rooms per map: {}", quantiles(&mut rooms));
 	assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
@@ -326,3 +356,4 @@ fn sizes_must_fit_the_gap() {
 		Err(RspArticulationError::DoesNotFit { .. })
 	));
 }
+

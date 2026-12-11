@@ -38,7 +38,25 @@ Realization turns RSP's relative layout into something an engine can show. It re
 
 **DOOM's topology without its geometry.** DOOM's sectors, lines and vertices form a clean, fully owned topology. Its walls are often relationships between sectors rather than thin objects: a much higher sector *is* the wall of a lower one. That organisation is kept. DOOM's geometric limits are not: one floor and ceiling height per sector, straight vertical walls, and no room over room. Here the topology is an integration layer, and geometry is realized freely on top of it.
 
+## Convex atoms, composite shapes
+
+Agreed 2026-12-11 ([round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-brainstorm.md)). It supersedes "every claim stays convex" below wherever it conflicts.
+
+- **Only atomic parts must be convex.** Every shape above them may be concave: rooms, groups and regions are unions of convex parts. The data always knows the parts, so later steps can still reason about each part as convex.
+- **Concave rooms are welcome,** as long as they are understood as their convex parts.
+- **Any realization step may subdivide a node into more nodes to resolve its constraints,** room nodes included. Subdivision is a normal tool, not a last resort.
+- **Roundness means organic, low-resolution shapes,** not circles. Hex-grid worlds had it: rooms as clusters of hexes, with smooth, wavy outlines both convex and concave. The aim is that quality without the grid, as very low-resolution meshes of convex parts.
+
 ## Ownership
+
+**Atoms are the default** (built 2026-12-11, [rsp.md](rsp.md#atoms-stage-e)). The world is divided into small convex atoms grown from the hierarchy, and every atom has one owner:
+- **a room:** a cluster of atoms around the room's point (dead ends get more, so they end in larger rooms);
+- **a route:** the atoms joining two connected rooms whose clusters don't share a wall wide enough for a door, owned by the connection under the rooms' lowest common ancestor;
+- **owned space:** the rest, owned by the split whose spacing stretched it open (the lowest common ancestor of the two nearest rooms), or by the design between design nodes. It is mass until space allocation (F) fills it.
+
+Every level's tiling is the same atoms with their owners mapped up the hierarchy: a room's atoms belong to its parent one level up, and a split's owned space and routes appear as their own owners once the split has happened (`LevelOwners`). Rooms are concave, made of convex parts, as [above](#convex-atoms-composite-shapes). Line-cut claims, described below, remain selectable (`MARGEN_RSP_REALIZATION_CLAIMS`); where this section's "claims stay convex" conflicts with atoms, atoms win.
+
+The rest of this section describes line-cut claims.
 
 - **The world is one convex region**, fully owned.
   - For now its outline is derived from the RSP graph after distance resolution (C): the convex hull of the layout plus a margin.

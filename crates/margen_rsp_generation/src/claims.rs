@@ -20,6 +20,7 @@ use margen_rsp::{
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use crate::atoms::RspAtomLayout;
 use crate::distances::RspPlacement;
 use crate::graph_subdivision::{pattern_for, RspGraphHistory};
 use crate::separations::{node_parents, RspSeparation};
@@ -29,8 +30,14 @@ use crate::separations::{node_parents, RspSeparation};
 pub enum RspClaimOwner {
 	/// A node of any level.
 	Node(RspNodeId),
-	/// The central region a ternary split's three lines leave to none of its children.
+	/// Space a split leaves to none of its children: the central region a ternary split's
+	/// three lines leave, or (atoms) space the split's spacing stretched open.
 	Gap { split: RspNodeId },
+	/// Atoms: a route realizing a final-graph connection (by its index) whose rooms don't
+	/// share a wall wide enough for a door.
+	Route { connection: usize },
+	/// Atoms: space between the design nodes, owned by the design itself.
+	Design,
 }
 
 /// The line a claim edge lies on: which cut made it.
@@ -40,6 +47,8 @@ pub enum RspEdgeSource {
 	Separation(usize),
 	/// An edge of the world outline, by index (edge `i` runs from world point `i` to `i + 1`).
 	World(usize),
+	/// A wall between two atoms, by index into the atom layout's edges.
+	Atom(usize),
 }
 
 /// A convex owned region.
@@ -70,12 +79,21 @@ pub struct RspClaims {
 	pub world: RspRegion,
 	/// One line per separation, in the order the separations were given.
 	pub lines: Vec<RspSeparationLine>,
-	/// Node claims by node id, then gap claims by split id.
+	/// Line-cut claims: node claims by node id, then gap claims by split id. Atoms: one claim
+	/// per atom, by atom index.
 	pub claims: Vec<RspClaim>,
+	/// Present when the claims are atoms ([`crate::derive_atoms`]).
+	pub atoms: Option<RspAtomLayout>,
 }
 
 impl RspClaims {
-	/// Claim of `owner`, if any.
+	/// The claims are atoms: several claims may share an owner, and every level's owners
+	/// are mapped up the hierarchy ([`crate::level_tiling`]).
+	pub fn is_atoms(&self) -> bool {
+		self.atoms.is_some()
+	}
+
+	/// Claim of `owner`, if any (line-cut claims; with atoms, the first of its atoms).
 	pub fn claim(&self, owner: RspClaimOwner) -> Option<&RspClaim> {
 		self.claims.iter().find(|c| c.owner == owner)
 	}
@@ -323,7 +341,12 @@ pub fn derive_claims(history: &RspGraphHistory, separations: &[RspSeparation], p
 			sources,
 		}))
 		.collect();
-	RspClaims { world, lines, claims }
+	RspClaims {
+		world,
+		lines,
+		claims,
+		atoms: None,
+	}
 }
 
 /// Distance from `p` to the line an edge source names.
@@ -342,6 +365,11 @@ pub fn source_distance(claims: &RspClaims, source: RspEdgeSource, p: RspPoint) -
 			let edge = claims.world.points[(index + 1) % n] - a;
 			cross_point(edge, p - a).abs() / length_point(edge)
 		}
+		RspEdgeSource::Atom(index) => claims
+			.atoms
+			.as_ref()
+			.and_then(|layout| layout.edges.get(index))
+			.map_or(f64::INFINITY, |edge| cross_point(edge.direction, p - edge.origin).abs()),
 	}
 }
 

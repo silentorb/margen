@@ -3,6 +3,7 @@
 
 use margen_rsp::{RspNodeId, RspPoint, RspRegion};
 use margen_rsp_generation::{
+	LevelOwners,
 	RspClaims, RspEdgeSource, RspGraphHistory, RspJunctionOwner, RspJunctions,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,6 +177,7 @@ pub fn node_levels(history: &RspGraphHistory) -> BTreeMap<RspNodeId, usize> {
 /// The split that drew a source line (`None`: the root), and the level it appeared on.
 pub fn line_owner(
 	claims: &RspClaims,
+	owners: &LevelOwners,
 	parents: &BTreeMap<RspNodeId, Option<RspNodeId>>,
 	levels: &BTreeMap<RspNodeId, usize>,
 	source: RspEdgeSource,
@@ -188,6 +190,18 @@ pub fn line_owner(
 			)
 		}),
 		RspEdgeSource::World(_) => (None, 0),
+		// An atom wall: drawn by the split under which its two sides part.
+		RspEdgeSource::Atom(index) => {
+			let Some(edge) = claims.atoms.as_ref().and_then(|layout| layout.edges.get(index)) else {
+				return (None, 0);
+			};
+			let [a, b] = edge.atoms.map(|x| owners.node_of(claims.claims[x].owner));
+			let split = match (a, b) {
+				(Some(a), Some(b)) => owners.lca(a, b),
+				_ => None,
+			};
+			(split, split.and_then(|s| levels.get(&s)).map_or(0, |l| l + 1))
+		}
 	}
 }
 
@@ -203,6 +217,8 @@ pub fn choose_articulations(
 ) -> Vec<RspChoice> {
 	let parents = node_parents(history);
 	let levels = node_levels(history);
+	let owners = LevelOwners::new(history);
+	let final_level = history.graphs.len().saturating_sub(1);
 	let connected_pairs: Vec<BTreeSet<(RspJunctionOwner, RspJunctionOwner)>> = history
 		.graphs
 		.iter()
@@ -227,11 +243,15 @@ pub fn choose_articulations(
 	for j in &junctions.junctions {
 		let sides = j.owners.map(|o| declarations.get(&o).unwrap_or(&fallback));
 		let [a, b] = j.owners;
-		let connected = connected_pairs
-			.get(j.level)
-			.is_some_and(|pairs| pairs.contains(&(a.min(b), a.max(b))));
+		// Atoms: on the final level, only a passage's doors are connected (two rooms may share
+		// several walls).
+		let connected = if claims.is_atoms() && j.level == final_level {
+			j.connection.is_some()
+		} else {
+			connected_pairs.get(j.level).is_some_and(|pairs| pairs.contains(&(a.min(b), a.max(b))))
+		};
 		let case = junction_case(sides[0].role, sides[1].role, connected);
-		let (owner, _) = line_owner(claims, &parents, &levels, j.source);
+		let (owner, _) = line_owner(claims, &owners, &parents, &levels, j.source);
 		let inherited = j.parent.and_then(|p| choices.get(p)).map(|c| c.articulation);
 		let names = pool.segment.get(&case).into_iter().flatten().map(|a| a.name);
 		let articulation = choose(names, &sides, inherited);

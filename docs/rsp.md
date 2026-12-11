@@ -9,7 +9,7 @@ The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow
 | Crate | Role |
 |-------|------|
 | `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points, convex regions (hull, half-plane clip with optional per-edge tags, area, depth, disjointness) |
-| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision (A), separations (B), distance resolution (C), claims (E) and junctions, with their validators |
+| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision (A), separations (B), distance resolution (C), absolute scale (D), atoms or claims (E) and junctions, with their validators |
 | `margen_rsp_realization` | Realization ([rsp-realization.md](rsp-realization.md)): roles and capabilities, junction cases, articulation pools and the top-down choice, the baseline articulations; room features, module pools and the baseline room; the scene description; and their validators |
 
 None of these crates depends on `margen_generation*`. Hosts consume results through `margen_ffi` / `include/margen.h`.
@@ -34,14 +34,14 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 ## C ABI
 
 Stages 0 → E, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)). Every output is in metres:
-- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations, distance resolution (at gap 1) and absolute scale (`gap` metres, default 4), then everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations, distance resolution (at gap 1) and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then stage E by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in metres).
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
-- `margen_rsp_graph_claims`: the world outline, then every claim with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, or `MARGEN_RSP_CLAIM_GAP` + split id) and its points, as offsets and counts.
-- `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source line, realized final constraint and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
+- `margen_rsp_graph_claims`: the world outline, then every claim (atoms: every atom) with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, `MARGEN_RSP_CLAIM_GAP` + split id, or with atoms `MARGEN_RSP_CLAIM_ROUTE` + connection index and `MARGEN_RSP_CLAIM_DESIGN`) and its points, as offsets and counts.
+- `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source (`MARGEN_RSP_SOURCE_SEPARATION`, `_WORLD` or with atoms `_ATOM`), realized final constraint (atoms: a route has two) and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
 - `margen_rsp_graph_articulation`: the final level's forms (`MargenRspForm`: `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL`, `_COVER` or `_THRESHOLD`; owned by a junction or a corner; heights; footprint), floors (`MargenRspFloor`: claim and points) and openings (`MargenRspOpening`: junction, constraint, centre, width, height). Footprints and floors index one shared point array.
 - `margen_rsp_graph_scene`: the realized final level, a flat-shaded triangle mesh (margen XYZ, Z up, metres, counter-clockwise outward, floor tops at z = 0), its chunks (`MargenRspChunk`: owner `MARGEN_RSP_CHUNK_ROOM` + claim, or `MARGEN_RSP_CHUNK_FORM` + form index; surface `MARGEN_RSP_SURFACE_*`; index range) and the player spawn.
-- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_claims`, `validate_junctions`, `validate_articulation` and `validate_scene`; an articulation or realization error fails generation with its message, including sizes that don't fit the gap (`DoesNotFit`).
+- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_atoms` or `validate_claims`, `validate_junctions`, `validate_articulation` and `validate_scene`; an articulation or realization error fails generation with its message, including sizes that don't fit the gap (`DoesNotFit`).
 
 ## Graph subdivision (stage A)
 
@@ -147,9 +147,43 @@ Stage D of the [flow](rsp-flow.md), in `scale.rs`: **the one place relative beco
 
 **Randomness:** none.
 
+## Atoms (stage E)
+
+Stage E's default, in `atoms.rs`: **the world divided into small convex atoms grown from the hierarchy**, every atom owned by exactly one owner ([rsp-realization.md](rsp-realization.md#ownership), [round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-brainstorm.md)). Rooms are concave clusters of convex atoms, with organic, low-resolution outlines like hex clusters but no grid. Line-cut claims ([next section](#claims-stage-e)) stay selectable.
+
+**Steps** (`derive_atoms(history, placement, config, dice)`; `RspAtomConfig`, metres):
+1. **World:** `world_outline`, as for claims.
+2. **Room rings:** each final node seeds a ring of atoms around its point: 5 for dead ends (so they end in larger rooms), 3 for two or three connections, 4 otherwise. One atom faces the room's first connection, so close connected rooms share a wide wall; a room without connections turns at random.
+3. **Fill:** Poisson-disk sampling (Bridson) outward from the rooms. The spacing at a spot is 6 m near rooms and 35 % larger per level the spot's owner sits above the rooms' parents, so space owned high up has coarser atoms.
+4. **Relaxation:** two Lloyd rounds, enough to remove sharp corners without evening the atoms into a grid. Cells are Voronoi cells clipped to the world, each edge tagged with the neighbour it separates (`RspEdgeSource::Atom(wall)`) or the world edge it lies on, so junctions are found from provenance.
+5. **Passages,** one per final connection (`RspPassage`): the widest wall the two rooms' clusters share, if at least the door span (3.2 m: a 2.4 m opening plus wall); otherwise a **route**, the cheapest chain of unowned atoms from one cluster to the other that crosses only door-wide walls and stays near the straight line (`RspClaimOwner::Route { connection }`). No route is a reported failure (`NoPassage`).
+6. **Owned space:** every other atom belongs to the lowest common ancestor of the two nearest rooms, the split whose spacing stretched it open (`RspClaimOwner::Gap { split }`), or to the design between design nodes (`RspClaimOwner::Design`). It is mass until space allocation (F).
+
+**Model:** the claims shape, `RspClaims`, with one `RspClaim` per atom (index = atom) and `atoms: Some(RspAtomLayout { sites, edges, passages, door_span })`; `RspAtomEdge { atoms, origin, direction }` is the wall between two atoms, on their bisector. **Levels:** every level's tiling is the same atoms with owners mapped up the hierarchy (`level_tiling`, `LevelOwners`): a room's atoms belong to its ancestor on that level; owned space and routes are their own owners once their split has happened, and part of the split's ancestor before.
+
+**Check:** `validate_atoms` verifies that atoms are convex, every wall appears on both its atoms with the same length, and the areas add up to the world (together: a tiling); every room's atoms form one piece; owners fit the hierarchy; every passage's doors are door-wide and join its rooms, through its route when it has one.
+
+**Downstream:** junctions skip walls between atoms of one owner, mark the passages' doors as connections (two for a route), and validate coverage per atom. Articulation gives walls inside a room no inset, keeps every rim piece inside its atom (a corner's piece is the floor vertex's outward wedge), and opens each door at its middle. A room has one floor and one room feature per atom.
+
+**Measurements** (`report_atoms`, seeds 0–24, both designs; default gap 10 m):
+
+| | Depth 3 | Depth 4 | Depth 5 |
+|---|---|---|---|
+| Atoms per map (median) | 192 | 1 346 | 11 112 |
+| Rooms / routes / owned space (area) | 32 % / 7 % / 61 % | 12 % / 6 % / 83 % | 4 % / 3 % / 93 % |
+| Neighbours per atom (p10 / median / p90) | 4 / 6 / 7 | 5 / 6 / 7 | 5 / 6 / 7 |
+| Atom corners under 60° / under 90° | 0.25 % / 8.2 % | 0.09 % / 5.2 % | 0.03 % / 4.0 % |
+| Atoms over 2:1 | 0.12 % | 0.09 % | 0.02 % |
+| Connections through a shared wall / a route | 1 784 / 216 | 5 060 / 715 | 14 341 / 2 134 |
+| Route length in atoms (median / p90 / max) | 4 / 7 / 9 | 4 / 19 / 33 | 5 / 24 / 105 |
+
+The articulation sweep (seeds 0–49, both designs, depths 0–5) passes every validator; every opening is the full 2.4 m (line-cut claims narrow some to 0.8 m). Owned space grows with depth, because deep layouts stretch the most: it is solid until space allocation (F) fills it, and the gap is the lever on how much there is.
+
+**Randomness:** bounded: ring turns for rooms without connections, and the fill, from the generation dice after subdivision.
+
 ## Claims (stage E)
 
-Stage E of the [flow](rsp-flow.md), in `claims.rs`: **who owns which space**. It is the first step of [rsp-realization.md](rsp-realization.md#ownership). Claims are ownership and topology, not final shape. It is derived entirely from A–D, in metres, so it makes no decisions and uses no randomness.
+Stage E's alternative to [atoms](#atoms-stage-e) (`MARGEN_RSP_REALIZATION_CLAIMS`), in `claims.rs`: **who owns which space**. It is the first step of [rsp-realization.md](rsp-realization.md#ownership). Claims are ownership and topology, not final shape. It is derived entirely from A–D, in metres, so it makes no decisions and uses no randomness.
 
 **Steps:**
 1. **World** (`world_outline`): the convex hull of every leaf, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. Every leaf lies at least `gap / 2` inside the world, and one node, two nodes or collinear nodes still give a proper region.

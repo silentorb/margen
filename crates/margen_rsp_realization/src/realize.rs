@@ -67,14 +67,16 @@ fn spawn_point(history: &RspGraphHistory, placement: &RspPlacement, art: &RspArt
 			None => return false,
 		}
 	};
-	let floors: BTreeMap<RspNodeId, &RspRegion> = art
-		.floors
-		.iter()
-		.filter_map(|f| match f.claim {
-			RspClaimOwner::Node(id) => Some((id, &f.region)),
-			RspClaimOwner::Gap { .. } => None,
-		})
-		.collect();
+	// A room's largest floor (atoms give a room one floor per atom).
+	let mut floors: BTreeMap<RspNodeId, &RspRegion> = BTreeMap::new();
+	for f in &art.floors {
+		if let RspClaimOwner::Node(id) = f.claim {
+			let entry = floors.entry(id).or_insert(&f.region);
+			if margen_rsp::region_area(&f.region) > margen_rsp::region_area(entry) {
+				*entry = &f.region;
+			}
+		}
+	}
 	let target = placement.positions.get(&start).copied();
 	let room = last
 		.nodes
@@ -170,7 +172,11 @@ pub fn validate_scene(
 		}
 		by_owner.entry(chunk.owner).or_default().push(i);
 	}
-	let floors: BTreeMap<RspClaimOwner, &RspRegion> = art.floors.iter().map(|f| (f.claim, &f.region)).collect();
+	// A room's floors: one, or (atoms) one per atom.
+	let mut floors: BTreeMap<RspClaimOwner, Vec<&RspRegion>> = BTreeMap::new();
+	for f in &art.floors {
+		floors.entry(f.claim).or_default().push(&f.region);
+	}
 	let owners = floors
 		.keys()
 		.map(|c| RspChunkOwner::Room(*c))
@@ -179,13 +185,15 @@ pub fn validate_scene(
 		let Some(chunks) = by_owner.get(&owner) else {
 			return Err(RspSceneCheckError::Missing(owner));
 		};
-		let (region, z0, z1) = match owner {
-			RspChunkOwner::Room(c) => (floors[&c], -config.floor_thickness, config.ceiling_height + config.floor_thickness),
-			RspChunkOwner::Form(f) => (&art.forms[f].footprint, art.forms[f].z.0, art.forms[f].z.1),
+		let (regions, z0, z1) = match owner {
+			RspChunkOwner::Room(c) => (floors[&c].clone(), -config.floor_thickness, config.ceiling_height + config.floor_thickness),
+			RspChunkOwner::Form(f) => (vec![&art.forms[f].footprint], art.forms[f].z.0, art.forms[f].z.1),
 		};
 		let triangles: Vec<_> = chunks.iter().flat_map(|c| scene.triangles(&scene.chunks[*c])).collect();
-		let inside = triangles.iter().flatten().all(|p| {
-			p.z >= z0 - tolerance && p.z <= z1 + tolerance && region_contains(region, RspPoint::new(p.x, p.y), -tolerance)
+		// Each triangle lies within one of its owner's regions.
+		let inside = triangles.iter().all(|t| {
+			t.iter().all(|p| p.z >= z0 - tolerance && p.z <= z1 + tolerance)
+				&& regions.iter().any(|r| t.iter().all(|p| region_contains(r, RspPoint::new(p.x, p.y), -tolerance)))
 		});
 		if !inside {
 			return Err(RspSceneCheckError::OutsideOwner(owner));
@@ -203,7 +211,7 @@ pub fn validate_scene(
 	}
 	let spawn = scene.spawn.ok_or(RspSceneCheckError::BadSpawn)?;
 	let on_floor = spawn.z.abs() <= tolerance
-		&& floors.values().any(|r| region_contains(r, RspPoint::new(spawn.x, spawn.y), tolerance));
+		&& floors.values().flatten().any(|r| region_contains(r, RspPoint::new(spawn.x, spawn.y), tolerance));
 	if !on_floor && !floors.is_empty() {
 		return Err(RspSceneCheckError::BadSpawn);
 	}

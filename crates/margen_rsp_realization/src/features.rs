@@ -46,10 +46,17 @@ pub fn room_features(
 			let id = match floor.claim {
 				RspClaimOwner::Node(id) => id.0,
 				RspClaimOwner::Gap { split } => split.0 | 0x8000_0000,
+				RspClaimOwner::Route { connection } => connection as u32 | 0x4000_0000,
+				RspClaimOwner::Design => 0xC000_0000,
+			};
+			// Atoms: one feature per atom of the room.
+			let path = match floor.atom {
+				Some(atom) => vec![RSP_FEATURE_ROOM, id, atom as u32],
+				None => vec![RSP_FEATURE_ROOM, id],
 			};
 			RspRoomFeature {
 				claim: floor.claim,
-				path: RspFeaturePath(vec![RSP_FEATURE_ROOM, id]),
+				path: RspFeaturePath(path),
 				floor: floor.region.clone(),
 				bottom: -sizes.floor_thickness,
 				ceiling: sizes.ceiling_height,

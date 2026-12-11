@@ -52,8 +52,8 @@ pub fn declare_baseline(claims: &RspClaims) -> BTreeMap<RspJunctionOwner, RspSid
 		.iter()
 		.map(|c| {
 			let role = match c.owner {
-				RspClaimOwner::Node(_) => RspRole::Space,
-				RspClaimOwner::Gap { .. } => RspRole::Mass,
+				RspClaimOwner::Node(_) | RspClaimOwner::Route { .. } => RspRole::Space,
+				RspClaimOwner::Gap { .. } | RspClaimOwner::Design => RspRole::Mass,
 			};
 			(RspJunctionOwner::Claim(c.owner), side(role))
 		})

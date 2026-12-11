@@ -16,7 +16,13 @@ If a concrete stage cannot work with the abstract output it receives, add an int
 
 Generation steps, especially early ones, must be very intentional. The early, abstract steps define the vision for a world; each later step gradually realizes that vision.
 
-Later steps must not need to clean up, repair or reinterpret earlier output. Fix a problem in the step that causes it; do not compensate for it downstream.
+By default, later steps should not need to clean up, repair or reinterpret earlier output. Fix a problem in the step that causes it; do not compensate for it downstream.
+
+**Creative fallbacks are allowed, with an inventory.** A later step may carry a creative fallback when it earns its place:
+- **For robustness:** an earlier step's output can be reasonable, with nothing wrong in it, and a fallback still helps guarantee a good result for every reasonable input.
+- **As a deliberate creative fix:** where an upstream solution isn't known yet, or would cost more than it is worth.
+
+The risk is that fallbacks become crutches for earlier steps. So every fallback is listed in [fallbacks.md](fallbacks.md), with what it compensates for and what upstream solution could replace it. The inventory is reviewed periodically, and a fallback is replaced whenever an upstream solution becomes practical.
 
 Early steps are low fidelity, but their output must still be logical and practical: sound as it stands, not waiting for refinement (see also [distilled-creativity.md](distilled-creativity.md)). In frequency terms, adding higher frequencies (detail) must not change the lower frequencies (the established shape).
 
@@ -36,4 +42,4 @@ When a step introduces a concrete concept, the feature's doc names the step and 
 2. Does it depend on anything a later stage should decide?
 3. Can its responsibility be stated in one short sentence, or should it be split?
 4. If it introduces a concrete concept, does the feature's doc call it out?
-5. Does it correct or reshape earlier output? If so, fix the earlier step instead.
+5. Does it correct or reshape earlier output? If so, prefer fixing the earlier step. If a fallback is still the right call, list it in [fallbacks.md](fallbacks.md).

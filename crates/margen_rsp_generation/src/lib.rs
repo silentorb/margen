@@ -11,6 +11,7 @@
 //! so all space inside it is owned, and junctions ([`derive_junctions`]) say where those
 //! owners meet.
 
+mod atoms;
 mod claims;
 mod distances;
 mod graph_subdivision;
@@ -18,6 +19,10 @@ mod junctions;
 mod scale;
 mod separations;
 
+pub use atoms::{
+	atom_wall_lengths, derive_atoms, validate_atoms, RspAtomConfig, RspAtomEdge, RspAtomLayout, RspAtomsError,
+	RspPassage,
+};
 pub use claims::{
 	derive_claims, separation_lines, source_distance, validate_claims, world_outline, RspClaim,
 	RspClaimOwner, RspClaims, RspClaimsError, RspEdgeSource, RspSeparationLine,
@@ -33,7 +38,7 @@ pub use graph_subdivision::{
 	RspGraphHistory, RspGraphSplit, RspGraphSubdivisionConfig, RspOrientation, RspPattern,
 };
 pub use junctions::{
-	derive_junctions, level_tiling, validate_junctions, RspJunction, RspJunctionOwner, RspJunctions,
+	derive_junctions, level_tiling, validate_junctions, LevelOwners, RspJunction, RspJunctionOwner, RspJunctions,
 	RspJunctionsError, RspMeetingPoint,
 };
 pub use scale::apply_absolute_scale;
