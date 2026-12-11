@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::capability::RspAccept;
 use crate::mesh::RspMeshPart;
-use crate::model::{RspArticulationScale, RspChoice, RspForm, RspFormKind};
+use crate::model::{RspArticulationConfig, RspChoice, RspForm, RspFormKind};
 use crate::roles::{RspRole, RspSideDeclaration, BASELINE};
 
 /// What meets at a segment junction.
@@ -62,7 +62,7 @@ pub struct RspSegmentContext {
 	pub ends: [f64; 2],
 	/// Connected junctions: the preferred opening centre, as a distance from `from`.
 	pub opening_at: Option<f64>,
-	pub scale: RspArticulationScale,
+	pub sizes: RspArticulationConfig,
 }
 
 /// A form an articulation emits; the caller records its owner.
@@ -94,7 +94,7 @@ pub struct RspCornerContext {
 	pub points: Vec<RspPoint>,
 	pub walls: Vec<RspCornerWall>,
 	pub rim: Vec<RspRegion>,
-	pub scale: RspArticulationScale,
+	pub sizes: RspArticulationConfig,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

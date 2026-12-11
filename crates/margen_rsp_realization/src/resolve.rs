@@ -26,10 +26,9 @@ pub fn articulate(
 	placement: &RspPlacement,
 	claims: &RspClaims,
 	junctions: &RspJunctions,
-	gap: f64,
 	config: &RspArticulationConfig,
 ) -> Result<RspArticulation, RspArticulationError> {
-	articulate_with(history, placement, claims, junctions, gap, config, &declare_baseline(claims), &baseline_pool())
+	articulate_with(history, placement, claims, junctions, config, &declare_baseline(claims), &baseline_pool())
 }
 
 struct UnionFind(Vec<usize>);
@@ -105,13 +104,14 @@ pub fn articulate_with(
 	placement: &RspPlacement,
 	claims: &RspClaims,
 	junctions: &RspJunctions,
-	gap: f64,
 	config: &RspArticulationConfig,
 	declarations: &BTreeMap<RspJunctionOwner, RspSideDeclaration>,
 	pool: &RspArticulationPool,
 ) -> Result<RspArticulation, RspArticulationError> {
-	let scale = config.scaled(gap);
-	let eps = 1e-9 * (1.0 + scale.thickness);
+	config.check_fit(placement.gap)?;
+	let sizes = *config;
+	// Relative to the placement's scale, so results don't depend on the unit.
+	let eps = 1e-9 * (placement.gap + sizes.wall_thickness);
 	let mut out = RspArticulation {
 		choices: choose_articulations(history, claims, junctions, declarations, pool),
 		..Default::default()
@@ -149,7 +149,7 @@ pub fn articulate_with(
 		})?;
 		let accepts: Vec<RspAccept> =
 			junctions.junctions[j].owners.iter().map(|o| declaration(o).thickness.clone()).collect();
-		bands.insert(j, (articulation.band)(&accepts, scale.thickness));
+		bands.insert(j, (articulation.band)(&accepts, sizes.wall_thickness));
 	}
 
 	// Each claim's final junctions and meeting points, and its inset per line.
@@ -187,7 +187,7 @@ pub fn articulate_with(
 			.map(|i| {
 				let a = claim.region.points[i];
 				let edge = claim.region.points[(i + 1) % n] - a;
-				let inset = insets.get(&(claim.owner, claim.sources[i])).copied().unwrap_or(scale.thickness * 0.5);
+				let inset = insets.get(&(claim.owner, claim.sources[i])).copied().unwrap_or(sizes.wall_thickness * 0.5);
 				(a, edge * (1.0 / length_point(edge)), inset)
 			})
 			.collect();
@@ -410,7 +410,7 @@ pub fn articulate_with(
 				})
 				.collect(),
 			rim,
-			scale,
+			sizes,
 		};
 		let result = (articulation.build)(&context).map_err(|reason| RspArticulationError::Failed {
 			articulation: name,
@@ -457,7 +457,7 @@ pub fn articulate_with(
 			reach: junction.owners.map(|o| reach(j, o)),
 			ends: ends[&j],
 			opening_at,
-			scale,
+			sizes,
 		};
 		let articulation = pool.segment(choice.case, choice.articulation).expect("checked with the bands");
 		let result = (articulation.build)(&context).map_err(|reason| match junction.connection {
@@ -480,7 +480,7 @@ pub fn articulate_with(
 				connection,
 				center: from + direction * center,
 				width,
-				height: scale.opening_height,
+				height: sizes.opening_height,
 			});
 		}
 	}

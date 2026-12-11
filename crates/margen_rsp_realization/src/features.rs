@@ -7,7 +7,7 @@ use margen_rsp_generation::{RspClaimOwner, RspJunctionOwner, RspJunctions};
 use mythic_dice::Dice;
 
 use crate::mesh::{prism, RspMeshPart, RspSurface};
-use crate::model::{RspArticulation, RspArticulationScale, RspOpening};
+use crate::model::{RspArticulation, RspArticulationConfig, RspOpening};
 
 /// A feature's id path in the feature tree: it seeds the feature's dice, so swapping one
 /// module never reshuffles its siblings.
@@ -37,7 +37,7 @@ pub struct RspRoomFeature {
 pub fn room_features(
 	articulation: &RspArticulation,
 	junctions: &RspJunctions,
-	scale: &RspArticulationScale,
+	sizes: &RspArticulationConfig,
 ) -> Vec<RspRoomFeature> {
 	articulation
 		.floors
@@ -51,9 +51,9 @@ pub fn room_features(
 				claim: floor.claim,
 				path: RspFeaturePath(vec![RSP_FEATURE_ROOM, id]),
 				floor: floor.region.clone(),
-				bottom: -scale.floor,
-				ceiling: scale.ceiling,
-				top: scale.ceiling + scale.floor,
+				bottom: -sizes.floor_thickness,
+				ceiling: sizes.ceiling_height,
+				top: sizes.ceiling_height + sizes.floor_thickness,
 				openings: articulation
 					.openings
 					.iter()

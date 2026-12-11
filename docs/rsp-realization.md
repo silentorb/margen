@@ -164,7 +164,7 @@ Prefabs are never cut. A connected junction needs an opening, so modules must ch
 
 ### Baseline parameters
 
-- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap stage C guarantees. Each side builds up to the band's face and never into it. A side that isn't space builds nothing, so a space–mass or space–outside wall is only the space half of the band.
+- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap stage C guarantees (and stage D scales into metres). Each side builds up to the band's face and never into it. A side that isn't space builds nothing, so a space–mass or space–outside wall is only the space half of the band.
 - **Rims:** the strip between a space claim and its floor is its rim. Wall bodies take the rim along their junctions, as far as the floor reaches. Corners take the rest. So walls end at the feet of the floor's corners, and walls plus posts partition the rims: no overlap, and a closed room-side shell, by construction.
 - **Short junctions:** a junction with no rim left between its corners is absorbed by them. Meeting points around one floor corner form one corner, so short junctions and sliver gaps become one fattened corner.
 - **Opening (connected junction):** at the point of the junction nearest the straight line between the two nodes, with width `w` and height `h`. Each side's module must reach the opening from inside its claim, whether it fills the claim with a room or runs a corridor to it.
@@ -237,7 +237,7 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI takes 
   - That requires telling *adjacent* apart from *connected*: today a constraint is always a traversable connection ([rsp.md](rsp.md#angle-model-2d)).
   - The ternary central triangle may become an explicit node.
 - **Tiers:** how a design states them, and whether they may differ between branches.
-- **Baseline numbers:** defaults chosen in gap units (band 0.2, opening 0.6, ceiling 1, opening height 0.75); revisit when stage D sets absolute scale.
+- **Baseline numbers:** in metres since stage D (band 0.8, opening 2.4 by 3, ceiling 4, floor slab 0.4, at a 4 m gap). Which sizes stay fixed and which follow the gap is for the first fixed-size element to decide.
 - **Cover forms:** the baseline cover is the whole band at the thickest side's value; a richer vocabulary (trim, reveal) is still to design.
 - **Acute corners:** claim corners too sharp to hold floor become long solid wedges. Baseline modules or allocation may want to treat them.
 - **Choosing among alternatives:** how owners weigh context, patterns and variation.

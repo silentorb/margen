@@ -238,14 +238,15 @@ typedef struct MargenRspConstraint {
 } MargenRspConstraint;
 
 /* RSP graph (docs/rsp-flow.md): design input -> graph subdivision ->
- * separations -> distance resolution -> claims -> junctions -> articulation -> scene. */
+ * separations -> distance resolution -> absolute scale -> claims -> junctions ->
+ * articulation -> scene. Every output is in metres. */
 
 /*
  * design: 0 = single node, 1 = start -> end (end east of start); anything else is
  * MARGEN_ERR_INVALID_ARGUMENT. subdivisions: level of the design nodes (clamped >= 0).
  * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
- * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap 1 (relative
- * units, > 0), angle_tolerance 20 degrees (radians, in (0, pi/2)).
+ * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap 4 (metres
+ * between the two sides of every separation, > 0; stage D), angle_tolerance 20 degrees (radians, in (0, pi/2)).
  */
 typedef struct MargenRspGraphConfig {
 	int32_t design;
@@ -264,7 +265,7 @@ void margen_rsp_graph_free(MargenRspGraph *handle);
 
 /*
  * Every node of every level, sorted by id, with parallel parent ids (UINT32_MAX for
- * design nodes), levels and positions (relative units, margen XY, +Y north). Split nodes
+ * design nodes), levels and positions (metres, margen XY, +Y north). Split nodes
  * sit at the anchor their children are placed around. Pointers valid until
  * margen_rsp_graph_free.
  */
@@ -298,7 +299,7 @@ MargenStatus margen_rsp_graph_layers(
 
 /*
  * Stage E claims (docs/rsp.md, Claims): the convex world outline (counter-clockwise,
- * relative units), then every claim with its owner kind and id and its convex
+ * metres), then every claim with its owner kind and id and its convex
  * counter-clockwise points at points[point_offsets[k] .. + point_counts[k]]. Node claims
  * come first by node id (one per node of every level), then gap claims by split id.
  * Pointers valid until margen_rsp_graph_free.
@@ -427,7 +428,7 @@ typedef struct MargenRspChunk {
 
 /*
  * The realized final level (docs/rsp.md, Baseline modules and scene): a flat-shaded
- * triangle mesh in margen XYZ (Z up, gap units, counter-clockwise outward; floor tops at
+ * triangle mesh in margen XYZ (Z up, metres, counter-clockwise outward; floor tops at
  * z = 0), its chunks, and the player spawn on the start room's floor (*out_has_spawn = 0
  * when there is none). Pointers valid until margen_rsp_graph_free.
  */

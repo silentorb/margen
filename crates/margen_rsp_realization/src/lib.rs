@@ -34,7 +34,7 @@ pub use mesh::{is_closed, prism, RspChunk, RspChunkOwner, RspMeshPart, RspPoint3
 pub use realize::{realize_scene, validate_scene, RspRealizationError, RspSceneCheckError};
 pub use capability::{accepts, intersect_accepts, pick, RspAccept};
 pub use model::{
-	RspArticulation, RspArticulationConfig, RspArticulationError, RspArticulationScale, RspChoice, RspCorner,
+	RspArticulation, RspArticulationConfig, RspArticulationError, RspChoice, RspCorner,
 	RspFloor, RspForm, RspFormKind, RspFormOwner, RspOpening,
 };
 pub use resolve::{articulate, articulate_with};

@@ -474,7 +474,7 @@ mod tests {
 		let separations = derive_separations(&history).expect("separations");
 		let config = RspDistanceConfig::default();
 		let placement = resolve_distances(&history, &separations, &config).expect("placement");
-		let claims = derive_claims(&history, &separations, &placement, config.gap);
+		let claims = derive_claims(&history, &separations, &placement);
 		let junctions = derive_junctions(&history, &claims);
 		Run {
 			history,

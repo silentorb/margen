@@ -37,7 +37,7 @@ fn bounds(region: &RspRegion) -> (RspPoint, RspPoint) {
 /// Independent check of the final level's articulation:
 /// - every form and floor is convex;
 /// - no two forms overlap (in plan and in height), and no form overlaps a floor in plan;
-/// - each floor lies inside its claim, with its leaf at least `gap / 2` less the band's half
+/// - each floor lies inside its claim, with its leaf at least the placement's `gap / 2` less the band's half
 ///   thickness (and the concurrent snap) inside;
 /// - the room-side shell is closed: every floor edge is lined end to end by forms;
 /// - every final constraint has exactly one opening, of positive width, on the junction
@@ -50,10 +50,9 @@ pub fn validate_articulation(
 	claims: &RspClaims,
 	junctions: &RspJunctions,
 	articulation: &RspArticulation,
-	gap: f64,
 	config: &RspArticulationConfig,
 ) -> Result<(), RspArticulationCheckError> {
-	let scale = config.scaled(gap);
+	let gap = placement.gap;
 	let extent = claims.world.points.iter().map(|p| p.x.abs().max(p.y.abs())).fold(1.0, f64::max);
 	let tolerance = 1e-7 * extent;
 	let final_level = history.graphs.len().saturating_sub(1);
@@ -114,7 +113,7 @@ pub fn validate_articulation(
 			return Err(RspArticulationCheckError::FloorOutOfPlace(floor.claim));
 		}
 		if let RspClaimOwner::Node(id) = floor.claim {
-			let clearance = gap * 0.5 - scale.thickness * 0.5 - 1e-4 * gap - tolerance;
+			let clearance = gap * 0.5 - config.wall_thickness * 0.5 - 1e-4 * gap - tolerance;
 			if placement.positions.get(&id).is_none_or(|p| region_depth(&floor.region, *p) < clearance) {
 				return Err(RspArticulationCheckError::FloorOutOfPlace(floor.claim));
 			}

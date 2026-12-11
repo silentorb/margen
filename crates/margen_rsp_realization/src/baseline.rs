@@ -40,7 +40,7 @@ pub fn baseline_wall(ctx: &RspSegmentContext) -> Result<RspSegmentResult, String
 	let (a, b) = (ctx.ends[0], length - ctx.ends[1]);
 	let [left, right] = ctx.reach;
 	let kind = if ctx.band.covered { RspFormKind::Cover } else { RspFormKind::Wall };
-	let full = (0.0, ctx.scale.ceiling);
+	let full = (0.0, ctx.sizes.ceiling_height);
 	let piece = |from: f64, to: f64, kind: RspFormKind, z: (f64, f64)| {
 		(kind, band_region(ctx.from, direction, from, to, right, left), z)
 	};
@@ -54,7 +54,7 @@ pub fn baseline_wall(ctx: &RspSegmentContext) -> Result<RspSegmentResult, String
 	match ctx.opening_at {
 		None => result.forms.push(piece(a, b, kind, full)),
 		Some(at) => {
-			let width = ctx.scale.opening_width.min(b - a);
+			let width = ctx.sizes.opening_width.min(b - a);
 			let center = if b - a <= width { (a + b) * 0.5 } else { at.clamp(a + width * 0.5, b - width * 0.5) };
 			let (open_from, open_to) = (center - width * 0.5, center + width * 0.5);
 			if open_from - a > EPS {
@@ -62,8 +62,8 @@ pub fn baseline_wall(ctx: &RspSegmentContext) -> Result<RspSegmentResult, String
 			}
 			result
 				.forms
-				.push(piece(open_from, open_to, RspFormKind::Lintel, (ctx.scale.opening_height, ctx.scale.ceiling)));
-			result.forms.push(piece(open_from, open_to, RspFormKind::Threshold, (-ctx.scale.floor, 0.0)));
+				.push(piece(open_from, open_to, RspFormKind::Lintel, (ctx.sizes.opening_height, ctx.sizes.ceiling_height)));
+			result.forms.push(piece(open_from, open_to, RspFormKind::Threshold, (-ctx.sizes.floor_thickness, 0.0)));
 			if b - open_to > EPS {
 				result.forms.push(piece(open_to, b, kind, full));
 			}
@@ -80,7 +80,7 @@ pub fn baseline_edge(_: &RspSegmentContext) -> Result<RspSegmentResult, String> 
 
 /// A post: the corner's whole rim, so the room-side shell closes.
 pub fn baseline_post(ctx: &RspCornerContext) -> Result<RspCornerResult, String> {
-	let z = (0.0, ctx.scale.ceiling);
+	let z = (0.0, ctx.sizes.ceiling_height);
 	Ok(RspCornerResult {
 		forms: ctx.rim.iter().map(|r| (RspFormKind::Post, r.clone(), z)).collect(),
 	})

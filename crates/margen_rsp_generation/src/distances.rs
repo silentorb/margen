@@ -43,6 +43,9 @@ pub struct RspPlacement {
 	pub spacings: BTreeMap<RspNodeId, f64>,
 	/// Spacing between the two design nodes (0 for a single design node).
 	pub design_spacing: f64,
+	/// The gap the placement keeps between the two sides of every separation: stage C's
+	/// (relative, usually 1), or metres after stage D ([`crate::apply_absolute_scale`]).
+	pub gap: f64,
 }
 
 /// An input stage C cannot resolve.
@@ -348,6 +351,7 @@ pub fn resolve_distances(
 		positions: place_from_spacings(history, &design, design_spacing, &spacings),
 		spacings,
 		design_spacing,
+		gap: config.gap,
 	})
 }
 

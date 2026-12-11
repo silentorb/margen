@@ -279,13 +279,9 @@ fn split_claims(
 }
 
 /// Stage E: the world, its lines and the claims of every node of every level, plus the gap
-/// claims of ternary splits. `gap` is stage C's gap; the world margin is `gap / 2`.
-pub fn derive_claims(
-	history: &RspGraphHistory,
-	separations: &[RspSeparation],
-	placement: &RspPlacement,
-	gap: f64,
-) -> RspClaims {
+/// claims of ternary splits. `gap` is the placement's; the world margin is `gap / 2`.
+pub fn derive_claims(history: &RspGraphHistory, separations: &[RspSeparation], placement: &RspPlacement) -> RspClaims {
+	let gap = placement.gap;
 	let world = world_outline(history, placement, gap * 0.5);
 	let mut lines = separation_lines(history, separations, placement);
 	snap_concurrent(history, &mut lines, gap);
@@ -373,8 +369,8 @@ pub fn validate_claims(
 	history: &RspGraphHistory,
 	placement: &RspPlacement,
 	claims: &RspClaims,
-	gap: f64,
 ) -> Result<(), RspClaimsError> {
+	let gap = placement.gap;
 	const EPS: f64 = 1e-9;
 	let scale = claims
 		.world
@@ -503,7 +499,7 @@ mod tests {
 		let separations = derive_separations(&history).expect("separations");
 		let config = RspDistanceConfig::default();
 		let placement = resolve_distances(&history, &separations, &config).expect("placement");
-		let claims = derive_claims(&history, &separations, &placement, config.gap);
+		let claims = derive_claims(&history, &separations, &placement);
 		Run {
 			history,
 			placement,
@@ -521,7 +517,7 @@ mod tests {
 		assert_eq!(r.claims.world.points.len(), 8);
 		assert!(region_contains(&r.claims.world, RspPoint::default(), 0.5 - 1e-12));
 		assert!(!region_contains(&r.claims.world, RspPoint::default(), 0.5 + 1e-9));
-		validate_claims(&r.history, &r.placement, &r.claims, r.gap).unwrap();
+		validate_claims(&r.history, &r.placement, &r.claims).unwrap();
 	}
 
 	#[test]
@@ -533,7 +529,7 @@ mod tests {
 		assert!((line.angle).abs() < 1e-6);
 		assert!((line.offset - 0.5).abs() < 1e-6);
 		assert_eq!(r.claims.claims.len(), 2);
-		validate_claims(&r.history, &r.placement, &r.claims, r.gap).unwrap();
+		validate_claims(&r.history, &r.placement, &r.claims).unwrap();
 	}
 
 	#[test]
@@ -616,7 +612,7 @@ mod tests {
 			for seed in 0..50 {
 				for design in [single_node_design(depth), start_end_design(depth)] {
 					let r = run(design.clone(), seed);
-					validate_claims(&r.history, &r.placement, &r.claims, r.gap)
+					validate_claims(&r.history, &r.placement, &r.claims)
 						.unwrap_or_else(|e| panic!("depth {depth} seed {seed}: {e:?}"));
 					assert_eq!(r.claims, run(design, seed).claims, "deterministic");
 					ternaries += r

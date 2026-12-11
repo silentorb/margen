@@ -6,7 +6,8 @@ use margen_rsp_generation::RspClaimOwner;
 
 use crate::articulation::RspJunctionCase;
 
-/// Baseline numbers, in gap units until stage D sets absolute scale.
+/// Baseline sizes, in metres (after stage D). The defaults are the proportions proven by
+/// the property sweep at a 4 m gap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspArticulationConfig {
 	/// Wall band thickness.
@@ -15,7 +16,7 @@ pub struct RspArticulationConfig {
 	pub opening_width: f64,
 	/// One ceiling height everywhere (the baseline's).
 	pub ceiling_height: f64,
-	/// Opening height as a share of the ceiling height.
+	/// Height of an opening (its lintel's underside).
 	pub opening_height: f64,
 	/// Floor slab thickness: floors and thresholds reach this far below z = 0.
 	pub floor_thickness: f64,
@@ -24,34 +25,39 @@ pub struct RspArticulationConfig {
 impl Default for RspArticulationConfig {
 	fn default() -> Self {
 		Self {
-			wall_thickness: 0.2,
-			opening_width: 0.6,
-			ceiling_height: 1.0,
-			opening_height: 0.75,
-			floor_thickness: 0.1,
+			wall_thickness: 0.8,
+			opening_width: 2.4,
+			ceiling_height: 4.0,
+			opening_height: 3.0,
+			floor_thickness: 0.4,
 		}
 	}
 }
 
-/// The config in absolute relative-units (scaled by the gap).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RspArticulationScale {
-	pub thickness: f64,
-	pub opening_width: f64,
-	pub ceiling: f64,
-	pub opening_height: f64,
-	pub floor: f64,
-}
-
 impl RspArticulationConfig {
-	pub fn scaled(&self, gap: f64) -> RspArticulationScale {
-		RspArticulationScale {
-			thickness: self.wall_thickness * gap,
-			opening_width: self.opening_width * gap,
-			ceiling: self.ceiling_height * gap,
-			opening_height: self.opening_height * self.ceiling_height * gap,
-			floor: self.floor_thickness * gap,
+	/// Whether these sizes can articulate a placement with this `gap`: every size positive,
+	/// the opening under the ceiling, and the wall band thinner than the gap, so every node
+	/// keeps clear floor around it.
+	pub fn check_fit(&self, gap: f64) -> Result<(), RspArticulationError> {
+		let fail = |size: &'static str, value: f64| Err(RspArticulationError::DoesNotFit { size, value, gap });
+		for (size, value) in [
+			("wall_thickness", self.wall_thickness),
+			("opening_width", self.opening_width),
+			("ceiling_height", self.ceiling_height),
+			("opening_height", self.opening_height),
+			("floor_thickness", self.floor_thickness),
+		] {
+			if !(value.is_finite() && value > 0.0) {
+				return fail(size, value);
+			}
 		}
+		if self.opening_height >= self.ceiling_height {
+			return fail("opening_height", self.opening_height);
+		}
+		if !(gap.is_finite() && self.wall_thickness < gap) {
+			return fail("wall_thickness", self.wall_thickness);
+		}
+		Ok(())
 	}
 }
 
@@ -149,6 +155,9 @@ pub enum RspArticulationError {
 	NoRoomForOpening { connection: usize, junction: usize },
 	/// A space claim has nothing left inside its walls.
 	FloorVanished(RspClaimOwner),
+	/// A configured size can't work with the placement's gap (see
+	/// [`RspArticulationConfig::check_fit`]).
+	DoesNotFit { size: &'static str, value: f64, gap: f64 },
 	/// An articulation couldn't realize its junction or corner.
 	Failed { articulation: &'static str, owner: RspFormOwner, reason: String },
 }

@@ -33,15 +33,15 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 
 ## C ABI
 
-Stages 0 → C, E, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)):
-- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations and distance resolution. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
-- `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in relative units).
+Stages 0 → E, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)). Every output is in metres:
+- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations, distance resolution (at gap 1) and absolute scale (`gap` metres, default 4), then everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+- `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in metres).
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
 - `margen_rsp_graph_claims`: the world outline, then every claim with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, or `MARGEN_RSP_CLAIM_GAP` + split id) and its points, as offsets and counts.
 - `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source line, realized final constraint and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
 - `margen_rsp_graph_articulation`: the final level's forms (`MargenRspForm`: `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL`, `_COVER` or `_THRESHOLD`; owned by a junction or a corner; heights; footprint), floors (`MargenRspFloor`: claim and points) and openings (`MargenRspOpening`: junction, constraint, centre, width, height). Footprints and floors index one shared point array.
-- `margen_rsp_graph_scene`: the realized final level, a flat-shaded triangle mesh (margen XYZ, Z up, gap units, counter-clockwise outward, floor tops at z = 0), its chunks (`MargenRspChunk`: owner `MARGEN_RSP_CHUNK_ROOM` + claim, or `MARGEN_RSP_CHUNK_FORM` + form index; surface `MARGEN_RSP_SURFACE_*`; index range) and the player spawn.
-- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_claims`, `validate_junctions`, `validate_articulation` and `validate_scene`; an articulation or realization error fails generation with its message.
+- `margen_rsp_graph_scene`: the realized final level, a flat-shaded triangle mesh (margen XYZ, Z up, metres, counter-clockwise outward, floor tops at z = 0), its chunks (`MargenRspChunk`: owner `MARGEN_RSP_CHUNK_ROOM` + claim, or `MARGEN_RSP_CHUNK_FORM` + form index; surface `MARGEN_RSP_SURFACE_*`; index range) and the player spawn.
+- Free with `margen_rsp_graph_free`. Debug builds assert `validate_placement`, `validate_claims`, `validate_junctions`, `validate_articulation` and `validate_scene`; an articulation or realization error fails generation with its message, including sizes that don't fit the gap (`DoesNotFit`).
 
 ## Graph subdivision (stage A)
 
@@ -136,9 +136,20 @@ Over the test sweep, final edges average about 1.3 gaps long.
 
 **Randomness:** none.
 
+## Absolute scale (stage D)
+
+Stage D of the [flow](rsp-flow.md), in `scale.rs`: **the one place relative becomes metres**. Stages A–C care about directions and order, not size, and run at gap 1. `apply_absolute_scale(placement, gap)` multiplies every position, split spacing and the design spacing by the designed gap in metres (the C ABI's `gap`, default 4).
+
+- **Linear:** distance resolution is linear in the gap, so scaling the gap-1 placement equals resolving at that gap (tested, as is that claims commute with the scale).
+- **The placement carries its gap** (`RspPlacement::gap`): 1 from C, metres after D. Claims, articulation and the scene read it from there; no later stage takes a gap or a scale parameter.
+- **After D, everything is metres:** claims, junctions, articulation sizes, the scene, and the C ABI's outputs. Fixed-size elements (prefabs, headroom, stairs) can be written in metres.
+- **Sizes must fit the gap:** articulation starts with `RspArticulationConfig::check_fit`. Every size is positive, the opening is lower than the ceiling, and the wall band is thinner than the gap, so every node keeps clear floor. A violation is a reported failure (`DoesNotFit`, naming the size). The property sweep proves the default proportions (walls a fifth of the gap); other proportions that pass the check may still fail at a specific junction, and that is reported too.
+
+**Randomness:** none.
+
 ## Claims (stage E)
 
-Stage E of the [flow](rsp-flow.md), in `claims.rs`: **who owns which space**. It is the first step of [rsp-realization.md](rsp-realization.md#ownership). Claims are ownership and topology, not final shape. It is derived entirely from A–C in relative units, so it makes no decisions and uses no randomness.
+Stage E of the [flow](rsp-flow.md), in `claims.rs`: **who owns which space**. It is the first step of [rsp-realization.md](rsp-realization.md#ownership). Claims are ownership and topology, not final shape. It is derived entirely from A–D, in metres, so it makes no decisions and uses no randomness.
 
 **Steps:**
 1. **World** (`world_outline`): the convex hull of every leaf, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. Every leaf lies at least `gap / 2` inside the world, and one node, two nodes or collinear nodes still give a proper region.
@@ -205,7 +216,7 @@ In `margen_rsp_realization`, after junctions: **what happens where owners meet**
 4. **Floors:** each space claim is inset to its bands' faces. That floor region is the claim's contract. The strip between claim and floor is its **rim**.
 5. **Wall bodies** take the rim along their junction, as far as the floor reaches on every space side, so walls end at the feet of the floor corners. A side that isn't space builds nothing: space–mass and space–outside walls reach only into the space. A wall with no length left is absorbed by its corners; a connection whose wall has none is a reported failure (`NoRoomForOpening`).
 6. **Corners:** the rest of every rim goes to its corners. This covers the fans from each floor corner out to the claim's corner points, and the pieces between wall bodies (T-corners). Meeting points around one floor corner form one corner, so short junctions and sliver gaps merge into one. A corner's owner is the finest split among the lines meeting there (the T-corner rule). The baseline corner articulation (`baseline_post`) realizes its whole rim as posts.
-7. **Openings:** each connected wall opens at the point nearest the line between its two nodes, up to 0.6 gap wide (narrower when the wall is shorter), with a lintel from 0.75 of the ceiling up and a **threshold** under it: the band's floor, through the floor slab, owned by the junction. Rooms never build into the band, so the threshold is what you walk on between two rooms.
+7. **Openings:** each connected wall opens at the point nearest the line between its two nodes, up to 2.4 m wide (narrower when the wall is shorter), with a lintel from 3 m up and a **threshold** under it: the band's floor, through the floor slab, owned by the junction. Rooms never build into the band, so the threshold is what you walk on between two rooms.
 
 Because walls and posts partition the rims, nothing overlaps and the room-side shell is closed by construction.
 
@@ -215,7 +226,7 @@ Because walls and posts partition the rims, nothing overlaps and the room-side s
 - `forms` (`Wall`, `Post`, `Lintel`, `Cover`, `Threshold`; owner; convex footprint; height range);
 - `floors` and `openings`.
 
-Numbers come from `RspArticulationConfig`, in gap units until stage D: band 0.2, opening up to 0.6, ceiling 1, opening height 0.75 of the ceiling, floor slab 0.1. Articulations are functions in pools (`RspArticulationPool`): a specialized articulation is registered for a case and chosen when every side supports it.
+Sizes come from `RspArticulationConfig`, in metres: band 0.8, opening up to 2.4 wide and 3 high, ceiling 4, floor slab 0.4 (at the default 4 m gap, the proportions the sweep proves). Articulations are functions in pools (`RspArticulationPool`): a specialized articulation is registered for a case and chosen when every side supports it.
 
 **Check:** `validate_articulation` verifies that:
 - forms and floors are convex;
@@ -226,8 +237,8 @@ Numbers come from `RspArticulationConfig`, in gap units until stage D: band 0.2,
 - only realizing final junctions own forms.
 
 **Measurements** (seeds 0–49, both designs, depths 0–5; all 600 maps valid):
-- **Openings:** over 99 % are the full 0.6 gap; the narrowest is 0.2.
-- **Post pieces:** median 0.12 gap across. 0.9 % are over 1 gap, and the largest is 5.7: wedges filling acute claim corners too sharp to hold floor. That is valid poché, but a visible design question for baseline modules and allocation.
+- **Openings:** over 99 % are the full 2.4 m; the narrowest is 0.8 m.
+- **Post pieces:** median 0.49 m across. 0.9 % are over one gap (4 m), and the largest is 22.8 m: wedges filling acute claim corners too sharp to hold floor. That is valid poché, but a visible design question for baseline modules and allocation.
 
 **Randomness:** none.
 
@@ -247,7 +258,7 @@ In `margen_rsp_realization`, after articulation: **what rooms build inside their
 4. **Forms:** each form is meshed by the articulation that built it (its `mesh` function), found through the form's junction choice or corner. The baselines extrude every form's footprint over its height range (`baseline_form_mesh`).
 5. **Spawn:** the centroid of the start room's floor. The start room is the final-level descendant of design node 0 nearest that node, or the lowest-id room.
 
-**Baseline room** (`baseline_room`): a floor slab filling the whole floor region (top at 0, 0.1 gap thick) and a ceiling slab over it. The floor reaches every band face, so it reaches every opening.
+**Baseline room** (`baseline_room`): a floor slab filling the whole floor region (top at 0, 0.4 m thick) and a ceiling slab over it. The floor reaches every band face, so it reaches every opening.
 
 **Why the shell is closed:** everything emitted is a closed convex solid (`prism`):
 - room floor and ceiling slabs;

@@ -1,7 +1,7 @@
 use margen_rsp::RspPoint;
 use margen_rsp_generation::{
 	derive_claims, derive_junctions, derive_separations, resolve_distances, single_node_design, start_end_design,
-	subdivide_graph_fully, RspClaims, RspDistanceConfig, RspGraphHistory, RspGraphSubdivisionConfig, RspJunctions,
+	subdivide_graph_fully, apply_absolute_scale, RspClaims, RspDistanceConfig, RspGraphHistory, RspGraphSubdivisionConfig, RspJunctions,
 	RspPlacement, DEFAULT_LOOP_WEIGHT,
 };
 use mythic_dice::Dice;
@@ -12,8 +12,15 @@ fn p(x: f64, y: f64) -> RspPoint {
 	RspPoint::new(x, y)
 }
 
-fn scale() -> RspArticulationScale {
-	RspArticulationConfig::default().scaled(1.0)
+/// Sizes for unit tests drawn at gap 1: the defaults' proportions.
+fn sizes() -> RspArticulationConfig {
+	RspArticulationConfig {
+		wall_thickness: 0.2,
+		opening_width: 0.6,
+		ceiling_height: 1.0,
+		opening_height: 0.75,
+		floor_thickness: 0.1,
+	}
 }
 
 #[test]
@@ -27,7 +34,7 @@ fn a_connected_wall_opens_at_the_crossing() {
 		reach: [0.1, 0.1],
 		ends: [0.1, 0.1],
 		opening_at: Some(at),
-		scale: scale(),
+		sizes: sizes(),
 	};
 	let result = baseline_wall(&ctx(2.0)).unwrap();
 	let kinds: Vec<RspFormKind> = result.forms.iter().map(|f| f.0).collect();
@@ -64,7 +71,7 @@ fn rigid_mismatch_gets_a_cover_form() {
 		reach: [0.15, 0.15],
 		ends: [0.15, 0.15],
 		opening_at: None,
-		scale: scale(),
+		sizes: sizes(),
 	};
 	let result = baseline_wall(&ctx).unwrap();
 	assert_eq!(result.forms.len(), 1);
@@ -81,7 +88,7 @@ fn a_space_mass_wall_reaches_only_into_the_space() {
 		reach: [0.1, 0.0],
 		ends: [0.1, 0.1],
 		opening_at: None,
-		scale: scale(),
+		sizes: sizes(),
 	};
 	let wall = &baseline_wall(&ctx).unwrap().forms[0].1;
 	let ys: Vec<f64> = wall.points.iter().map(|q| q.y).collect();
@@ -98,7 +105,7 @@ fn the_baseline_post_realizes_the_whole_rim() {
 		points: vec![p(0.0, 0.0)],
 		walls: Vec::new(),
 		rim: vec![square.clone()],
-		scale: scale(),
+		sizes: sizes(),
 	};
 	let result = baseline_post(&ctx).unwrap();
 	assert_eq!(result.forms, vec![(RspFormKind::Post, square, (0.0, 1.0))]);
@@ -111,13 +118,17 @@ struct Run {
 	junctions: RspJunctions,
 }
 
+/// Stage D's default: 4 m between separated subtrees.
+const GAP: f64 = 4.0;
+
 fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
 	let mut dice = Dice::new(seed);
 	let history = subdivide_graph_fully(design, &mut dice, DEFAULT_LOOP_WEIGHT, &RspGraphSubdivisionConfig::default());
 	let separations = derive_separations(&history).expect("separations");
 	let config = RspDistanceConfig::default();
-	let placement = resolve_distances(&history, &separations, &config).expect("placement");
-	let claims = derive_claims(&history, &separations, &placement, config.gap);
+	let relative = resolve_distances(&history, &separations, &config).expect("placement");
+	let placement = apply_absolute_scale(&relative, GAP);
+	let claims = derive_claims(&history, &separations, &placement);
 	let junctions = derive_junctions(&history, &claims);
 	Run {
 		history,
@@ -128,14 +139,14 @@ fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
 }
 
 fn articulate_run(r: &Run) -> Result<RspArticulation, RspArticulationError> {
-	articulate(&r.history, &r.placement, &r.claims, &r.junctions, 1.0, &RspArticulationConfig::default())
+	articulate(&r.history, &r.placement, &r.claims, &r.junctions, &RspArticulationConfig::default())
 }
 
 #[test]
 fn start_and_end_get_one_opening_between_them() {
 	let r = run(start_end_design(0), 3);
 	let art = articulate_run(&r).unwrap();
-	validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, 1.0, &RspArticulationConfig::default())
+	validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, &RspArticulationConfig::default())
 		.unwrap();
 	assert_eq!(art.openings.len(), 1);
 	assert_eq!(art.floors.len(), 2);
@@ -162,25 +173,25 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 						continue;
 					}
 				};
-				if let Err(e) = validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, 1.0, &config) {
+				if let Err(e) = validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, &config) {
 					failures.push(format!("depth {depth} seed {seed}: {e:?}"));
 					continue;
 				}
 				assert_eq!(art, articulate_run(&r).unwrap(), "deterministic");
-				let scene = match realize_scene(&r.history, &r.placement, &r.junctions, &art, seed, 1.0, &config, &baseline_pool(), &baseline_modules()) {
+				let scene = match realize_scene(&r.history, &r.placement, &r.junctions, &art, seed, &config, &baseline_pool(), &baseline_modules()) {
 					Ok(scene) => scene,
 					Err(e) => {
 						failures.push(format!("depth {depth} seed {seed} scene: {e:?}"));
 						continue;
 					}
 				};
-				if let Err(e) = validate_scene(&art, &scene, 1.0, &config) {
+				if let Err(e) = validate_scene(&art, &scene, &config) {
 					failures.push(format!("depth {depth} seed {seed} scene: {e:?}"));
 					continue;
 				}
 				assert_eq!(
 					scene,
-					realize_scene(&r.history, &r.placement, &r.junctions, &art, seed, 1.0, &config, &baseline_pool(), &baseline_modules()).unwrap(),
+					realize_scene(&r.history, &r.placement, &r.junctions, &art, seed, &config, &baseline_pool(), &baseline_modules()).unwrap(),
 					"deterministic scene"
 				);
 				triangles.push(scene.indices.len() as f64 / 3.0);
@@ -206,7 +217,7 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 		}
 	}
 	println!(
-		"maps: {maps}; narrowest opening: {narrowest:.3} gap; longest post piece: {longest_post:.3} gap; merged corners: {merged}"
+		"maps: {maps}; narrowest opening: {narrowest:.3} m; longest post piece: {longest_post:.3} m; merged corners: {merged}"
 	);
 	let quantiles = |v: &mut Vec<f64>| {
 		v.sort_by(|a, b| a.total_cmp(b));
@@ -215,7 +226,7 @@ fn articulation_is_valid_across_seeds_designs_and_depths() {
 	};
 	println!("opening widths: {}", quantiles(&mut widths));
 	println!("post piece sizes: {}", quantiles(&mut posts));
-	println!("post pieces over 1 gap: {}", posts.iter().filter(|s| **s > 1.0).count());
+	println!("post pieces over 1 gap: {}", posts.iter().filter(|s| **s > GAP).count());
 	println!("triangles per map: {}", quantiles(&mut triangles));
 	println!("rooms per map: {}", quantiles(&mut rooms));
 	assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
@@ -287,13 +298,31 @@ fn a_lintel_over_its_threshold_is_not_an_overlap() {
 	let r = run(start_end_design(0), 0);
 	let art = articulate_run(&r).unwrap();
 	assert!(art.forms.iter().any(|f| f.kind == RspFormKind::Threshold));
-	assert_eq!(validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, 1.0, &RspArticulationConfig::default()), Ok(()));
+	assert_eq!(validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, &RspArticulationConfig::default()), Ok(()));
 	let mut lifted = art.clone();
 	for f in lifted.forms.iter_mut().filter(|f| f.kind == RspFormKind::Threshold) {
-		f.z = (0.5, 0.9);
+		f.z = (3.2, 3.6);
 	}
 	assert!(matches!(
-		validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &lifted, 1.0, &RspArticulationConfig::default()),
+		validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &lifted, &RspArticulationConfig::default()),
 		Err(RspArticulationCheckError::Overlap(..))
+	));
+}
+
+#[test]
+fn sizes_must_fit_the_gap() {
+	let config = RspArticulationConfig::default();
+	assert_eq!(config.check_fit(4.0), Ok(()));
+	assert!(matches!(config.check_fit(0.8), Err(RspArticulationError::DoesNotFit { size: "wall_thickness", .. })));
+	let high = RspArticulationConfig { opening_height: 4.0, ..config };
+	assert!(matches!(high.check_fit(4.0), Err(RspArticulationError::DoesNotFit { size: "opening_height", .. })));
+	let flat = RspArticulationConfig { floor_thickness: 0.0, ..config };
+	assert!(matches!(flat.check_fit(4.0), Err(RspArticulationError::DoesNotFit { size: "floor_thickness", .. })));
+	// Articulation reports it before doing anything.
+	let r = run(start_end_design(1), 0);
+	let thick = RspArticulationConfig { wall_thickness: GAP, ..config };
+	assert!(matches!(
+		articulate(&r.history, &r.placement, &r.claims, &r.junctions, &thick),
+		Err(RspArticulationError::DoesNotFit { .. })
 	));
 }

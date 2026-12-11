@@ -23,7 +23,7 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 | A | Graph subdivision (`subdivide_graph_fully`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form and rotation): every edge has a frozen direction; the orientation range is one constant (`angle_tolerance`) for now | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; form-pool shuffle (choosing forms by context is still to come) | Built |
 | B | Separation constraints (`derive_separations`; secondary) | `RspSeparation` per design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); the minimum gap is set in C | Sidedness / abstract cells | — | Built |
 | C | Distance resolution (`resolve_distances`; forces rule) | `RspPlacement`: a position for every node in relative units, plus each split's spacing | Relative distance | — | Built |
-| D | Absolute scale | Positions in absolute units | Absolute scale (one designed unit, applied uniformly) | — | Planned |
+| D | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 4), applied once | — | Built ([rsp.md](rsp.md#absolute-scale-stage-d)) |
 | E | Boundaries | Convex world outline and nested convex claims, cut by separation lines placed within C's gaps ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | — | Built (`derive_claims`, [rsp.md](rsp.md#claims-stage-e)) |
 | E′ | Junction topology | Per level: junctions where two owners (claims, or the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
 | E″ | Articulation | Per side: roles and capabilities; per junction of every level: case, owner and articulation, chosen top-down; final level: forms (walls, posts, lintels, cover forms) and contracts (floors, openings) ([rsp-realization.md](rsp-realization.md#articulation)) | What happens where owners meet | — (choices are deterministic until alternatives exist) | Built, baseline only (`articulate`, [rsp.md](rsp.md#articulation-baseline)) |
@@ -33,7 +33,7 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 | I–K | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
 
 ```text
-design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─E→ RspClaims ─E′→ RspJunctions ─E″→ RspArticulation ─I–K→ RspScene ─→ C ABI (MargenRspGraph) → host
+design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─D→ RspPlacement (metres) ─E→ RspClaims ─E′→ RspJunctions ─E″→ RspArticulation ─I–K→ RspScene ─→ C ABI (MargenRspGraph) → host
 ```
 
 Stage A, in small steps per pass:
@@ -72,9 +72,8 @@ Entry point: `margen_generate_rsp_graph` runs 0 → C and exports every level's 
 Each is a later task.
 
 1. **F / G:** space allocation and sizing ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
-2. **D:** absolute scale.
-3. **H:** constructive footprint fit at a fixed scale.
-4. **I–K:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
+2. **H:** constructive footprint fit at a fixed scale.
+3. **I–K:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
 
 ## Previous flow (removed)
 

@@ -102,15 +102,13 @@ pub fn realize_scene(
 	junctions: &RspJunctions,
 	art: &RspArticulation,
 	seed: i32,
-	gap: f64,
 	config: &RspArticulationConfig,
 	articulations: &RspArticulationPool,
 	modules: &RspModulePool,
 ) -> Result<RspScene, RspRealizationError> {
-	let scale = config.scaled(gap);
 	let tolerance = 1e-7 * extent(art);
 	let mut scene = RspScene::default();
-	for room in room_features(art, junctions, &scale) {
+	for room in room_features(art, junctions, config) {
 		let module = modules.room_for(&room).ok_or(RspRealizationError::NoModule(room.claim))?;
 		let mut dice = feature_dice(seed, &room.path);
 		let parts = (module.realize)(&room, &mut dice).map_err(|reason| RspRealizationError::ModuleFailed {
@@ -157,10 +155,8 @@ pub fn realize_scene(
 pub fn validate_scene(
 	art: &RspArticulation,
 	scene: &RspScene,
-	gap: f64,
 	config: &RspArticulationConfig,
 ) -> Result<(), RspSceneCheckError> {
-	let scale = config.scaled(gap);
 	let tolerance = 1e-6 * extent(art);
 	let mut by_owner: BTreeMap<RspChunkOwner, Vec<usize>> = BTreeMap::new();
 	for (i, chunk) in scene.chunks.iter().enumerate() {
@@ -184,7 +180,7 @@ pub fn validate_scene(
 			return Err(RspSceneCheckError::Missing(owner));
 		};
 		let (region, z0, z1) = match owner {
-			RspChunkOwner::Room(c) => (floors[&c], -scale.floor, scale.ceiling + scale.floor),
+			RspChunkOwner::Room(c) => (floors[&c], -config.floor_thickness, config.ceiling_height + config.floor_thickness),
 			RspChunkOwner::Form(f) => (&art.forms[f].footprint, art.forms[f].z.0, art.forms[f].z.1),
 		};
 		let triangles: Vec<_> = chunks.iter().flat_map(|c| scene.triangles(&scene.chunks[*c])).collect();

@@ -17,7 +17,7 @@ use margen_generation_structure::{
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
 use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
-	derive_claims, derive_junctions, derive_separations, resolve_distances, single_node_design,
+	apply_absolute_scale, derive_claims, derive_junctions, derive_separations, resolve_distances, single_node_design,
 	start_end_design, subdivide_graph_fully, validate_claims, validate_junctions, validate_placement,
 	RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig, RspJunctionOwner,
 	DEFAULT_LOOP_WEIGHT,
@@ -917,7 +917,7 @@ pub struct MargenRspMeetingPoint {
 }
 
 /// Configuration for [`margen_generate_rsp_graph`] (design input,
-/// graph subdivision, separations and distance resolution). Values that are not finite or
+/// graph subdivision, separations, distance resolution and absolute scale). Values that are not finite or
 /// are out of range fall back to their defaults.
 ///
 /// - `design`: 0 = a single node, 1 = start → end (the end east of the start); anything
@@ -925,7 +925,8 @@ pub struct MargenRspMeetingPoint {
 /// - `subdivisions`: level of the design nodes (clamped to `>= 0`).
 /// - `loop_weight`: TernaryClosed share of each per-level form pool (default 2/3).
 /// - `orientation_jitter`: largest random pattern turn, radians (default 15°, `>= 0`).
-/// - `gap`: minimum separation, relative units (default 1, `> 0`).
+/// - `gap`: metres between the two sides of every separation (stage D; default 4, `> 0`).
+///   Every output is in metres.
 /// - `angle_tolerance`: largest edge deviation from its intended direction, radians
 ///   (default 20°, in `(0, π/2)`).
 #[repr(C)]
@@ -1024,6 +1025,9 @@ fn rsp_junction_owner(owner: RspJunctionOwner) -> (u32, u32) {
 	}
 }
 
+/// Stage D's default: metres between separated subtrees.
+const RSP_DEFAULT_GAP_METRES: f64 = 4.0;
+
 fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<MargenRspGraph, String> {
 	let levels = config.subdivisions.max(0);
 	let design = match config.design {
@@ -1047,9 +1051,11 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	};
 	let distance_defaults = RspDistanceConfig::default();
 	let gap = f64::from(config.gap);
+	let gap = if gap.is_finite() && gap > 0.0 { gap } else { RSP_DEFAULT_GAP_METRES };
 	let tolerance = f64::from(config.angle_tolerance);
+	// Stages A–C are relative (gap 1); stage D scales into metres.
 	let distance = RspDistanceConfig {
-		gap: if gap.is_finite() && gap > 0.0 { gap } else { distance_defaults.gap },
+		gap: distance_defaults.gap,
 		angle_tolerance: if tolerance.is_finite() && tolerance > 0.0 && tolerance < std::f64::consts::FRAC_PI_2 {
 			tolerance
 		} else {
@@ -1060,18 +1066,19 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	let mut dice = Dice::new(seed);
 	let history = subdivide_graph_fully(design, &mut dice, loop_weight, &subdivision);
 	let separations = derive_separations(&history).map_err(|e| format!("RSP separations failed: {e:?}"))?;
-	let placement = resolve_distances(&history, &separations, &distance)
+	let relative = resolve_distances(&history, &separations, &distance)
 		.map_err(|e| format!("RSP distance resolution failed: {e:?}"))?;
-	debug_assert_eq!(validate_placement(&history, &separations, &placement, &distance), Ok(()));
-	let claims = derive_claims(&history, &separations, &placement, distance.gap);
-	debug_assert_eq!(validate_claims(&history, &placement, &claims, distance.gap), Ok(()));
+	debug_assert_eq!(validate_placement(&history, &separations, &relative, &distance), Ok(()));
+	let placement = apply_absolute_scale(&relative, gap);
+	let claims = derive_claims(&history, &separations, &placement);
+	debug_assert_eq!(validate_claims(&history, &placement, &claims), Ok(()));
 	let junctions = derive_junctions(&history, &claims);
 	debug_assert_eq!(validate_junctions(&history, &claims, &junctions), Ok(()));
 	let articulation_config = RspArticulationConfig::default();
-	let articulation = articulate(&history, &placement, &claims, &junctions, distance.gap, &articulation_config)
+	let articulation = articulate(&history, &placement, &claims, &junctions, &articulation_config)
 		.map_err(|e| format!("RSP articulation failed: {e:?}"))?;
 	debug_assert_eq!(
-		validate_articulation(&history, &placement, &claims, &junctions, &articulation, distance.gap, &articulation_config),
+		validate_articulation(&history, &placement, &claims, &junctions, &articulation, &articulation_config),
 		Ok(())
 	);
 	let scene = realize_scene(
@@ -1080,13 +1087,12 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		&junctions,
 		&articulation,
 		seed,
-		distance.gap,
 		&articulation_config,
 		&baseline_pool(),
 		&baseline_modules(),
 	)
 	.map_err(|e| format!("RSP realization failed: {e:?}"))?;
-	debug_assert_eq!(validate_scene(&articulation, &scene, distance.gap, &articulation_config), Ok(()));
+	debug_assert_eq!(validate_scene(&articulation, &scene, &articulation_config), Ok(()));
 
 	let mut nodes: std::collections::BTreeMap<u32, (u32, i32)> = std::collections::BTreeMap::new();
 	for graph in &history.graphs {
@@ -1255,7 +1261,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 }
 
 /// RSP graph: design input → graph subdivision → separations → distance
-/// resolution. Positions are in relative units (margen XY). Free with
+/// resolution. Positions are in metres after stage D (margen XY). Free with
 /// [`margen_rsp_graph_free`].
 #[no_mangle]
 pub unsafe extern "C" fn margen_generate_rsp_graph(
@@ -1477,7 +1483,7 @@ pub unsafe extern "C" fn margen_rsp_graph_articulation(
 }
 
 /// The realized final level (docs/rsp.md, Baseline modules and scene): a flat-shaded triangle
-/// mesh in margen XYZ (Z up, gap units, counter-clockwise outward; floors' tops at z = 0),
+/// mesh in margen XYZ (Z up, metres, counter-clockwise outward; floors' tops at z = 0),
 /// its chunks (one owner's triangles of one surface), and the player spawn on the start
 /// room's floor (`out_has_spawn` 0 when there is none). Pointers valid until
 /// `margen_rsp_graph_free`.
@@ -1749,6 +1755,21 @@ mod tests {
 				assert_eq!(spawn.z, 0.0);
 				margen_rsp_graph_free(handle);
 			}
+
+			// Walls (0.8 m) as thick as a 0.5 m gap can't fit: a reported failure.
+			let tight = MargenRspGraphConfig {
+				design: 1,
+				subdivisions: 2,
+				loop_weight: 0.5,
+				orientation_jitter: 0.0,
+				gap: 0.5,
+				angle_tolerance: 0.3,
+			};
+			let mut handle: *mut MargenRspGraph = ptr::null_mut();
+			assert_eq!(margen_generate_rsp_graph(1, &tight, &mut handle), MARGEN_ERR_GENERATION_FAILED);
+			assert!(handle.is_null());
+			let message = std::ffi::CStr::from_ptr(margen_last_error()).to_string_lossy().into_owned();
+			assert!(message.contains("DoesNotFit"), "{message}");
 
 			let bad = MargenRspGraphConfig {
 				design: 7,

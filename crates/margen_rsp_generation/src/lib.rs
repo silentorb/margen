@@ -5,7 +5,8 @@
 //! [`DEFAULT_LOOP_WEIGHT`] (or a caller-supplied `loop_weight`), with every intended
 //! direction frozen ([`subdivide_graph_fully`]). Separations ([`derive_separations`])
 //! then fix which side of each other any two nodes lie on, and distance resolution
-//! ([`resolve_distances`]) places every node as close as those constraints allow. Claims
+//! ([`resolve_distances`]) places every node as close as those constraints allow, in relative
+//! units, and stage D ([`apply_absolute_scale`]) turns that placement into metres. Claims
 //! ([`derive_claims`]) then give every node of every level a convex region of a convex world,
 //! so all space inside it is owned, and junctions ([`derive_junctions`]) say where those
 //! owners meet.
@@ -14,6 +15,7 @@ mod claims;
 mod distances;
 mod graph_subdivision;
 mod junctions;
+mod scale;
 mod separations;
 
 pub use claims::{
@@ -34,6 +36,7 @@ pub use junctions::{
 	derive_junctions, level_tiling, validate_junctions, RspJunction, RspJunctionOwner, RspJunctions,
 	RspJunctionsError, RspMeetingPoint,
 };
+pub use scale::apply_absolute_scale;
 pub use separations::{
 	derive_separations, design_separations, index_separations, separating_direction,
 	split_separations, RspSeparation, RspSeparationError, RspSeparationIndex,
