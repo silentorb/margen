@@ -1,6 +1,6 @@
 ---
 id: 8
-title: Build RSP stage E as atoms owned by the hierarchy
+title: Build RSP ownership as atoms owned by the hierarchy
 status: done
 area: rsp-layout
 created: 2026-12-11
@@ -13,7 +13,7 @@ related:
 
 ## Goal
 
-Replace line-cut claims as stage E's default with convex atoms grown from the hierarchy, so rooms are organic concave shapes made of convex parts instead of wedges, and every part of the world is owned by the level that made it.
+Replace line-cut claims as ownership's default with convex atoms grown from the hierarchy, so rooms are organic concave shapes made of convex parts instead of wedges, and every part of the world is owned by the level that made it.
 
 ## Context
 
@@ -28,4 +28,4 @@ The [round rooms brainstorm](../docs/journal/2026-12-11-rsp-round-rooms-brainsto
 
 ## Notes
 
-- 2026-12-11: Built ([rsp.md](../docs/rsp.md#atoms-stage-e)). One upstream change from the prototype: each room's ring turns so one atom faces its first connection, which removed the only blocked passage (depth 5). Articulation needed three adaptations for uninset walls inside rooms: no inset on such edges, rim pieces kept to their atom (corner pieces as the floor vertex's outward wedge), and floor rings cleaned of rounding-length and collinear edges.
+- 2026-12-11: Built ([rsp.md](../docs/rsp.md#atoms)). One upstream change from the prototype: each room's ring turns so one atom faces its first connection, which removed the only blocked passage (depth 5). Articulation needed three adaptations for uninset walls inside rooms: no inset on such edges, rim pieces kept to their atom (corner pieces as the floor vertex's outward wedge), and floor rings cleaned of rounding-length and collinear edges.

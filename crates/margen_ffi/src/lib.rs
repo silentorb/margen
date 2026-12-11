@@ -925,11 +925,11 @@ pub struct MargenRspMeetingPoint {
 /// - `subdivisions`: level of the design nodes (clamped to `>= 0`).
 /// - `loop_weight`: TernaryClosed share of each per-level form pool (default 2/3).
 /// - `orientation_jitter`: largest random pattern turn, radians (default 15°, `>= 0`).
-/// - `gap`: metres between the two sides of every separation (stage D; `<= 0` picks the
+/// - `gap`: metres between the two sides of every separation (absolute scale; `<= 0` picks the
 ///   realization's default: 10 for atoms, 4 for claims). Every output is in metres.
 /// - `angle_tolerance`: largest edge deviation from its intended direction, radians
 ///   (default 20°, in `(0, π/2)`).
-/// - `realization`: stage E, `MARGEN_RSP_REALIZATION_ATOMS` (0, default: convex atoms grown
+/// - `realization`: ownership, `MARGEN_RSP_REALIZATION_ATOMS` (0, default: convex atoms grown
 ///   from the hierarchy) or `MARGEN_RSP_REALIZATION_CLAIMS` (1: line-cut claims).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -958,7 +958,7 @@ pub struct MargenRspGraph {
 	layer_constraint_offsets: Vec<u32>,
 	layer_constraint_counts: Vec<u32>,
 	layer_constraints: Vec<MargenRspConstraint>,
-	/// Stage E: the world outline, then each claim's owner and points.
+	/// Ownership: the world outline, then each claim's owner and points.
 	world_points: Vec<MargenVec2>,
 	claim_owner_kinds: Vec<u32>,
 	claim_owner_ids: Vec<u32>,
@@ -993,9 +993,9 @@ pub const MARGEN_RSP_CLAIM_ROUTE: u32 = 3;
 /// [`margen_rsp_graph_claims`] owner kind (atoms): space between the design nodes, owned by
 /// the design (`owner_id` = 0).
 pub const MARGEN_RSP_CLAIM_DESIGN: u32 = 4;
-/// [`MargenRspGraphConfig`] realization: stage E divides the world into atoms (default).
+/// [`MargenRspGraphConfig`] realization: ownership divides the world into atoms (default).
 pub const MARGEN_RSP_REALIZATION_ATOMS: u32 = 0;
-/// [`MargenRspGraphConfig`] realization: stage E cuts the world with separation lines.
+/// [`MargenRspGraphConfig`] realization: ownership cuts the world with separation lines.
 pub const MARGEN_RSP_REALIZATION_CLAIMS: u32 = 1;
 /// [`MargenRspJunction`] source kind: a separation line.
 pub const MARGEN_RSP_SOURCE_SEPARATION: u32 = 0;
@@ -1049,9 +1049,9 @@ fn rsp_junction_owner(owner: RspJunctionOwner) -> (u32, u32) {
 	}
 }
 
-/// Stage D's default with line-cut claims: metres between separated subtrees.
+/// The default gap with line-cut claims: metres between separated subtrees.
 const RSP_DEFAULT_GAP_METRES: f64 = 4.0;
-/// Stage D's default with atoms: about two atoms between separated subtrees.
+/// The default gap with atoms: about two atoms between separated subtrees.
 const RSP_DEFAULT_ATOM_GAP_METRES: f64 = 10.0;
 
 fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<MargenRspGraph, String> {
@@ -1086,7 +1086,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		RSP_DEFAULT_GAP_METRES
 	};
 	let tolerance = f64::from(config.angle_tolerance);
-	// Stages A–C are relative (gap 1); stage D scales into metres.
+	// Graph subdivision through distance resolution run at gap 1; absolute scale converts to metres.
 	let distance = RspDistanceConfig {
 		gap: distance_defaults.gap,
 		angle_tolerance: if tolerance.is_finite() && tolerance > 0.0 && tolerance < std::f64::consts::FRAC_PI_2 {
@@ -1299,7 +1299,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 }
 
 /// RSP graph: design input → graph subdivision → separations → distance
-/// resolution. Positions are in metres after stage D (margen XY). Free with
+/// resolution. Positions are in metres after absolute scale (margen XY). Free with
 /// [`margen_rsp_graph_free`].
 #[no_mangle]
 pub unsafe extern "C" fn margen_generate_rsp_graph(
@@ -1405,7 +1405,7 @@ pub unsafe extern "C" fn margen_rsp_graph_layers(
 	MARGEN_OK
 }
 
-/// Stage E claims: the convex world outline (counter-clockwise), then every claim with its
+/// Claims (ownership): the convex world outline (counter-clockwise), then every claim with its
 /// owner (`MARGEN_RSP_CLAIM_NODE` and a node id, or `MARGEN_RSP_CLAIM_GAP` and a split id) and
 /// its convex counter-clockwise points at `points[point_offsets[k] .. + point_counts[k]]`.
 /// Node claims come first by node id, then gap claims by split id. Pointers valid until

@@ -1,4 +1,4 @@
-//! Junction topology (after claims, flow stage E; design in `docs/rsp-realization.md`).
+//! Junction topology (after ownership, `docs/rsp-flow.md`; design in `docs/rsp-realization.md`).
 //!
 //! Where owners meet. At every level, that level's claims plus the gaps made so far tile the
 //! world. Each straight piece of boundary between two of them, or between one and the
@@ -13,7 +13,7 @@
 //! - A junction on a line that already existed one level up lies inside a coarser junction on
 //!   that line, its **parent**: a coarse interface split into the pieces its children share.
 //!
-//! Derived entirely from A–E; no decisions and no randomness.
+//! Derived entirely from the stages before it; no decisions and no randomness.
 
 use margen_rsp::{dot_point, length_point, region_depth, unit_point, RspNodeId, RspPoint};
 use std::collections::{BTreeMap, BTreeSet};

@@ -6,7 +6,7 @@ use margen_rsp_generation::RspClaimOwner;
 
 use crate::articulation::RspJunctionCase;
 
-/// Baseline sizes, in metres (after stage D). The defaults are the proportions proven by
+/// Baseline sizes, in metres (after absolute scale). The defaults are the proportions proven by
 /// the property sweep at a 4 m gap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspArticulationConfig {

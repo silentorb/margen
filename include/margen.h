@@ -241,7 +241,7 @@ typedef struct MargenRspConstraint {
  * separations -> distance resolution -> absolute scale -> atoms (or line-cut claims)
  * -> junctions -> articulation -> scene. Every output is in metres. */
 
-/* MargenRspGraphConfig.realization: how stage E divides the world. */
+/* MargenRspGraphConfig.realization: how ownership divides the world. */
 #define MARGEN_RSP_REALIZATION_ATOMS 0u  /* convex atoms grown from the hierarchy (default) */
 #define MARGEN_RSP_REALIZATION_CLAIMS 1u /* nested convex claims cut by separation lines */
 
@@ -250,7 +250,7 @@ typedef struct MargenRspConstraint {
  * MARGEN_ERR_INVALID_ARGUMENT. subdivisions: level of the design nodes (clamped >= 0).
  * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
  * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap (metres
- * between the two sides of every separation, > 0; stage D; default 10 with atoms, 4 with
+ * between the two sides of every separation, > 0; absolute scale; default 10 with atoms, 4 with
  * claims), angle_tolerance 20 degrees (radians, in (0, pi/2)). realization:
  * MARGEN_RSP_REALIZATION_ATOMS or _CLAIMS (anything else is atoms).
  */
@@ -300,14 +300,14 @@ MargenStatus margen_rsp_graph_layers(
 	const uint32_t **out_constraint_counts,
 	const MargenRspConstraint **out_layer_constraints);
 
-/* Stage E claims owner kinds (margen_rsp_graph_claims). */
+/* Claim owner kinds (margen_rsp_graph_claims). */
 #define MARGEN_RSP_CLAIM_NODE 0u /* owner id = node id (any level) */
 #define MARGEN_RSP_CLAIM_GAP 1u  /* owner id = id of the split that left the gap (atoms: owned space) */
 #define MARGEN_RSP_CLAIM_ROUTE 3u  /* atoms: owner id = final-layer constraint index the route realizes */
 #define MARGEN_RSP_CLAIM_DESIGN 4u /* atoms: space between design nodes; owner id = 0 */
 
 /*
- * Stage E claims (docs/rsp.md, Claims): the convex world outline (counter-clockwise,
+ * Claims (docs/rsp.md, Claims and Atoms): the convex world outline (counter-clockwise,
  * metres), then every claim with its owner kind and id and its convex
  * counter-clockwise points at points[point_offsets[k] .. + point_counts[k]]. Line-cut
  * claims: node claims first by node id (one per node of every level), then gap claims by

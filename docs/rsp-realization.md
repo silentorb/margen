@@ -1,6 +1,6 @@
 # RSP realization
 
-> **Status: baseline built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), stages 0–C) and the engine's output. Built so far, baselines only: claims (stage E), junction topology, articulation ([rsp.md](rsp.md#articulation-baseline)), and room modules with the scene output ([rsp.md](rsp.md#baseline-modules-and-scene)). Alternatives are next. How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
+> **Status: baseline built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), design input through distance resolution) and the engine's output. Built so far, baselines only: claims (ownership), junction topology, articulation ([rsp.md](rsp.md#articulation-baseline)), and room modules with the scene output ([rsp.md](rsp.md#baseline-modules-and-scene)). Alternatives are next. How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
 
 Realization turns RSP's relative layout into something an engine can show. It replaces the idea of a single "skinning" step with a major intermediate model: owned space, features that realize it, and junctions where features meet.
 
@@ -49,21 +49,21 @@ Agreed 2026-12-11 ([round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-b
 
 ## Ownership
 
-**Atoms are the default** (built 2026-12-11, [rsp.md](rsp.md#atoms-stage-e)). The world is divided into small convex atoms grown from the hierarchy, and every atom has one owner:
+**Atoms are the default** (built 2026-12-11, [rsp.md](rsp.md#atoms)). The world is divided into small convex atoms grown from the hierarchy, and every atom has one owner:
 - **a room:** a cluster of atoms around the room's point (dead ends get more, so they end in larger rooms);
 - **a route:** the atoms joining two connected rooms whose clusters don't share a wall wide enough for a door, owned by the connection under the rooms' lowest common ancestor;
-- **owned space:** the rest, owned by the split whose spacing stretched it open (the lowest common ancestor of the two nearest rooms), or by the design between design nodes. It is mass until space allocation (F) fills it.
+- **owned space:** the rest, owned by the split whose spacing stretched it open (the lowest common ancestor of the two nearest rooms), or by the design between design nodes. It is mass until space allocation fills it.
 
 Every level's tiling is the same atoms with their owners mapped up the hierarchy: a room's atoms belong to its parent one level up, and a split's owned space and routes appear as their own owners once the split has happened (`LevelOwners`). Rooms are concave, made of convex parts, as [above](#convex-atoms-composite-shapes). Line-cut claims, described below, remain selectable (`MARGEN_RSP_REALIZATION_CLAIMS`); where this section's "claims stay convex" conflicts with atoms, atoms win.
 
 The rest of this section describes line-cut claims.
 
 - **The world is one convex region**, fully owned.
-  - For now its outline is derived from the RSP graph after distance resolution (C): the convex hull of the layout plus a margin.
+  - For now its outline is derived from the RSP graph after distance resolution: the convex hull of the layout plus a margin.
   - A predefined shape that drives the graph from the design level is a possible future direction.
 - **Claims nest and stay convex.**
-  - A split's separation lines ([rsp.md](rsp.md#separation-constraints-stage-b)) cut its parent's claim, so every claim at every level is convex and its children cover it exactly.
-  - Each line sits within the gap stage C guarantees, so every node lies strictly inside its own claim. This is the role of stage E (boundaries) in [rsp-flow.md](rsp-flow.md), **built** as `derive_claims` ([rsp.md](rsp.md#claims-stage-e)).
+  - A split's separation lines ([rsp.md](rsp.md#separation-constraints)) cut its parent's claim, so every claim at every level is convex and its children cover it exactly.
+  - Each line sits within the gap distance resolution guarantees, so every node lies strictly inside its own claim. This is the role of ownership (boundaries) in [rsp-flow.md](rsp-flow.md), **built** as `derive_claims` ([rsp.md](rsp.md#claims)).
   - The three lines of a ternary split can leave a central triangle. It becomes a claim of its own (mass, a courtyard, a column), so nothing is left unowned.
 - **What can own space:**
   - walkable space;
@@ -182,7 +182,7 @@ Prefabs are never cut. A connected junction needs an opening, so modules must ch
 
 ### Baseline parameters
 
-- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap stage C guarantees (and stage D scales into metres). Each side builds up to the band's face and never into it. A side that isn't space builds nothing, so a space–mass or space–outside wall is only the space half of the band.
+- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap distance resolution guarantees (and absolute scale converts to metres). Each side builds up to the band's face and never into it. A side that isn't space builds nothing, so a space–mass or space–outside wall is only the space half of the band.
 - **Rims:** the strip between a space claim and its floor is its rim. Wall bodies take the rim along their junctions, as far as the floor reaches. Corners take the rest. So walls end at the feet of the floor's corners, and walls plus posts partition the rims: no overlap, and a closed room-side shell, by construction.
 - **Short junctions:** a junction with no rim left between its corners is absorbed by them. Meeting points around one floor corner form one corner, so short junctions and sliver gaps become one fattened corner.
 - **Opening (connected junction):** at the point of the junction nearest the straight line between the two nodes, with width `w` and height `h`. Each side's module must reach the opening from inside its claim, whether it fills the claim with a room or runs a corridor to it.
@@ -190,7 +190,7 @@ Prefabs are never cut. A connected junction needs an opening, so modules must ch
 - **Corner:** a post filling the corner's rim. Its contract shape is the rim pieces and where the arriving walls end; an expressed alternative (a pillar) would fill or cover the same rim differently. In acute claim corners too sharp to hold floor, the post becomes a long wedge of solid.
 - **Vertical:** the floor is at 0 with one ceiling height everywhere, but heights are carried per side so that differences stay expressible ([Verticality](#verticality-deferred-not-blocked)).
 - **Gaps are poché:** servant mass by default. Allocation can later turn a gap into a niche, a column, a stair or a secret.
-- **Before allocation (F)**, every node claim presents space, gaps are mass, and the outside is outside. That gives packed rooms with walls, an opening on every connection and posts at corners, which is enough for baseline modules. Allocation later changes roles, not the mechanism.
+- **Before allocation**, every node claim presents space, gaps are mass, and the outside is outside. That gives packed rooms with walls, an opening on every connection and posts at corners, which is enough for baseline modules. Allocation later changes roles, not the mechanism.
 
 ### Passes and tiers
 
@@ -224,7 +224,7 @@ Realization works from boundaries and junctions, never by sampling a claim's int
 Horizontal layout is primary. People walk far more than they climb or fly. Height variation comes later, and room over room after that if practical. Today's paradigms must not block either:
 
 1. **Topology concepts don't assume 2D.** Claims, junctions between two claims and junctions among several are cell-complex ideas. Today's version is 2D cells extruded upward, but nothing is named or shaped around "polygon" or "line".
-2. **Claims carry a vertical extent**, even while every extent is the same. "Floor at z = 0" and "one height per claim" may be properties of the baseline, never invariants of the model. Stage E's claims are planar regions, each covering the whole vertical column (an unbounded extent); the stage that introduces heights makes the extent explicit.
+2. **Claims carry a vertical extent**, even while every extent is the same. "Floor at z = 0" and "one height per claim" may be properties of the baseline, never invariants of the model. Ownership's claims are planar regions, each covering the whole vertical column (an unbounded extent); the stage that introduces heights makes the extent explicit.
 3. **Floors and ceilings are junctions too.** A room's ceiling is its junction with what is above it, today always mass or the outside. Room over room then needs no new concept: the claim above is a room, and the junction between them is realized as a slab. "A higher sector is a wall" and "a room above is a ceiling" are the same mechanism, sideways and vertical.
 4. **Horizontal junction kinds stay expressible:** slabs, openings in floors, stairwells.
 5. **RSP's planar directions** are fine for now, as long as nothing downstream depends on them beyond the stages that state that assumption.
@@ -255,14 +255,14 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI takes 
   - That requires telling *adjacent* apart from *connected*: today a constraint is always a traversable connection ([rsp.md](rsp.md#angle-model-2d)).
   - The ternary central triangle may become an explicit node.
 - **Tiers:** how a design states them, and whether they may differ between branches.
-- **Baseline numbers:** in metres since stage D (band 0.8, opening 2.4 by 3, ceiling 4, floor slab 0.4, at a 4 m gap). Which sizes stay fixed and which follow the gap is for the first fixed-size element to decide.
+- **Baseline numbers:** in metres since absolute scale (band 0.8, opening 2.4 by 3, ceiling 4, floor slab 0.4, at a 4 m gap). Which sizes stay fixed and which follow the gap is for the first fixed-size element to decide.
 - **Cover forms:** the baseline cover is the whole band at the thickest side's value; a richer vocabulary (trim, reveal) is still to design.
 - **Acute corners:** claim corners too sharp to hold floor become long solid wedges. Baseline modules or allocation may want to treat them.
 - **Choosing among alternatives:** how owners weigh context, patterns and variation.
 - **Space allocation** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)): what each node and edge becomes, now framed as which features and junction kinds they emit.
 - **A predefined world shape** driving the graph from the design level.
 - **Build order:**
-  1. convex world and nested claims (stage E) — built;
+  1. convex world and nested claims (ownership) — built;
   2. junction features with baseline kinds:
      - topology (junctions, meeting points, connections, nesting) — built ([rsp.md](rsp.md#junctions));
      - cases, articulations and their baseline — built ([rsp.md](rsp.md#articulation-baseline); [task 0005](../tasks/0005-rsp-junction-baseline.md));

@@ -1,5 +1,5 @@
-//! Stage D: absolute scale (`docs/rsp-flow.md`). Stages A–C are relative; D turns their
-//! placement into metres once, so every later stage works in metres with no scale to pass.
+//! Absolute scale (`docs/rsp-flow.md`). Graph subdivision through distance resolution are relative;
+//! absolute scale turns their placement into metres once, so every later stage works in metres with no scale to pass.
 
 use crate::distances::RspPlacement;
 

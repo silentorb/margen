@@ -118,7 +118,7 @@ struct Run {
 	junctions: RspJunctions,
 }
 
-/// Stage D's default: 4 m between separated subtrees.
+/// The default gap with line-cut claims: 4 m between separated subtrees.
 const GAP: f64 = 4.0;
 
 /// The atom model's default gap: about two atoms between separated subtrees.
@@ -128,7 +128,7 @@ fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
 	run_mode(design, seed, false)
 }
 
-/// Stages A–E′ with line-cut claims, or with atoms.
+/// The stages through junctions with line-cut claims, or with atoms.
 fn run_mode(design: margen_rsp::RspGraph, seed: i32, atoms: bool) -> Run {
 	let mut dice = Dice::new(seed);
 	let history = subdivide_graph_fully(design, &mut dice, DEFAULT_LOOP_WEIGHT, &RspGraphSubdivisionConfig::default());

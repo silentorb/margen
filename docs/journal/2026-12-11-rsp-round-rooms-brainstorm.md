@@ -355,4 +355,4 @@ The atoms are hex-like without a grid, with no rows or shared orientation, and s
 
 ## Outcome
 
-The maps were approved, and the atom model was built as stage E's default the same day ([task 0008](../../tasks/0008-rsp-atoms.md), [rsp.md](../rsp.md#atoms-stage-e)): hierarchy-seeded atoms without a lattice, room clusters, routes, and ownership by level. Line-cut claims stay selectable. Next is space allocation (F), where the patterns that fill owned space live.
+The maps were approved, and the atom model was built as stage E's default the same day ([task 0008](../../tasks/0008-rsp-atoms.md), [rsp.md](../rsp.md#atoms)): hierarchy-seeded atoms without a lattice, room clusters, routes, and ownership by level. Line-cut claims stay selectable. Next is space allocation (F), where the patterns that fill owned space live.

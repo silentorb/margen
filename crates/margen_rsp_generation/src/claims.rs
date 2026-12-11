@@ -1,15 +1,15 @@
-//! Claims (flow stage E, `docs/rsp-flow.md`; design in `docs/rsp-realization.md`).
+//! Claims, line-cut ownership (`docs/rsp-flow.md`; design in `docs/rsp-realization.md`).
 //!
 //! Who owns which space. The world is one convex region around the layout, and every node of
 //! every level owns a convex claim inside it: the design claims cover the world, and each
 //! split's children (plus, for a ternary split whose lines leave one, a central gap claim)
 //! cover their parent's claim exactly. Claims are ownership and topology, not final shape.
 //!
-//! Everything is derived from stages A–C in relative units; there are no decisions and no
+//! Everything is derived from graph subdivision through distance resolution, in relative units; there are no decisions and no
 //! randomness. Small steps:
 //! 1. [`world_outline`]: hull of the leaves, each widened by a margin.
-//! 2. [`separation_lines`]: every separation becomes a line midway across the gap stage C
-//!    keeps between its two subtrees.
+//! 2. [`separation_lines`]: every separation becomes a line midway across the gap that distance
+//!    resolution keeps between its two subtrees.
 //! 3. [`derive_claims`]: top-down, each claim is its parent's cut by its lines; ternary gaps
 //!    become claims of their split.
 
@@ -72,7 +72,7 @@ pub struct RspSeparationLine {
 	pub offset: f64,
 }
 
-/// Stage E output.
+/// Ownership output.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspClaims {
 	/// The convex world every claim lies in.
@@ -203,7 +203,7 @@ fn subtree_leaves(
 	leaves
 }
 
-/// Step 2: each separation as a line midway between its two subtrees. Stage C keeps at least
+/// Step 2: each separation as a line midway between its two subtrees. Distance resolution keeps at least
 /// `gap` between them, so every leaf ends up at least `gap / 2` from each line it is
 /// separated by.
 pub fn separation_lines(
@@ -296,7 +296,7 @@ fn split_claims(
 	(claims, gap_region)
 }
 
-/// Stage E: the world, its lines and the claims of every node of every level, plus the gap
+/// Ownership: the world, its lines and the claims of every node of every level, plus the gap
 /// claims of ternary splits. `gap` is the placement's; the world margin is `gap / 2`.
 pub fn derive_claims(history: &RspGraphHistory, separations: &[RspSeparation], placement: &RspPlacement) -> RspClaims {
 	let gap = placement.gap;

@@ -33,7 +33,7 @@ Articulation ([task 0005](0005-rsp-junction-baseline.md)) gives forms and contra
 
 ## Notes
 
-- 2026-12-10: Decided: the playable 3D scene now; the module mechanism real but minimal; the threshold belongs to the junction's articulation; 4 m per gap as a Godot-side `unit_scale` until stage D.
+- 2026-12-10: Decided: the playable 3D scene now; the module mechanism real but minimal; the threshold belongs to the junction's articulation; 4 m per gap as a Godot-side `unit_scale` until absolute scale.
 - 2026-12-10: Built ([rsp.md](../docs/rsp.md#baseline-modules-and-scene)). All 600 maps are valid. Rooms per map: median 14, max 311. Triangles per map: median 2 916, max 63 888, hidden faces included.
 - The previous flow's skinning (crate, doc and Godot node) was removed. Its ideas that still applied (closed solids, extrusion, closed-mesh checks) are in the new scene.
 - Open: how the block-out reads at human scale (acute-corner wedges, thick posts at sliver gaps, rooms about 1 gap across), to judge on the first walk; hidden-face culling.

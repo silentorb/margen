@@ -1,8 +1,8 @@
 # RSP generation flow
 
-RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Stages 0–C and E are built; the later stages are designed but not yet built.
+RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Design input through articulation and a baseline realization are built; space allocation, sizing and footprints are designed but not yet built.
 
-Detail on each built stage lives in [rsp.md](rsp.md). The direction for everything after C (ownership, features, junctions and output) is in [rsp-realization.md](rsp-realization.md). The flow was agreed in [task 0004](../tasks/0004-rsp-target-flow.md) and replaced the [previous flow](#previous-flow-removed).
+Detail on each built stage lives in [rsp.md](rsp.md). The direction for everything after distance resolution (ownership, features, junctions and output) is in [rsp-realization.md](rsp-realization.md). The flow was agreed in [task 0004](../tasks/0004-rsp-target-flow.md) and replaced the [previous flow](#previous-flow-removed).
 
 ## Principles
 
@@ -17,26 +17,37 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 
 ## Data models and transitions
 
-| # | Stage | Model | Introduces | Randomness | Status |
+Stages are named, never numbered or lettered in prose: the flow is meant to change as margen grows, with stages added, merged, split and moved. The **Order** column is only their current position, not an identity, so don't cite it elsewhere.
+
+| Order | Stage | Model | Introduces | Randomness | Status |
 |---|---|---|---|---|---|
-| 0 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated | Built |
-| A | Graph subdivision (`subdivide_graph_fully`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form and rotation): every edge has a frozen direction; the orientation range is one constant (`angle_tolerance`) for now | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; form-pool shuffle (choosing forms by context is still to come) | Built |
-| B | Separation constraints (`derive_separations`; secondary) | `RspSeparation` per design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); the minimum gap is set in C | Sidedness / abstract cells | — | Built |
-| C | Distance resolution (`resolve_distances`; forces rule) | `RspPlacement`: a position for every node in relative units, plus each split's spacing | Relative distance | — | Built |
-| D | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 4), applied once | — | Built ([rsp.md](rsp.md#absolute-scale-stage-d)) |
-| E | Ownership: atoms (default) or line-cut claims | **Atoms:** the world divided into convex atoms grown from the hierarchy, each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open. **Claims:** nested convex claims cut by separation lines within C's gaps. Both in the `RspClaims` shape ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | Atoms: bounded (seeding and filling, from the generation dice); claims: — | Built (`derive_atoms`, [rsp.md](rsp.md#atoms-stage-e); `derive_claims`, [rsp.md](rsp.md#claims-stage-e)) |
-| E′ | Junction topology | Per level: junctions where two owners (claims, or the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
-| E″ | Articulation | Per side: roles and capabilities; per junction of every level: case, owner and articulation, chosen top-down; final level: forms (walls, posts, lintels, cover forms) and contracts (floors, openings) ([rsp-realization.md](rsp-realization.md#articulation)) | What happens where owners meet | — (choices are deterministic until alternatives exist) | Built, baseline only (`articulate`, [rsp.md](rsp.md#articulation-baseline)) |
-| F | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
-| G | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
-| H | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
-| I–K | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
+| 1 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated | Built |
+| 2 | Graph subdivision (`subdivide_graph_fully`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form and rotation): every edge has a frozen direction; the orientation range is one constant (`angle_tolerance`) for now | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge | Bounded pattern orientation jitter; form-pool shuffle (choosing forms by context is still to come) | Built |
+| 3 | Separation constraints (`derive_separations`; secondary) | `RspSeparation` per design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); the minimum gap is set in distance resolution | Sidedness / abstract cells | — | Built |
+| 4 | Distance resolution (`resolve_distances`; forces rule) | `RspPlacement`: a position for every node in relative units, plus each split's spacing | Relative distance | — | Built |
+| 5 | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 4), applied once | — | Built ([rsp.md](rsp.md#absolute-scale)) |
+| 6 | Ownership: atoms (default) or line-cut claims | **Atoms:** the world divided into convex atoms grown from the hierarchy, each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open. **Claims:** nested convex claims cut by separation lines within distance resolution's gaps. Both in the `RspClaims` shape ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | Atoms: bounded (seeding and filling, from the generation dice); claims: — | Built (`derive_atoms`, [rsp.md](rsp.md#atoms); `derive_claims`, [rsp.md](rsp.md#claims)) |
+| 7 | Junction topology | Per level: junctions where two owners (claims, or the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
+| 8 | Articulation | Per side: roles and capabilities; per junction of every level: case, owner and articulation, chosen top-down; final level: forms (walls, posts, lintels, cover forms) and contracts (floors, openings) ([rsp-realization.md](rsp-realization.md#articulation)) | What happens where owners meet | — (choices are deterministic until alternatives exist) | Built, baseline only (`articulate`, [rsp.md](rsp.md#articulation-baseline)) |
+| 9 | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
+| 10 | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
+| 11 | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
+| 12 | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
 
 ```text
-design ─A (× levels)→ RspGraphHistory ─B→ RspSeparation[] ─C→ RspPlacement ─D→ RspPlacement (metres) ─E (atoms or claims)→ RspClaims ─E′→ RspJunctions ─E″→ RspArticulation ─I–K→ RspScene ─→ C ABI (MargenRspGraph) → host
+design input
+  ─graph subdivision (× levels)→ RspGraphHistory
+  ─separations→ RspSeparation[]
+  ─distance resolution→ RspPlacement
+  ─absolute scale→ RspPlacement (metres)
+  ─ownership (atoms or claims)→ RspClaims
+  ─junctions→ RspJunctions
+  ─articulation→ RspArticulation
+  ─realization→ RspScene
+  ─→ C ABI (MargenRspGraph) → host
 ```
 
-Stage A, in small steps per pass:
+Graph subdivision, in small steps per pass:
 1. Choose a pattern (form); for now from per-level pools, later from context.
 2. Orient it from the inherited edge directions, plus bounded jitter.
 3. Assign each inherited edge to the child on its side of the pattern.
@@ -44,25 +55,25 @@ Stage A, in small steps per pass:
 
 No geometry is involved.
 
-Stage B derives every separation from A:
+Separations derive every separation from graph subdivision:
 - **Within a pattern:** one per pair of children, including non-connected siblings such as Ternary Open's missing side.
 - **Inherited:** once two coarse nodes are separated ("A's subtree lies west of B's"), every pair of their descendants inherits that separation. Coarse shape is therefore fixed by construction.
 - **Consistent with connections:** the edge between two nodes always shares its angle with the separation made where their ancestry parted.
 
-Stage C resolves the forces rule by hierarchical compaction:
+Distance resolution resolves the forces rule by hierarchical compaction:
 - **Objective:** connected nodes as close as possible.
 - **Constraints:** orientation ranges (cone conditions) and separations (half-plane conditions with gaps).
-- **Well-posed:** with sides fixed by A and B, every condition is linear in each split's spacing, so each spacing has a closed-form minimum. No search, no iteration, always feasible.
+- **Well-posed:** with sides fixed by graph subdivision and separations, every condition is linear in each split's spacing, so each spacing has a closed-form minimum. No search, no iteration, always feasible.
 - **Order:** coarse levels resolve their spacing from their already-laid-out children, then positions are placed top-down.
 
 This mirrors compaction in graph drawing's topology → shape → metrics pipeline.
 
-Entry point: `margen_generate_rsp_graph` runs 0 → C and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (marloth `scenes/rsp_graph_debug.tscn`) draws any level and colours each edge by how far its drawn direction is from its intended one.
+Entry point: `margen_generate_rsp_graph` runs design input through distance resolution and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (CompuQuest's `scenes/rsp_graph_debug.tscn`) draws any level and colours each edge by how far its drawn direction is from its intended one.
 
 ## Open questions
 
 - How is each edge's orientation tolerance set? For now it is one constant (`angle_tolerance`, 20°); per-edge tolerance is open.
-- How should designs of more than two nodes be resolved? Stage C supports one or two design nodes for now.
+- How should designs of more than two nodes be resolved? Distance resolution supports one or two design nodes for now.
 - Each split's spacing is minimal, but children sit only at their pattern directions: the closest layout per pattern, not a global optimum. A global convex solve remains a possible refinement.
 - 3D and elevation remain out of scope.
 
@@ -70,9 +81,9 @@ Entry point: `margen_generate_rsp_graph` runs 0 → C and exports every level's 
 
 Each is a later task.
 
-1. **F / G:** space allocation and sizing ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
-2. **H:** constructive footprint fit at a fixed scale.
-3. **I–K:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
+1. **Space allocation and sizing** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
+2. **Footprints:** constructive fit at a fixed scale.
+3. **Realization:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
 
 ## Previous flow (removed)
 
@@ -87,12 +98,12 @@ seed ─1→ RspLayer ─2 (× levels)→ RspHistory ─3→ RspLayout ─4→ r
 - **4–5, floor-plan fit:** rooms re-centred on their cells' inscribed circles, then rooms and pathways fitted into the cells with margins by a scale search.
 - **6–8:** skinner assignment, meshing and the C ABI.
 
-Why it was replaced ([journal review](journal/2026-12-06-rsp-guideline-review.md)): the cells only *seemed* to resolve the graph, because the constraints were read back from random geometry; and relaxation, the solver of the forces rule, had no guarantee and fought the clamps. The rule itself survives as stage C.
+Why it was replaced ([journal review](journal/2026-12-06-rsp-guideline-review.md)): the cells only *seemed* to resolve the graph, because the constraints were read back from random geometry; and relaxation, the solver of the forces rule, had no guarantee and fought the clamps. The rule itself survives as distance resolution.
 
 | Previous | Now |
 |---|---|
-| 1 seed cell | One kind of design input (0) |
-| 2 cell subdivision | A (graph subdivision), B (separations) and C (distances); E derives the polygons (atoms, or line-cut claims) |
-| 3 metric layout, 4 re-centring | C, then D. No relaxation, clamp, clearance scale-up or re-centring |
-| 5 floor-plan fit | To become F (space allocation, including composites), G (sizing; radii no longer in subdivision) and H (constructive fit at a fixed scale) |
-| 6–8 skinning, C ABI | Graph ABI replaced (`margen_generate_rsp_graph`); skinning replaced by realization (I–K), and its crate removed (last at `9ccd9a7`) |
+| 1 seed cell | One kind of design input |
+| 2 cell subdivision | Graph subdivision, separations and distance resolution; ownership derives the polygons (atoms, or line-cut claims) |
+| 3 metric layout, 4 re-centring | Distance resolution, then absolute scale. No relaxation, clamp, clearance scale-up or re-centring |
+| 5 floor-plan fit | To become space allocation (including composites), sizing (radii no longer in subdivision) and footprints (constructive fit at a fixed scale) |
+| 6–8 skinning, C ABI | Graph ABI replaced (`margen_generate_rsp_graph`); skinning replaced by realization, and its crate removed (last at `9ccd9a7`) |

@@ -1,4 +1,4 @@
-//! Atoms (flow stage E, the default approach; design in `docs/rsp-realization.md`, Convex
+//! Atoms (ownership's default approach, `docs/rsp-flow.md`; design in `docs/rsp-realization.md`, Convex
 //! atoms, composite shapes).
 //!
 //! The world is divided into small convex **atoms** grown from the hierarchy, and every atom
@@ -306,7 +306,7 @@ fn drop_tiny_edges(cell: &mut (RspRegion, Vec<RspEdgeSource>), tolerance: f64) {
 	}
 }
 
-/// Stage E (atoms): divide the world into atoms owned by the hierarchy. Reads the final graph's
+/// Ownership (atoms): divide the world into atoms owned by the hierarchy. Reads the final graph's
 /// nodes (rooms) and connections, and the placement in metres.
 pub fn derive_atoms(
 	history: &RspGraphHistory,

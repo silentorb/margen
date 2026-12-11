@@ -1,4 +1,4 @@
-//! Distance resolution (target flow stage C, `docs/rsp-flow.md`).
+//! Distance resolution (`docs/rsp-flow.md`).
 //!
 //! The forces rule: connected nodes sit as close as they can be, and stretch only as far
 //! as the constraints require. Solved by **hierarchical compaction**: bottom-up, each split
@@ -32,7 +32,7 @@ impl Default for RspDistanceConfig {
 	}
 }
 
-/// Stage C output.
+/// Distance resolution output.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspPlacement {
 	/// Every node in the history. Leaves sit at their point; a split node is the anchor
@@ -43,12 +43,12 @@ pub struct RspPlacement {
 	pub spacings: BTreeMap<RspNodeId, f64>,
 	/// Spacing between the two design nodes (0 for a single design node).
 	pub design_spacing: f64,
-	/// The gap the placement keeps between the two sides of every separation: stage C's
-	/// (relative, usually 1), or metres after stage D ([`crate::apply_absolute_scale`]).
+	/// The gap the placement keeps between the two sides of every separation: distance resolution's
+	/// (relative, usually 1), or metres after absolute scale ([`crate::apply_absolute_scale`]).
 	pub gap: f64,
 }
 
-/// An input stage C cannot resolve.
+/// An input distance resolution cannot resolve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RspDistanceError {
 	/// Only designs of one or two nodes are supported yet.
@@ -237,7 +237,7 @@ pub fn place_from_spacings(
 	positions
 }
 
-/// Stage C: resolve the forces rule by hierarchical compaction.
+/// Distance resolution: resolve the forces rule by hierarchical compaction.
 pub fn resolve_distances(
 	history: &RspGraphHistory,
 	separations: &[RspSeparation],

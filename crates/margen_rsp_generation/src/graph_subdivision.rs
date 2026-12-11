@@ -1,4 +1,4 @@
-//! Graph subdivision (target flow stages 0 and A, `docs/rsp-flow.md`).
+//! Design input and graph subdivision (`docs/rsp-flow.md`).
 //!
 //! Zooms a design graph in, one level per pass, without any geometry. Every edge's
 //! angle is its **intended** direction: frozen when the edge is created and inherited
@@ -42,7 +42,7 @@ pub struct RspPattern {
 	pub sibling_edges: Vec<(usize, usize)>,
 }
 
-/// Stage 0: one node at `level` and no edges (the current flow's seed, as a graph).
+/// Design input: one node at `level` and no edges (the current flow's seed, as a graph).
 pub fn single_node_design(level: i32) -> RspGraph {
 	let id = RspNodeId(0);
 	RspGraph {
@@ -55,7 +55,7 @@ pub fn single_node_design(level: i32) -> RspGraph {
 	}
 }
 
-/// Stage 0: the start (node 0) and the end (node 1) of a level, both at `level`, with the
+/// Design input: the start (node 0) and the end (node 1) of a level, both at `level`, with the
 /// end lying east of the start.
 pub fn start_end_design(level: i32) -> RspGraph {
 	let level = level.max(0);
@@ -292,7 +292,7 @@ pub fn split_graph_node(
 	}
 }
 
-/// Stage A output: one graph per pass (the design first) and the splits of each pass.
+/// Graph subdivision output: one graph per pass (the design first) and the splits of each pass.
 /// `splits[k]` (by parent) turns `graphs[k]` into `graphs[k + 1]`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspGraphHistory {

@@ -1,7 +1,7 @@
-//! Separation constraints (target flow stage B, `docs/rsp-flow.md`).
+//! Separation constraints (`docs/rsp-flow.md`).
 //!
 //! Secondary constraints that keep nodes apart, derived entirely from graph subdivision
-//! (stage A). Each split records one separation per pair of its children, along the
+//! (graph subdivision). Each split records one separation per pair of its children, along the
 //! pattern line between them, and it applies to their whole subtrees: a relative BSP
 //! tree. Any two nodes are separated by the record made where their ancestry parted.
 
@@ -94,7 +94,7 @@ pub fn split_separations(history: &RspGraphHistory) -> Vec<RspSeparation> {
 	separations
 }
 
-/// Stage B: design separations followed by split separations.
+/// Separations: design separations followed by split separations.
 pub fn derive_separations(
 	history: &RspGraphHistory,
 ) -> Result<Vec<RspSeparation>, RspSeparationError> {

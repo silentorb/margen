@@ -17,7 +17,7 @@ Decide which junction kinds exist, and the shared parameters each kind's baselin
 ## Context
 
 Junction topology is built ([rsp.md](../docs/rsp.md#junctions)): every level's junctions between two owners (node claims, gap claims or the outside), their meeting points, the final constraint each connection realizes, and parents one level up. What a junction *becomes* depends on what its owners are:
-- walkable space, mass or an open drop, which is space allocation (stage F, [task 0003](0003-rsp-modular-space-between-nodes.md));
+- walkable space, mass or an open drop, which is space allocation ([task 0003](0003-rsp-modular-space-between-nodes.md));
 - whether a graph edge crosses it (a connection, so an opening) or not (plain adjacency).
 
 Measurements to design against (seeds 0–49, both designs, depths 0–5): 5.5 % of final junctions are shorter than `gap / 20` (gap slivers), and the shortest connection is 0.46 gap.
@@ -32,7 +32,7 @@ Measurements to design against (seeds 0–49, both designs, depths 0–5): 5.5 %
 
 Answered on 2026-12-10 (see Notes) except:
 - How a design states tiers, and whether they may differ between branches.
-- Baseline numbers: defaults chosen (band 0.2, opening 0.6, ceiling 1, opening height 0.75, in gap units); revisit at stage D.
+- Baseline numbers: defaults chosen (band 0.2, opening 0.6, ceiling 1, opening height 0.75, in gap units); revisit at absolute scale.
 - The cover-form vocabulary: the baseline cover is the whole band, at the thickest side's value; trims and reveals are still to design.
 
 ## Done when

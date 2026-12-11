@@ -87,6 +87,6 @@ cargo build -p margen_ffi --release
 - [docs/coordinates.md](docs/coordinates.md) — right-handed Z-up contract and host maps
 - [docs/surfacing.md](docs/surfacing.md) — face IR through `RenderFace`
 - [docs/population.md](docs/population.md) — placeables and actor placements
-- [docs/rsp-realization.md](docs/rsp-realization.md) — design direction (not built) for RSP after stage C: owned convex claims, feature modules, junctions with baseline and consensus alternatives
+- [docs/rsp-realization.md](docs/rsp-realization.md) — design direction (not built) for RSP after distance resolution: owned convex claims, feature modules, junctions with baseline and consensus alternatives
 - mythic-rs [docs/overview.md](../mythic-rs/docs/overview.md) — Mythic crates and UE plugin scope
 - [docs/cpp-style.md](docs/cpp-style.md) — archived C++ pointer
