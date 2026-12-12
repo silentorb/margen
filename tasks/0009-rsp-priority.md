@@ -33,4 +33,4 @@ The [priority and density brainstorm](../docs/journal/2026-12-11-rsp-priority-de
 
 ## Notes
 
-- 2026-12-12: line-cut claims keep every edge strict (`without_bending`): with bending, 5% of depth-4 and 23% of depth-5 maps had connected rooms whose claims didn't touch. Atoms fail on about 1–2% of depth-5 maps (`NoPassage`) after drops; none at depths 0–4. Accepted for now (the realization sweep allows at most 2 at depth 5); the fix is [task 0010](0010-rsp-atom-routes-after-drops.md).
+- 2026-12-12: line-cut claims keep every edge strict (`without_bending`): with bending, 5% of depth-4 and 23% of depth-5 maps had connected rooms whose claims didn't touch. Atoms fail on about 1–2% of depth-5 maps (`NoPassage`) after drops; none at depths 0–4. Accepted for now (the realization sweep allows at most 2 at depth 5); the fix is [task 0010](0010-rsp-passages-by-construction.md).

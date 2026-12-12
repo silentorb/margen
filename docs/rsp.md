@@ -169,7 +169,7 @@ Whether a drop shrinks the spacing is found by resolving again without the node:
 | 4 | 1 136 / 81% | 401 / 59% | 6.6 of 86 | 46° | 0 of 50 |
 | 5 | 3 512 / 93% | 883 / 78% | 13.6 of 243 | 51° | 1 of 50 |
 
-Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design). The failures are atoms finding no door-wide route for a connection (`NoPassage`) after drops at depth 5 (2 of 100 maps in the realization sweep, which accepts at most 2 there); depths 0–4 have none. Generation reports them as failures, and [task 0010](../tasks/0010-rsp-atom-routes-after-drops.md) is the fix.
+Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design). The failures are atoms finding no door-wide route for a connection (`NoPassage`) after drops at depth 5 (2 of 100 maps in the realization sweep, which accepts at most 2 there); depths 0–4 have none. Generation reports them as failures, and [task 0010](../tasks/0010-rsp-passages-by-construction.md) is the fix.
 
 **Line-cut claims** keep every edge strict (`without_bending`): bent edges can leave connected rooms whose claims don't touch. Drops still apply.
 
