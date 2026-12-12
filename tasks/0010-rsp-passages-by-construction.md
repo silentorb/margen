@@ -9,6 +9,7 @@ related:
   - docs/rsp-flow.md
   - docs/abstract-to-concrete.md
   - tasks/0009-rsp-priority.md
+  - docs/journal/2026-12-12-rsp-passages-brainstorm.md
   - docs/journal/2026-12-12-rsp-decision-queue-brainstorm.md
 ---
 
@@ -39,4 +40,4 @@ Directions to brainstorm, not exclusive:
 ## Notes
 
 - 2026-12-12: tuning the room rings was tried and abandoned. Failed depth-5 maps (of 100): ring facing the first connection (committed) 2; an atom facing every connection 8; ring facing the nearest connection 7. Results swing both ways with small seeding changes: passages succeed by luck. In both committed failures the rooms were neighbours sharing only walls of 2.4–2.8 m (the door span is 3.2 m), and the only other way between them was through other rooms.
-- 2026-12-12: paused. The layout already keeps connections planar with a clear corridor (no other room within 0.87 gaps of a connection's line), and a "reserve, then fill" model was proposed. The flow itself is now under review as a queue of decisions ordered by priority ([journal](../docs/journal/2026-12-12-rsp-decision-queue-brainstorm.md)), where passages would be one kind of decision. Resume once that direction is settled.
+- 2026-12-12: paused. The layout already keeps connections planar with a clear corridor (no other room within 0.87 gaps of a connection's line), and a "reserve, then fill" model was proposed ([passages journal](../docs/journal/2026-12-12-rsp-passages-brainstorm.md)). The flow itself is now under review as a queue of decisions ordered by priority ([decision queue journal](../docs/journal/2026-12-12-rsp-decision-queue-brainstorm.md)), where passages would be one kind of decision. Resume once that direction is settled.
