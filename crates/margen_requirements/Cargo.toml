@@ -1,0 +1,10 @@
+[package]
+name = "margen_requirements"
+version = "0.1.0"
+edition = "2021"
+description = "Prototype: worlds generated from a seed and prioritized requirements through a queue of locked decisions"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+margen_rsp = { path = "../margen_rsp" }
+mythic_dice = { workspace = true }

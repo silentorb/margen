@@ -1,0 +1,38 @@
+---
+id: 11
+title: Prototype worlds generated from requirements, with a traceable ladder of design steps
+status: in-progress
+area: requirements-prototype
+created: 2026-12-12
+related:
+  - docs/requirements-prototype.md
+  - docs/journal/2026-12-12-rsp-decision-queue-brainstorm.md
+  - docs/journal/2026-12-12-rsp-requirements-ladder-brainstorm.md
+---
+
+## Goal
+
+Test the new direction at its most basic layout: a world defined by prioritized requirements (the problem), met by patterns (the solution) through a queue of locked decisions. The design of the generator grows from one room by single steps, recorded as a traceable ladder.
+
+## Context
+
+The RSP flow is a pipeline of uniform stages, so priority can't cut across stages or levels ([decision queue brainstorm](../docs/journal/2026-12-12-rsp-decision-queue-brainstorm.md)). The prototype (`margen_requirements`) is a fresh start, kept apart from the RSP flow, the C ABI and the games, and not compared with them.
+
+## Constraints
+
+- Constructive steps; trial and error only as inventoried provisional methods ([distilled-creativity.md](../docs/distilled-creativity.md), [fallbacks.md](../docs/fallbacks.md)).
+- Every ladder step adds one design goal to its parent.
+- Prototype terms (requirements, patterns) stay out of margen's other docs and code until the direction is proved.
+
+## Open questions
+
+- What comes next on the ladder: connection requirements, shapes, more rooms, or levels of detail (the gradual descent)?
+- How do decision kinds of different types order against each other once there is more than one level?
+
+## Done when
+
+- The first ladder (one room through a three-room loop) and the conflict scenarios pass, and their SVGs show sensible worlds. Further steps are new tasks or notes here.
+
+## Notes
+
+- 2026-12-12: first ladder built: one room → two rooms (→ north → sized → near) and → chain → loop, plus six conflict scenarios. All pass over seeds 0–23 with open aspects varying.
