@@ -83,9 +83,13 @@ pub fn split_separations(history: &RspGraphHistory) -> Vec<RspSeparation> {
 		for split in pass.values() {
 			let pattern = pattern_for(split.form);
 			for &(i, j) in &pattern.sibling_edges {
+				// A side whose child yield dropped has nothing left to separate.
+				let (Some(reference), Some(subject)) = (split.child_in_slot(i), split.child_in_slot(j)) else {
+					continue;
+				};
 				separations.push(RspSeparation {
-					reference: split.children[i],
-					subject: split.children[j],
+					reference,
+					subject,
 					angle: sibling_angle(&pattern, split.rotation, i, j) as RspAngle,
 				});
 			}
@@ -312,6 +316,7 @@ mod tests {
 	#[test]
 	fn design_inputs_must_be_separable() {
 		let empty = |graph: RspGraph| RspGraphHistory {
+			dropped: Vec::new(),
 			graphs: vec![graph],
 			splits: Vec::new(),
 		};

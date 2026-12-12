@@ -4,13 +4,17 @@
 //! as the constraints require. Solved by **hierarchical compaction**: bottom-up, each split
 //! places its children's subtrees at the pattern's directions, spaced by the smallest
 //! distance that satisfies the split's separations (with a gap) and keeps every edge that
-//! crosses the split within the angle tolerance. Each bound is closed-form; there is no
+//! crosses the split within its angle tolerance. Each bound is closed-form; there is no
 //! search. Positions are in relative units.
+//!
+//! **Orientation priority:** an edge's tolerance depends on its priority, the lower of its
+//! two endpoints' priorities: `angle_tolerance` at priority 1, widening linearly to
+//! `weak_angle_tolerance` at priority 0. Red routes keep strict directions; weak edges bend.
 
 use margen_rsp::{cross_point, dot_point, length_point, RspNodeId, RspPoint};
 use std::collections::BTreeMap;
 
-use crate::graph_subdivision::{pattern_for, wrap_angle, RspGraphHistory};
+use crate::graph_subdivision::{wrap_angle, RspGraphHistory};
 use crate::separations::{node_parents, parting_sides, RspSeparation};
 
 /// Parameters for [`resolve_distances`] (relative units).
@@ -18,18 +22,59 @@ use crate::separations::{node_parents, parting_sides, RspSeparation};
 pub struct RspDistanceConfig {
 	/// Minimum distance between the two sides of every separation.
 	pub gap: f64,
-	/// Largest deviation (radians) of any edge from its intended direction; must lie in
-	/// `(0, π/2)`.
+	/// Largest deviation (radians) of a priority-1 edge from its intended direction; must
+	/// lie in `(0, π/2)`.
 	pub angle_tolerance: f64,
+	/// Largest deviation (radians) of a priority-0 edge; must lie in `[angle_tolerance, π/2)`.
+	pub weak_angle_tolerance: f64,
 }
+
+/// Default [`RspDistanceConfig::weak_angle_tolerance`] (60°).
+pub const DEFAULT_WEAK_ANGLE_TOLERANCE: f64 = std::f64::consts::FRAC_PI_3;
 
 impl Default for RspDistanceConfig {
 	fn default() -> Self {
 		Self {
 			gap: 1.0,
 			angle_tolerance: 20.0_f64.to_radians(),
+			weak_angle_tolerance: DEFAULT_WEAK_ANGLE_TOLERANCE,
 		}
 	}
+}
+
+impl RspDistanceConfig {
+	/// Tolerance of an edge of `priority`: `angle_tolerance` at 1, `weak_angle_tolerance` at 0.
+	pub fn edge_tolerance(&self, priority: f32) -> f64 {
+		let weakness = 1.0 - f64::from(priority.clamp(0.0, 1.0));
+		self.angle_tolerance + weakness * (self.weak_angle_tolerance - self.angle_tolerance)
+	}
+
+	/// This config with no bending: every edge keeps `angle_tolerance`, whatever its
+	/// priority. Line-cut claims need it, since they only join rooms whose edges keep close
+	/// to their directions; priority still decides what yields.
+	pub fn without_bending(self) -> Self {
+		Self {
+			weak_angle_tolerance: self.angle_tolerance,
+			..self
+		}
+	}
+
+	fn is_valid(&self) -> bool {
+		let positive = |v: f64| v.is_finite() && v > 0.0;
+		let half_pi = std::f64::consts::FRAC_PI_2;
+		positive(self.gap)
+			&& positive(self.angle_tolerance)
+			&& self.angle_tolerance < half_pi
+			&& self.weak_angle_tolerance.is_finite()
+			&& self.weak_angle_tolerance >= self.angle_tolerance
+			&& self.weak_angle_tolerance < half_pi
+	}
+}
+
+/// Priority of an edge: the lower of its endpoints' (1 when an endpoint is unknown).
+pub fn edge_priority(graph: &margen_rsp::RspGraph, c: &margen_rsp::RspConstraint) -> f32 {
+	let of = |id: RspNodeId| graph.nodes.get(&id).map_or(1.0, |n| n.priority);
+	of(c.reference).min(of(c.subject))
 }
 
 /// Distance resolution output.
@@ -53,7 +98,7 @@ pub struct RspPlacement {
 pub enum RspDistanceError {
 	/// Only designs of one or two nodes are supported yet.
 	UnsupportedDesign { nodes: usize },
-	/// `angle_tolerance` or `gap` is not a positive finite number.
+	/// `gap` is not a positive finite number, or a tolerance is outside its range.
 	InvalidConfig,
 	/// Two siblings (or the two design nodes) have no separation.
 	MissingSeparation { reference: RspNodeId, subject: RspNodeId },
@@ -115,16 +160,37 @@ struct Member<'a> {
 	subtree: &'a Subtree,
 }
 
+/// What set a split's spacing: the spacing and the two leaves of the binding bound (the
+/// farthest-reaching leaves of a separation, or the endpoints of a crossing edge). `leaves`
+/// is empty when nothing pushes the members apart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RspBinding {
+	pub spacing: f64,
+	pub leaves: Vec<RspNodeId>,
+}
+
+impl RspBinding {
+	fn take(&mut self, value: f64, leaves: [RspNodeId; 2]) {
+		if value > self.spacing {
+			self.spacing = value;
+			self.leaves = leaves.to_vec();
+		}
+	}
+}
+
+/// A crossing edge as [`compact`] sees it: the sides it joins, its endpoints, the endpoint
+/// offset within the sides, its intended angle and the tangent of its tolerance.
+type CrossingInput = (RspNodeId, RspNodeId, RspNodeId, RspNodeId, RspPoint, f64, f64);
+
 /// Smallest spacing `s` at which members placed at `s · direction` satisfy every
-/// separation between them (with `gap`) and keep every crossing edge within `tan_tolerance`.
+/// separation between them (with `gap`) and keep every crossing edge within its tolerance.
 fn compact(
 	members: &[Member],
 	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
-	crossings: &[(RspNodeId, RspNodeId, RspPoint, f64)],
+	crossings: &[CrossingInput],
 	gap: f64,
-	tan_tolerance: f64,
-) -> Result<f64, RspDistanceError> {
-	let mut spacing = 0.0f64;
+) -> Result<RspBinding, RspDistanceError> {
+	let mut binding = RspBinding::default();
 	// Separations: s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q.
 	for (i, a) in members.iter().enumerate() {
 		for b in &members[i + 1..] {
@@ -144,12 +210,13 @@ fn compact(
 			let reach = |subtree: &Subtree, sign: f64| {
 				subtree
 					.iter()
-					.map(|(_, p)| sign * dot_point(normal, *p))
-					.fold(f64::NEG_INFINITY, f64::max)
+					.map(|(id, p)| (sign * dot_point(normal, *p), *id))
+					.fold((f64::NEG_INFINITY, RspNodeId(0)), |best, x| if x.0 > best.0 { x } else { best })
 			};
 			let denominator = dot_point(normal, subject.direction - reference.direction);
-			let needed = gap + reach(reference.subtree, 1.0) + reach(subject.subtree, -1.0);
-			spacing = spacing.max(needed / denominator);
+			let (r, r_leaf) = reach(reference.subtree, 1.0);
+			let (t, t_leaf) = reach(subject.subtree, -1.0);
+			binding.take((gap + r + t) / denominator, [r_leaf, t_leaf]);
 		}
 	}
 	// Crossing edges: d = s·D + w within the tolerance of θ, as two linear bounds on s.
@@ -160,15 +227,15 @@ fn compact(
 			.map(|m| m.direction)
 			.expect("crossing edge side is a member")
 	};
-	for &(reference_side, subject_side, offset, angle) in crossings {
+	for &(reference_side, subject_side, reference, subject, offset, angle, tan) in crossings {
 		let along = unit(angle);
 		let d = direction_of(subject_side) - direction_of(reference_side);
 		let (a_par, a_perp) = (dot_point(d, along), cross_point(along, d));
 		let (b_par, b_perp) = (dot_point(offset, along), cross_point(along, offset));
-		spacing = spacing.max((b_perp - tan_tolerance * b_par) / (tan_tolerance * a_par - a_perp));
-		spacing = spacing.max((-b_perp - tan_tolerance * b_par) / (tan_tolerance * a_par + a_perp));
+		binding.take((b_perp - tan * b_par) / (tan * a_par - a_perp), [reference, subject]);
+		binding.take((-b_perp - tan * b_par) / (tan * a_par + a_perp), [reference, subject]);
 	}
-	Ok(spacing)
+	Ok(binding)
 }
 
 /// Position of `leaf` within `subtree`.
@@ -213,7 +280,7 @@ fn design_directions(
 }
 
 /// Positions of every node from the spacings: design nodes first, then each split's
-/// children at `spacing · unit(rotation + offset_k)` from their parent's anchor.
+/// children at `spacing · unit(direction)` from their parent's anchor.
 pub fn place_from_spacings(
 	history: &RspGraphHistory,
 	design: &[(RspNodeId, RspPoint)],
@@ -227,10 +294,9 @@ pub fn place_from_spacings(
 	for pass in &history.splits {
 		for (parent, split) in pass {
 			let anchor = positions[parent];
-			let pattern = pattern_for(split.form);
-			for (child, offset) in split.children.iter().zip(&pattern.offsets) {
-				let spacing = spacings.get(parent).copied().unwrap_or(0.0);
-				positions.insert(*child, anchor + unit(split.rotation + offset) * spacing);
+			let spacing = spacings.get(parent).copied().unwrap_or(0.0);
+			for (child, direction) in split.child_directions() {
+				positions.insert(child, anchor + unit(direction) * spacing);
 			}
 		}
 	}
@@ -243,40 +309,49 @@ pub fn resolve_distances(
 	separations: &[RspSeparation],
 	config: &RspDistanceConfig,
 ) -> Result<RspPlacement, RspDistanceError> {
-	let valid = |v: f64| v.is_finite() && v > 0.0;
-	if !valid(config.gap) || !valid(config.angle_tolerance) || config.angle_tolerance >= std::f64::consts::FRAC_PI_2 {
+	resolve_with_bindings(history, separations, config).map(|(placement, _)| placement)
+}
+
+/// [`resolve_distances`], plus what bound each split's spacing (by parent; `None` for the
+/// design level).
+pub fn resolve_with_bindings(
+	history: &RspGraphHistory,
+	separations: &[RspSeparation],
+	config: &RspDistanceConfig,
+) -> Result<(RspPlacement, BTreeMap<Option<RspNodeId>, RspBinding>), RspDistanceError> {
+	if !config.is_valid() {
 		return Err(RspDistanceError::InvalidConfig);
 	}
-	let tan_tolerance = config.angle_tolerance.tan();
 	let by_pair: BTreeMap<(RspNodeId, RspNodeId), f64> = separations
 		.iter()
 		.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
 		.collect();
 	let design = design_directions(history, &by_pair)?;
 	let Some(last) = history.graphs.last() else {
-		return Ok(RspPlacement::default());
+		return Ok((RspPlacement::default(), BTreeMap::new()));
 	};
 
 	// Crossing edges grouped by the split (or design level) where they part, with the
-	// edge's endpoints and intended angle.
-	let mut crossings: BTreeMap<Option<RspNodeId>, Vec<(RspCrossingEdge, RspNodeId, RspNodeId, f64)>> =
-		BTreeMap::new();
+	// edge's endpoints, intended angle and the tangent of its tolerance.
+	type Crossing = (RspCrossingEdge, RspNodeId, RspNodeId, f64, f64);
+	let mut crossings: BTreeMap<Option<RspNodeId>, Vec<Crossing>> = BTreeMap::new();
 	for crossing in crossing_edges(history) {
 		let c = last.constraints[crossing.edge];
+		let tan = config.edge_tolerance(edge_priority(last, &c)).tan();
 		crossings
 			.entry(crossing.parent)
 			.or_default()
-			.push((crossing, c.reference, c.subject, f64::from(c.angle)));
+			.push((crossing, c.reference, c.subject, f64::from(c.angle), tan));
 	}
 	let crossing_inputs = |parent: Option<RspNodeId>, subtrees: &BTreeMap<RspNodeId, Subtree>| {
 		crossings
 			.get(&parent)
 			.map(|list| {
 				list.iter()
-					.map(|(crossing, reference, subject, angle)| {
+					.map(|(crossing, reference, subject, angle, tan)| {
 						let r = relative(&subtrees[&crossing.reference_side], *reference);
 						let t = relative(&subtrees[&crossing.subject_side], *subject);
-						(crossing.reference_side, crossing.subject_side, t - r, *angle)
+						(crossing.reference_side, crossing.subject_side, *reference, *subject, t - r, *angle, *tan)
 					})
 					.collect::<Vec<_>>()
 			})
@@ -290,15 +365,11 @@ pub fn resolve_distances(
 		.map(|id| (*id, vec![(*id, RspPoint::default())]))
 		.collect();
 	let mut spacings: BTreeMap<RspNodeId, f64> = BTreeMap::new();
+	let mut bindings: BTreeMap<Option<RspNodeId>, RspBinding> = BTreeMap::new();
 	for pass in history.splits.iter().rev() {
 		for (parent, split) in pass {
-			let pattern = pattern_for(split.form);
-			let directions: Vec<RspPoint> = pattern
-				.offsets
-				.iter()
-				.map(|offset| unit(split.rotation + offset))
-				.collect();
-			let spacing = {
+			let directions: Vec<RspPoint> = split.child_directions().map(|(_, d)| unit(d)).collect();
+			let binding = {
 				let members: Vec<Member> = split
 					.children
 					.iter()
@@ -309,14 +380,9 @@ pub fn resolve_distances(
 						subtree: &subtrees[id],
 					})
 					.collect();
-				compact(
-					&members,
-					&by_pair,
-					&crossing_inputs(Some(*parent), &subtrees),
-					config.gap,
-					tan_tolerance,
-				)?
+				compact(&members, &by_pair, &crossing_inputs(Some(*parent), &subtrees), config.gap)?
 			};
+			let spacing = binding.spacing;
 			let mut merged: Subtree = Vec::new();
 			for (child, direction) in split.children.iter().zip(&directions) {
 				let shift = *direction * spacing;
@@ -324,6 +390,7 @@ pub fn resolve_distances(
 			}
 			subtrees.insert(*parent, merged);
 			spacings.insert(*parent, spacing);
+			bindings.insert(Some(*parent), binding);
 		}
 	}
 
@@ -336,27 +403,26 @@ pub fn resolve_distances(
 				subtree: &subtrees[id],
 			})
 			.collect();
-		compact(
-			&members,
-			&by_pair,
-			&crossing_inputs(None, &subtrees),
-			config.gap,
-			tan_tolerance,
-		)?
+		let binding = compact(&members, &by_pair, &crossing_inputs(None, &subtrees), config.gap)?;
+		let spacing = binding.spacing;
+		bindings.insert(None, binding);
+		spacing
 	} else {
 		0.0
 	};
 
-	Ok(RspPlacement {
+	let placement = RspPlacement {
 		positions: place_from_spacings(history, &design, design_spacing, &spacings),
 		spacings,
 		design_spacing,
 		gap: config.gap,
-	})
+	};
+	Ok((placement, bindings))
 }
 
 /// Independent check of a placement: every separation holds on the final nodes with
-/// `gap`, and every final edge lies within `angle_tolerance` of its intended direction.
+/// `gap`, and every final edge lies within its own tolerance
+/// ([`RspDistanceConfig::edge_tolerance`]) of its intended direction.
 pub fn validate_placement(
 	history: &RspGraphHistory,
 	separations: &[RspSeparation],
@@ -410,7 +476,7 @@ pub fn validate_placement(
 			return Err(RspPlacementError::EdgeOutOfTolerance { edge });
 		}
 		let deviation = wrap_angle(d.y.atan2(d.x) - f64::from(c.angle)).abs();
-		if deviation > config.angle_tolerance + 1e-9 {
+		if deviation > config.edge_tolerance(edge_priority(last, c)) + 1e-9 {
 			return Err(RspPlacementError::EdgeOutOfTolerance { edge });
 		}
 	}
@@ -454,6 +520,7 @@ mod tests {
 		RspDistanceConfig {
 			gap: 1.0,
 			angle_tolerance,
+			..RspDistanceConfig::default()
 		}
 	}
 
@@ -540,10 +607,9 @@ mod tests {
 			let placement =
 				resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
 			for (parent, split) in history.splits.iter().flatten() {
-				let pattern = pattern_for(split.form);
-				for (child, offset) in split.children.iter().zip(&pattern.offsets) {
-					let d = placement.positions[child] - placement.positions[parent];
-					let deviation = wrap_angle(d.y.atan2(d.x) - (split.rotation + offset)).abs();
+				for (child, direction) in split.child_directions() {
+					let d = placement.positions[&child] - placement.positions[parent];
+					let deviation = wrap_angle(d.y.atan2(d.x) - direction).abs();
 					assert!(deviation < 1e-9, "{deviation}");
 				}
 			}
@@ -568,11 +634,9 @@ mod tests {
 			id: RspNodeId(2),
 			level: 0,
 			parent: None,
+			priority: 1.0,
 		});
-		let history = RspGraphHistory {
-			graphs: vec![design],
-			splits: Vec::new(),
-		};
+		let history = RspGraphHistory::from_design(design);
 		assert_eq!(
 			resolve_distances(&history, &[], &RspDistanceConfig::default()),
 			Err(RspDistanceError::UnsupportedDesign { nodes: 3 })
@@ -582,6 +646,8 @@ mod tests {
 		for bad in [
 			RspDistanceConfig { gap: 0.0, ..Default::default() },
 			RspDistanceConfig { angle_tolerance: 0.0, ..Default::default() },
+			RspDistanceConfig { weak_angle_tolerance: 0.1, ..Default::default() },
+			RspDistanceConfig { weak_angle_tolerance: 1.6, ..Default::default() },
 		] {
 			assert_eq!(resolve_distances(&ok, &separations, &bad), Err(RspDistanceError::InvalidConfig));
 		}
@@ -605,5 +671,31 @@ mod tests {
 			}
 		}
 		eprintln!("hierarchical compaction: mean edge length {:.2} gaps", total / count as f64);
+	}
+
+	#[test]
+	fn weak_edges_bend_further_and_strong_ones_do_not() {
+		let config = RspDistanceConfig::default();
+		assert_eq!(config.edge_tolerance(1.0), config.angle_tolerance);
+		assert!((config.edge_tolerance(0.0) - config.weak_angle_tolerance).abs() < 1e-12);
+		assert!((config.edge_tolerance(0.5) - 40.0_f64.to_radians()).abs() < 1e-12);
+		// With priorities below 1, some edges bend past the strict tolerance and none past their own.
+		let mut bent = false;
+		for history in cases() {
+			let separations = derive_separations(&history).unwrap();
+			let placement = resolve_distances(&history, &separations, &config).unwrap();
+			assert_eq!(validate_placement(&history, &separations, &placement, &config), Ok(()));
+			let last = history.graphs.last().unwrap();
+			for c in &last.constraints {
+				let d = placement.positions[&c.subject] - placement.positions[&c.reference];
+				let deviation = wrap_angle(d.y.atan2(d.x) - f64::from(c.angle)).abs();
+				if edge_priority(last, c) == 1.0 {
+					assert!(deviation <= config.angle_tolerance + 1e-9);
+				} else if deviation > config.angle_tolerance + 1e-6 {
+					bent = true;
+				}
+			}
+		}
+		assert!(bent);
 	}
 }

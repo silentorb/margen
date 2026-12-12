@@ -237,9 +237,10 @@ typedef struct MargenRspConstraint {
 	float angle;
 } MargenRspConstraint;
 
-/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision ->
- * separations -> distance resolution -> absolute scale -> atoms (or line-cut claims)
- * -> junctions -> articulation -> scene. Every output is in metres. */
+/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision, separations and
+ * distance resolution one level at a time, with yield (weak nodes dropped) after each
+ * level -> absolute scale -> atoms (or line-cut claims) -> junctions -> articulation ->
+ * scene. Every output is in metres. */
 
 /* MargenRspGraphConfig.realization: how ownership divides the world. */
 #define MARGEN_RSP_REALIZATION_ATOMS 0u  /* convex atoms grown from the hierarchy (default) */
@@ -251,8 +252,13 @@ typedef struct MargenRspConstraint {
  * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
  * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap (metres
  * between the two sides of every separation, > 0; absolute scale; default 10 with atoms, 4 with
- * claims), angle_tolerance 20 degrees (radians, in (0, pi/2)). realization:
- * MARGEN_RSP_REALIZATION_ATOMS or _CLAIMS (anything else is atoms).
+ * claims), angle_tolerance 20 degrees (largest deviation of a priority-1 edge; radians,
+ * in (0, pi/2)). realization: MARGEN_RSP_REALIZATION_ATOMS or _CLAIMS (anything else is
+ * atoms). off_route_priority 0.6 (in (0, 1]): priority of a child that carries none of its
+ * parent's connections, as a fraction of the parent's; 1 gives every node priority 1 (no
+ * bending, no drops: the layout before priority). weak_angle_tolerance 60 degrees (largest
+ * deviation of a priority-0 edge; radians, in (0, pi/2), raised to angle_tolerance if
+ * below it; line-cut claims ignore it). A zero-initialised config takes every default.
  */
 typedef struct MargenRspGraphConfig {
 	int32_t design;
@@ -262,6 +268,8 @@ typedef struct MargenRspGraphConfig {
 	float gap;
 	float angle_tolerance;
 	uint32_t realization;
+	float off_route_priority;
+	float weak_angle_tolerance;
 } MargenRspGraphConfig;
 
 MargenStatus margen_generate_rsp_graph(
@@ -283,6 +291,18 @@ MargenStatus margen_rsp_graph_nodes(
 	const int32_t **out_levels,
 	const MargenVec2 **out_positions,
 	size_t *out_node_count);
+
+/*
+ * Each node's priority (0-1), parallel to margen_rsp_graph_nodes. Pointer valid until
+ * margen_rsp_graph_free.
+ */
+MargenStatus margen_rsp_graph_node_priorities(
+	const MargenRspGraph *handle,
+	const float **out_priorities,
+	size_t *out_count);
+
+/* How many nodes yield dropped (they appear nowhere in the output). */
+MargenStatus margen_rsp_graph_dropped_count(const MargenRspGraph *handle, size_t *out_count);
 
 /*
  * Each level's graph, design first and leaves last. Level k's node ids are

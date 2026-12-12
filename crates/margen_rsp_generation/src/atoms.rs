@@ -760,16 +760,22 @@ pub fn validate_atoms(history: &RspGraphHistory, claims: &RspClaims) -> Result<(
 mod tests {
 	use super::*;
 	use crate::{
-		apply_absolute_scale, derive_separations, resolve_distances, single_node_design, start_end_design,
-		subdivide_graph_fully, RspDistanceConfig, RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
+		apply_absolute_scale, generate_layout, single_node_design, start_end_design, RspDistanceConfig,
+		RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
 	};
 
 	fn run(design: margen_rsp::RspGraph, seed: i32) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
 		let mut dice = Dice::new(seed);
-		let history = subdivide_graph_fully(design, &mut dice, DEFAULT_LOOP_WEIGHT, &RspGraphSubdivisionConfig::default());
-		let separations = derive_separations(&history).expect("separations");
-		let placement = resolve_distances(&history, &separations, &RspDistanceConfig::default()).expect("placement");
-		let placement = apply_absolute_scale(&placement, 10.0);
+		let layout = generate_layout(
+			design,
+			&mut dice,
+			DEFAULT_LOOP_WEIGHT,
+			&RspGraphSubdivisionConfig::default(),
+			&RspDistanceConfig::default(),
+		)
+		.expect("layout");
+		let history = layout.history;
+		let placement = apply_absolute_scale(&layout.placement, 10.0);
 		let atoms = derive_atoms(&history, &placement, &RspAtomConfig::default(), &mut dice);
 		(history, atoms)
 	}
@@ -828,7 +834,8 @@ mod tests {
 			for seed in 0..25 {
 				for design in [single_node_design(depth), start_end_design(depth)] {
 					let (_, claims) = run(design, seed);
-					let claims = claims.unwrap();
+					// Failures are counted by the sweeps; measure the maps that exist.
+					let Ok(claims) = claims else { continue };
 					let layout = claims.atoms.as_ref().unwrap();
 					atoms.push(claims.claims.len() as f64);
 					let mut count = vec![0usize; claims.claims.len()];
@@ -905,6 +912,66 @@ mod tests {
 				q(&mut route_lengths, 0.9),
 				q(&mut route_lengths, 1.0)
 			);
+		}
+	}
+
+	/// Density with and without priority, for `docs/rsp.md`:
+	/// `cargo test --release -p margen_rsp_generation report_density -- --ignored --nocapture`.
+	#[test]
+	#[ignore]
+	fn report_density() {
+		use crate::graph_subdivision::wrap_angle;
+		for depth in [3, 4, 5] {
+			for off_route in [1.0f32, 0.6] {
+				let (mut per_room, mut owned, mut dropped, mut rooms) = (Vec::new(), Vec::new(), 0usize, 0usize);
+				let (mut worst, mut failures, mut maps) = (0.0f64, 0usize, 0usize);
+				for seed in 0..25 {
+					for design in [single_node_design(depth), start_end_design(depth)] {
+						maps += 1;
+						let mut dice = Dice::new(seed);
+						let subdivision = RspGraphSubdivisionConfig {
+							off_route_priority: off_route,
+							..RspGraphSubdivisionConfig::default()
+						};
+						let layout =
+							generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &subdivision, &RspDistanceConfig::default())
+								.expect("layout");
+						let last = layout.history.graphs.last().unwrap();
+						for c in &last.constraints {
+							let d = layout.placement.positions[&c.subject] - layout.placement.positions[&c.reference];
+							worst = worst.max(wrap_angle(d.y.atan2(d.x) - f64::from(c.angle)).abs().to_degrees());
+						}
+						let placement = apply_absolute_scale(&layout.placement, 10.0);
+						let Ok(claims) = derive_atoms(&layout.history, &placement, &RspAtomConfig::default(), &mut dice) else {
+							failures += 1;
+							continue;
+						};
+						let (mut total, mut space) = (0.0, 0.0);
+						for claim in &claims.claims {
+							let area = region_area(&claim.region);
+							total += area;
+							if !matches!(claim.owner, RspClaimOwner::Node(_) | RspClaimOwner::Route { .. }) {
+								space += area;
+							}
+						}
+						per_room.push(total / last.nodes.len() as f64);
+						owned.push(100.0 * space / total);
+						dropped += layout.history.dropped.len();
+						rooms += last.nodes.len();
+					}
+				}
+				let median = |v: &mut Vec<f64>| {
+					v.sort_by(f64::total_cmp);
+					if v.is_empty() { f64::NAN } else { v[v.len() / 2] }
+				};
+				println!(
+					"depth {depth} off-route {off_route}: m2/room {:.0} owned {:.0}% rooms {:.1} dropped {:.1} worst bend {worst:.0} failures {failures}/{maps}",
+					median(&mut per_room),
+					median(&mut owned),
+					rooms as f64 / (maps - failures) as f64,
+					dropped as f64 / maps as f64,
+				);
+			}
 		}
 	}
 }

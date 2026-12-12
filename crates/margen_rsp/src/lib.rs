@@ -20,11 +20,14 @@ pub type RspAngle = f32;
 /// Node with subdivision level (remaining splits until 0).
 ///
 /// `parent` is the immediate node this one replaced during subdivision (`None` for roots).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// `priority` (0–1) is how much the design cares that the node exists and keeps its
+/// directions; it comes only from design and never exceeds the parent's.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspNode {
 	pub id: RspNodeId,
 	pub level: i32,
 	pub parent: Option<RspNodeId>,
+	pub priority: f32,
 }
 
 /// Subject lies at `angle` relative to `reference`.
@@ -282,11 +285,13 @@ mod tests {
 					id: a,
 					level: 2,
 					parent: None,
+					priority: 1.0,
 				}),
 				(b, RspNode {
 					id: b,
 					level: 0,
 					parent: None,
+					priority: 1.0,
 				}),
 			]),
 			constraints: vec![RspConstraint {

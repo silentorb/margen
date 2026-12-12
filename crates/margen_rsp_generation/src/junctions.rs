@@ -624,8 +624,8 @@ pub fn validate_junctions(
 mod tests {
 	use super::*;
 	use crate::{
-		derive_claims, derive_separations, resolve_distances, single_node_design, start_end_design,
-		subdivide_graph_fully, RspDistanceConfig, RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
+		derive_claims, generate_layout, single_node_design, start_end_design, RspDistanceConfig,
+		RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
 	};
 	use mythic_dice::Dice;
 
@@ -637,10 +637,10 @@ mod tests {
 
 	fn run_with(design: margen_rsp::RspGraph, seed: i32, loop_weight: f32) -> Run {
 		let mut dice = Dice::new(seed);
-		let history = subdivide_graph_fully(design, &mut dice, loop_weight, &RspGraphSubdivisionConfig::default());
-		let separations = derive_separations(&history).expect("separations");
-		let config = RspDistanceConfig::default();
-		let placement = resolve_distances(&history, &separations, &config).expect("placement");
+		let config = RspDistanceConfig::default().without_bending();
+		let layout = generate_layout(design, &mut dice, loop_weight, &RspGraphSubdivisionConfig::default(), &config)
+			.expect("layout");
+		let (history, separations, placement) = (layout.history, layout.separations, layout.placement);
 		let claims = derive_claims(&history, &separations, &placement);
 		let junctions = derive_junctions(&history, &claims);
 		Run {

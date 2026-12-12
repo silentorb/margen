@@ -17,10 +17,10 @@ use margen_generation_structure::{
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
 use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
-	apply_absolute_scale, derive_atoms, derive_claims, validate_atoms, RspAtomConfig, derive_junctions, derive_separations, resolve_distances, single_node_design,
-	start_end_design, subdivide_graph_fully, validate_claims, validate_junctions, validate_placement,
-	RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig, RspJunctionOwner,
-	DEFAULT_LOOP_WEIGHT,
+	apply_absolute_scale, clamp_off_route_priority, derive_atoms, derive_claims, generate_layout, single_node_design,
+	start_end_design, validate_atoms, validate_claims, validate_junctions, validate_placement, validate_priorities,
+	RspAtomConfig, derive_junctions, RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig,
+	RspJunctionOwner, DEFAULT_LOOP_WEIGHT,
 };
 use margen_rsp_realization::{
 	articulate, baseline_modules, baseline_pool, realize_scene, validate_articulation, validate_scene,
@@ -927,10 +927,16 @@ pub struct MargenRspMeetingPoint {
 /// - `orientation_jitter`: largest random pattern turn, radians (default 15°, `>= 0`).
 /// - `gap`: metres between the two sides of every separation (absolute scale; `<= 0` picks the
 ///   realization's default: 10 for atoms, 4 for claims). Every output is in metres.
-/// - `angle_tolerance`: largest edge deviation from its intended direction, radians
-///   (default 20°, in `(0, π/2)`).
+/// - `angle_tolerance`: largest deviation of a priority-1 edge from its intended direction,
+///   radians (default 20°, in `(0, π/2)`).
 /// - `realization`: ownership, `MARGEN_RSP_REALIZATION_ATOMS` (0, default: convex atoms grown
 ///   from the hierarchy) or `MARGEN_RSP_REALIZATION_CLAIMS` (1: line-cut claims).
+/// - `off_route_priority`: priority of a child that carries none of its parent's connections,
+///   as a fraction of the parent's (default 0.6, in `(0, 1]`). 1 gives every node priority 1:
+///   no bending and no drops, the layout before priority.
+/// - `weak_angle_tolerance`: largest deviation of a priority-0 edge, radians (default 60°, in
+///   `[angle_tolerance, π/2)`; below `angle_tolerance` it is raised to it). Line-cut claims
+///   ignore it: every edge keeps `angle_tolerance` there.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MargenRspGraphConfig {
@@ -941,6 +947,8 @@ pub struct MargenRspGraphConfig {
 	pub gap: f32,
 	pub angle_tolerance: f32,
 	pub realization: u32,
+	pub off_route_priority: f32,
+	pub weak_angle_tolerance: f32,
 }
 
 /// Opaque handle: every node of every level with its position, plus each level's graph.
@@ -950,6 +958,10 @@ pub struct MargenRspGraph {
 	parent_ids: Vec<u32>,
 	levels: Vec<i32>,
 	positions: Vec<MargenVec2>,
+	/// Parallel to `node_ids`: each node's priority (0–1).
+	priorities: Vec<f32>,
+	/// Nodes yield dropped.
+	dropped_count: usize,
 	/// Per level (design first, leaves last): ranges into `layer_node_ids`.
 	layer_node_offsets: Vec<u32>,
 	layer_node_counts: Vec<u32>,
@@ -1074,6 +1086,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		} else {
 			subdivision_defaults.orientation_jitter
 		},
+		off_route_priority: clamp_off_route_priority(config.off_route_priority),
 	};
 	let distance_defaults = RspDistanceConfig::default();
 	let gap = f64::from(config.gap);
@@ -1086,21 +1099,31 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		RSP_DEFAULT_GAP_METRES
 	};
 	let tolerance = f64::from(config.angle_tolerance);
+	let angle_tolerance = if tolerance.is_finite() && tolerance > 0.0 && tolerance < std::f64::consts::FRAC_PI_2 {
+		tolerance
+	} else {
+		distance_defaults.angle_tolerance
+	};
+	let weak = f64::from(config.weak_angle_tolerance);
+	let weak_angle_tolerance = if weak.is_finite() && weak > 0.0 && weak < std::f64::consts::FRAC_PI_2 {
+		weak.max(angle_tolerance)
+	} else {
+		distance_defaults.weak_angle_tolerance.max(angle_tolerance)
+	};
 	// Graph subdivision through distance resolution run at gap 1; absolute scale converts to metres.
 	let distance = RspDistanceConfig {
 		gap: distance_defaults.gap,
-		angle_tolerance: if tolerance.is_finite() && tolerance > 0.0 && tolerance < std::f64::consts::FRAC_PI_2 {
-			tolerance
-		} else {
-			distance_defaults.angle_tolerance
-		},
+		angle_tolerance,
+		weak_angle_tolerance,
 	};
+	// Line-cut claims only join rooms whose edges keep close to their directions.
+	let distance = if atoms { distance } else { distance.without_bending() };
 
 	let mut dice = Dice::new(seed);
-	let history = subdivide_graph_fully(design, &mut dice, loop_weight, &subdivision);
-	let separations = derive_separations(&history).map_err(|e| format!("RSP separations failed: {e:?}"))?;
-	let relative = resolve_distances(&history, &separations, &distance)
-		.map_err(|e| format!("RSP distance resolution failed: {e:?}"))?;
+	let layout = generate_layout(design, &mut dice, loop_weight, &subdivision, &distance)
+		.map_err(|e| format!("RSP layout failed: {e:?}"))?;
+	let (history, separations, relative) = (layout.history, layout.separations, layout.placement);
+	debug_assert_eq!(validate_priorities(&history), Ok(()));
 	debug_assert_eq!(validate_placement(&history, &separations, &relative, &distance), Ok(()));
 	let placement = apply_absolute_scale(&relative, gap);
 	let claims = if atoms {
@@ -1135,10 +1158,10 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	.map_err(|e| format!("RSP realization failed: {e:?}"))?;
 	debug_assert_eq!(validate_scene(&articulation, &scene, &articulation_config), Ok(()));
 
-	let mut nodes: std::collections::BTreeMap<u32, (u32, i32)> = std::collections::BTreeMap::new();
+	let mut nodes: std::collections::BTreeMap<u32, (u32, i32, f32)> = std::collections::BTreeMap::new();
 	for graph in &history.graphs {
 		for node in graph.nodes.values() {
-			nodes.insert(node.id.0, (node.parent.map_or(RSP_NO_PARENT, |p| p.0), node.level));
+			nodes.insert(node.id.0, (node.parent.map_or(RSP_NO_PARENT, |p| p.0), node.level, node.priority));
 		}
 	}
 	let mut target = MargenRspGraph {
@@ -1146,6 +1169,8 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		parent_ids: Vec::with_capacity(nodes.len()),
 		levels: Vec::with_capacity(nodes.len()),
 		positions: Vec::with_capacity(nodes.len()),
+		priorities: Vec::with_capacity(nodes.len()),
+		dropped_count: history.dropped.len(),
 		layer_node_offsets: Vec::new(),
 		layer_node_counts: Vec::new(),
 		layer_node_ids: Vec::new(),
@@ -1277,10 +1302,11 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		target.claim_point_counts.push(claim.region.points.len() as u32);
 		target.claim_points.extend(claim.region.points.iter().map(|p| rsp_vec2(*p)));
 	}
-	for (id, (parent, level)) in &nodes {
+	for (id, (parent, level, priority)) in &nodes {
 		target.node_ids.push(*id);
 		target.parent_ids.push(*parent);
 		target.levels.push(*level);
+		target.priorities.push(*priority);
 		target.positions.push(rsp_vec2(placement.positions[&RspNodeId(*id)]));
 	}
 	for graph in &history.graphs {
@@ -1364,6 +1390,40 @@ pub unsafe extern "C" fn margen_rsp_graph_nodes(
 	*out_levels = target.levels.as_ptr();
 	*out_positions = target.positions.as_ptr();
 	*out_node_count = target.node_ids.len();
+	MARGEN_OK
+}
+
+/// Each node's priority (0–1), parallel to [`margen_rsp_graph_nodes`]. Pointer valid until
+/// `margen_rsp_graph_free`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_node_priorities(
+	handle: *const MargenRspGraph,
+	out_priorities: *mut *const f32,
+	out_count: *mut usize,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null() || out_priorities.is_null() || out_count.is_null() {
+		set_last_error("null pointer in margen_rsp_graph_node_priorities");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_priorities = target.priorities.as_ptr();
+	*out_count = target.priorities.len();
+	MARGEN_OK
+}
+
+/// How many nodes yield dropped (they appear nowhere in the output).
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_dropped_count(
+	handle: *const MargenRspGraph,
+	out_count: *mut usize,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null() || out_count.is_null() {
+		set_last_error("null pointer in margen_rsp_graph_dropped_count");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	*out_count = (*handle).dropped_count;
 	MARGEN_OK
 }
 
@@ -1579,6 +1639,47 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn ffi_off_route_priority_one_keeps_the_layout_before_priority() {
+		use margen_rsp_generation::{derive_separations, resolve_distances, subdivide_graph_fully};
+		unsafe {
+			for design in [0, 1] {
+				let config = MargenRspGraphConfig {
+					design,
+					subdivisions: 3,
+					loop_weight: 2.0 / 3.0,
+					orientation_jitter: f32::NAN,
+					gap: 10.0,
+					angle_tolerance: 0.0,
+					realization: MARGEN_RSP_REALIZATION_ATOMS,
+					off_route_priority: 1.0,
+					weak_angle_tolerance: 0.0,
+				};
+				let mut handle: *mut MargenRspGraph = ptr::null_mut();
+				assert_eq!(margen_generate_rsp_graph(4, &config, &mut handle), MARGEN_OK);
+				let target = &*handle;
+				assert_eq!(target.dropped_count, 0);
+				assert!(target.priorities.iter().all(|p| *p == 1.0));
+
+				let graph_design = if design == 0 { single_node_design(3) } else { start_end_design(3) };
+				let subdivision = RspGraphSubdivisionConfig {
+					off_route_priority: 1.0,
+					..RspGraphSubdivisionConfig::default()
+				};
+				let history = subdivide_graph_fully(graph_design, &mut Dice::new(4), DEFAULT_LOOP_WEIGHT, &subdivision);
+				let separations = derive_separations(&history).unwrap();
+				let placement = resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+				let placement = apply_absolute_scale(&placement, 10.0);
+				assert_eq!(target.node_ids.len(), placement.positions.len());
+				for (id, p) in target.node_ids.iter().zip(&target.positions) {
+					let q = rsp_vec2(placement.positions[&RspNodeId(*id)]);
+					assert_eq!((p.x, p.y), (q.x, q.y));
+				}
+				margen_rsp_graph_free(handle);
+			}
+		}
+	}
+
+	#[test]
 	fn ffi_rsp_graph_smoke() {
 		unsafe {
 			for (design, realization) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -1590,6 +1691,8 @@ mod tests {
 					gap: -1.0,
 					angle_tolerance: 0.0,
 					realization,
+					off_route_priority: 0.0,
+					weak_angle_tolerance: 0.0,
 				};
 				let mut handle: *mut MargenRspGraph = ptr::null_mut();
 				assert_eq!(margen_generate_rsp_graph(5, &config, &mut handle), MARGEN_OK);
@@ -1613,6 +1716,18 @@ mod tests {
 				let roots = parents.iter().filter(|p| **p == RSP_NO_PARENT).count();
 				assert_eq!(roots, if design == 0 { 1 } else { 2 });
 				assert!(levels.iter().all(|l| (0..=3).contains(l)));
+
+				let mut priorities: *const f32 = ptr::null();
+				let mut priority_count = 0usize;
+				assert_eq!(margen_rsp_graph_node_priorities(handle, &mut priorities, &mut priority_count), MARGEN_OK);
+				assert_eq!(priority_count, count);
+				let priorities = slice::from_raw_parts(priorities, priority_count);
+				assert!(priorities.iter().all(|p| (0.0..=1.0).contains(p)));
+				assert!(parents.iter().zip(priorities).filter(|(p, _)| **p == RSP_NO_PARENT).all(|(_, q)| *q == 1.0));
+				assert!(priorities.iter().any(|p| *p < 1.0), "default off-route priority is 0.6");
+				let mut dropped = usize::MAX;
+				assert_eq!(margen_rsp_graph_dropped_count(handle, &mut dropped), MARGEN_OK);
+				assert!(dropped < count);
 
 				let mut layer_count = 0usize;
 				let mut node_offsets: *const u32 = ptr::null();
@@ -1815,6 +1930,8 @@ mod tests {
 				gap: 0.5,
 				angle_tolerance: 0.3,
 				realization: MARGEN_RSP_REALIZATION_CLAIMS,
+				off_route_priority: 0.6,
+				weak_angle_tolerance: 1.0,
 			};
 			let mut handle: *mut MargenRspGraph = ptr::null_mut();
 			assert_eq!(margen_generate_rsp_graph(1, &tight, &mut handle), MARGEN_ERR_GENERATION_FAILED);
@@ -1830,6 +1947,8 @@ mod tests {
 				gap: 1.0,
 				angle_tolerance: 0.3,
 				realization: MARGEN_RSP_REALIZATION_ATOMS,
+				off_route_priority: 0.6,
+				weak_angle_tolerance: 1.0,
 			};
 			let mut handle: *mut MargenRspGraph = ptr::null_mut();
 			assert_eq!(margen_generate_rsp_graph(1, &bad, &mut handle), MARGEN_ERR_INVALID_ARGUMENT);

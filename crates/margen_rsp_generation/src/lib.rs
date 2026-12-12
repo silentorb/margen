@@ -10,12 +10,18 @@
 //! ([`derive_claims`]) then give every node of every level a convex region of a convex world,
 //! so all space inside it is owned, and junctions ([`derive_junctions`]) say where those
 //! owners meet.
+//!
+//! Hosts generate with [`generate_layout`], which interleaves subdivision, separations and
+//! distance resolution one level at a time and lets weak nodes yield (be dropped) after
+//! each level. Node priority ([`margen_rsp::RspNode::priority`]) comes from design and
+//! widens weak edges' direction tolerance.
 
 mod atoms;
 mod claims;
 mod distances;
 mod graph_subdivision;
 mod junctions;
+mod layout;
 mod scale;
 mod separations;
 
@@ -28,18 +34,23 @@ pub use claims::{
 	RspClaimOwner, RspClaims, RspClaimsError, RspEdgeSource, RspSeparationLine,
 };
 pub use distances::{
-	crossing_edges, place_from_spacings, resolve_distances, validate_placement, RspCrossingEdge,
-	RspDistanceConfig, RspDistanceError, RspPlacement, RspPlacementError,
+	crossing_edges, edge_priority, place_from_spacings, resolve_distances, resolve_with_bindings,
+	validate_placement, RspBinding, RspCrossingEdge, RspDistanceConfig, RspDistanceError, RspPlacement,
+	RspPlacementError, DEFAULT_WEAK_ANGLE_TOLERANCE,
 };
 pub use graph_subdivision::{
-	assign_exits, inherited_direction_drift, inherited_exits, jitter_rotation, open_drop,
+	assign_exits, clamp_off_route_priority, inherited_direction_drift, inherited_exits, jitter_rotation, open_drop,
 	orient_pattern, pattern_for, sibling_angle, single_node_design, split_graph_node,
 	start_end_design, subdivide_graph_fully, subdivide_graph_pass, wrap_angle, RspExit,
 	RspGraphHistory, RspGraphSplit, RspGraphSubdivisionConfig, RspOrientation, RspPattern,
+	DEFAULT_OFF_ROUTE_PRIORITY,
 };
 pub use junctions::{
 	derive_junctions, level_tiling, validate_junctions, LevelOwners, RspJunction, RspJunctionOwner, RspJunctions,
 	RspJunctionsError, RspMeetingPoint,
+};
+pub use layout::{
+	generate_layout, validate_priorities, RspLayout, RspLayoutError, RspPriorityError, YIELD_SHRINK,
 };
 pub use scale::apply_absolute_scale;
 pub use separations::{
