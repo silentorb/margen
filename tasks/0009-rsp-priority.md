@@ -1,7 +1,7 @@
 ---
 id: 9
 title: Give RSP nodes priority, bend weak connections and drop weak rooms
-status: in-progress
+status: done
 area: rsp-layout
 created: 2026-12-12
 related:
