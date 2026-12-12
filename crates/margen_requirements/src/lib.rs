@@ -6,12 +6,14 @@
 //! reported. The [`ladder`] records the design steps from one room upward, each adding one
 //! design goal. See `docs/requirements-prototype.md`.
 
+pub mod atoms;
 pub mod checks;
 pub mod facts;
 pub mod ladder;
 pub mod model;
 pub mod patterns;
 pub mod placement;
+pub mod power;
 pub mod queue;
 pub mod svg;
 

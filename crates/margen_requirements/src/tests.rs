@@ -141,3 +141,31 @@ fn deterministic_per_seed() {
 	let requirements = step_requirements(&ladder(), "three-room-loop");
 	assert_eq!(generate(7, &requirements, &config), generate(7, &requirements, &config));
 }
+
+#[test]
+fn passages_follow_the_gap() {
+	let config = RequirementsConfig::default();
+	let pathways = |world: &World| world.nodes.iter().filter(|n| matches!(n.kind, crate::model::NodeKind::Pathway(_))).count();
+	for seed in SEEDS {
+		let touching = generate(seed, &step_requirements(&ladder(), "two-rooms-touching"), &config).unwrap();
+		assert_eq!(pathways(&touching), 0, "seed {seed}: a direct door");
+		assert_eq!(touching.passages[0].doors.len(), 1);
+		let corridor = generate(seed, &step_requirements(&ladder(), "two-rooms-corridor"), &config).unwrap();
+		assert_eq!(pathways(&corridor), 1, "seed {seed}: a pathway node");
+		assert_eq!(corridor.passages[0].doors.len(), 3, "seed {seed}: two pathway atoms, three doors");
+	}
+}
+
+#[test]
+fn passage_before_lower_priority_placement() {
+	let config = RequirementsConfig::default();
+	let requirements = [
+		Requirement { kind: RequirementKind::Connected(0, 1), priority: 1.0 },
+		Requirement { kind: RequirementKind::RoomCount(3), priority: 0.5 },
+	];
+	for seed in SEEDS {
+		let world = generate(seed, &requirements, &config).unwrap();
+		let at = |decision| world.log.iter().position(|e| e.decision == decision).unwrap();
+		assert!(at(crate::model::Decision::Passage((0, 1))) < at(crate::model::Decision::Place(2)), "seed {seed}: {:#?}", world.log);
+	}
+}

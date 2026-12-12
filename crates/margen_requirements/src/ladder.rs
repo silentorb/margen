@@ -27,6 +27,8 @@ pub fn ladder() -> Vec<LadderStep> {
 		step("two-rooms-north", "two-rooms", Direction { from: 0, to: 1, angle: PI / 2.0, tolerance: 15f64.to_radians() }, 0.8),
 		step("two-rooms-north-sized", "two-rooms-north", SizeRange { room: 1, min: 6.0, max: 8.0 }, 0.7),
 		step("two-rooms-north-sized-near", "two-rooms-north-sized", DistanceRange { a: 0, b: 1, min: 0.0, max: 2.0 }, 0.6),
+		step("two-rooms-touching", "two-rooms", DistanceRange { a: 0, b: 1, min: 0.0, max: 1.0 }, 0.8),
+		step("two-rooms-corridor", "two-rooms", DistanceRange { a: 0, b: 1, min: 8.0, max: 10.0 }, 0.8),
 		step("three-room-chain", "two-rooms", Chain(vec![0, 1, 2]), 1.0),
 		step("three-room-loop", "three-room-chain", Loop(vec![0, 1, 2]), 1.0),
 	]

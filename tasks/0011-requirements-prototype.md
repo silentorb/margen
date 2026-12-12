@@ -36,3 +36,4 @@ The RSP flow is a pipeline of uniform stages, so priority can't cut across stage
 ## Notes
 
 - 2026-12-12: first ladder built: one room → two rooms (→ north → sized → near) and → chain → loop, plus six conflict scenarios. All pass over seeds 0–23 with open aspects varying.
+- 2026-12-12: atoms and a heterogeneous queue ([atoms brainstorm](../docs/journal/2026-12-12-requirements-atoms-brainstorm.md)). Atoms are power-diagram cells tiling the world outline. A room is one atom; a connection with a gap becomes a pathway node, a chain of disc atoms; space is one node whose atoms are Poisson-filled. Door edges are locked first, at the connection's priority, and placement only offers positions where doors fit, so passages exist by construction. Decisions of every kind wait in one list with prerequisites and inherited priority. New ladder steps two-rooms-touching and two-rooms-corridor.

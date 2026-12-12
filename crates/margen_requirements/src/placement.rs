@@ -2,13 +2,15 @@
 //!
 //! Provisional (inventoried in `docs/fallbacks.md`): candidates come from a fixed set of
 //! directions and gaps rather than from the exact feasible region, and a placement with no
-//! candidate drops the lowest-priority requirement constraining it and recomputes.
+//! candidate drops the lowest-priority requirement constraining it and recomputes. Candidates
+//! must also leave every passage realizable (`realization_fits`: doors fit).
 
 use std::f64::consts::PI;
 
 use margen_rsp::{cross_point, dot_point, length_point, RspPoint};
 use mythic_dice::Dice;
 
+use crate::atoms::realization_fits;
 use crate::facts::{directions_between, gap_range, is_active, is_connected, radius_range, Facts};
 use crate::model::{angle_difference, Dropped, GenerationError, Requirement, RequirementKind, RequirementsConfig, Room, RoomId};
 
@@ -165,7 +167,10 @@ pub fn is_valid(room: RoomId, candidate: Room, placed: &Placed, facts: &Facts, c
 			return false;
 		}
 	}
-	true
+	let mut rooms: Vec<(RoomId, Room)> = placed.clone();
+	rooms.push((room, candidate));
+	let connections: Vec<(RoomId, RoomId)> = facts.connections.keys().copied().collect();
+	realization_fits(&rooms, &connections, config)
 }
 
 fn corridors_among(placed: &Placed, facts: &Facts) -> Vec<(RoomId, RoomId, Room, Room)> {

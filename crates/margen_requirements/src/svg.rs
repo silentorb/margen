@@ -2,8 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::model::{describe, GenerationError, Requirement, World};
-use crate::placement::corridor;
+use crate::model::{describe, GenerationError, NodeKind, Requirement, World};
 
 const CELL: f64 = 200.0;
 const COLUMNS: usize = 6;
@@ -26,10 +25,10 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 		.filter_map(|(_, w)| w.as_ref().ok())
 		.flat_map(|w| {
 			let (cx, cy) = world_center(w);
-			w.rooms.iter().map(move |r| (r.center.x - cx).abs().max((r.center.y - cy).abs()) + r.radius)
+			w.outline.points.iter().map(move |p| (p.x - cx).abs().max((p.y - cy).abs()))
 		})
 		.fold(1.0, f64::max);
-	let scale = (CELL * 0.45) / extent;
+	let scale = (CELL * 0.47) / extent;
 	let mut svg = String::new();
 	let _ = writeln!(svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" font-family="sans-serif" font-size="12">"#);
 	let _ = writeln!(svg, r#"<rect width="100%" height="100%" fill="white"/>"#);
@@ -47,18 +46,33 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 			Ok(world) => {
 				let (cx, cy) = world_center(world);
 				let map = |x: f64, y: f64| (ox + CELL / 2.0 + (x - cx) * scale, oy + CELL / 2.0 - (y - cy) * scale);
+				let polygon = |region: &margen_rsp::RspRegion| region.points.iter().map(|p| { let (x, y) = map(p.x, p.y); format!("{x:.1},{y:.1}") }).collect::<Vec<_>>().join(" ");
+				// Base: the atoms.
+				for atom in &world.atoms {
+					let fill = match world.nodes[atom.node].kind {
+						NodeKind::Room(0) => "#b9cde3",
+						NodeKind::Room(_) => "#d4e1ef",
+						NodeKind::Atom if world.nodes[atom.node].parent.is_some_and(|p| matches!(world.nodes[p].kind, NodeKind::Pathway(_))) => "#f4d3b5",
+						_ => "#f2f2f0",
+					};
+					let _ = writeln!(svg, r##"<polygon points="{}" fill="{fill}" stroke="#9aa" stroke-width="0.7"/>"##, polygon(&atom.region));
+				}
+				let _ = writeln!(svg, r##"<polygon points="{}" fill="none" stroke="#555" stroke-width="1.2"/>"##, polygon(&world.outline));
+				for door in &world.doors {
+					let (x1, y1) = map(door.start.x, door.start.y);
+					let (x2, y2) = map(door.end.x, door.end.y);
+					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#7a2e0e" stroke-width="3"/>"##);
+				}
+				// Overlay: the conceptual graph.
 				for (a, b) in &world.connections {
-					let (start, end) = corridor(world.rooms[*a], world.rooms[*b]);
-					let (x1, y1) = map(start.x, start.y);
-					let (x2, y2) = map(end.x, end.y);
-					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#c0602a" stroke-width="3" stroke-linecap="round"/>"##);
-					let _ = writeln!(svg, r##"<circle cx="{x1:.1}" cy="{y1:.1}" r="2.5" fill="#c0602a"/><circle cx="{x2:.1}" cy="{y2:.1}" r="2.5" fill="#c0602a"/>"##);
+					let (x1, y1) = map(world.rooms[*a].center.x, world.rooms[*a].center.y);
+					let (x2, y2) = map(world.rooms[*b].center.x, world.rooms[*b].center.y);
+					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#223" stroke-width="1" stroke-dasharray="3 2"/>"##);
 				}
 				for (i, room) in world.rooms.iter().enumerate() {
 					let (x, y) = map(room.center.x, room.center.y);
-					let fill = if i == 0 { "#b9cde3" } else { "#dde6f0" };
-					let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="{fill}" fill-opacity="0.85" stroke="#345" stroke-width="1.2"/>"##, room.radius * scale);
-					let _ = writeln!(svg, r#"<text x="{x:.1}" y="{:.1}" text-anchor="middle">{i}</text>"#, y + 4.0);
+					let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="none" stroke="#345" stroke-width="0.8" stroke-dasharray="2 2"/>"##, room.radius * scale);
+					let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="2" fill="#223"/><text x="{:.1}" y="{:.1}">{i}</text>"##, x + 3.0, y - 3.0);
 				}
 				let note = if world.dropped.is_empty() {
 					String::new()
@@ -103,11 +117,11 @@ pub fn index_svg(steps: &[(usize, String, String)], conflicts: &[String]) -> Str
 
 fn world_center(world: &World) -> (f64, f64) {
 	let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-	for r in &world.rooms {
-		min_x = min_x.min(r.center.x - r.radius);
-		max_x = max_x.max(r.center.x + r.radius);
-		min_y = min_y.min(r.center.y - r.radius);
-		max_y = max_y.max(r.center.y + r.radius);
+	for p in &world.outline.points {
+		min_x = min_x.min(p.x);
+		max_x = max_x.max(p.x);
+		min_y = min_y.min(p.y);
+		max_y = max_y.max(p.y);
 	}
 	((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
 }

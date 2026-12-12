@@ -1,6 +1,6 @@
 //! Requirements (the problem) and the world they produce.
 
-use margen_rsp::RspPoint;
+use margen_rsp::{RspPoint, RspRegion};
 
 /// Index of a room. Rooms are numbered from 0.
 pub type RoomId = usize;
@@ -48,6 +48,17 @@ pub struct RequirementsConfig {
 	pub direction_candidates: usize,
 	/// Provisional: gaps tried within a gap range.
 	pub gap_candidates: usize,
+	/// Essential: the width of every door edge (a 2.4 m opening plus wall).
+	pub door_span: f64,
+	/// Proportion: connections with a gap at least this wide get a pathway node; narrower ones
+	/// a direct door between the two rooms' atoms.
+	pub pathway_min_gap: f64,
+	/// Proportion: the spacing of space atoms, and the most corridor length per pathway atom.
+	pub atom_spacing: f64,
+	/// Lloyd rounds relaxing the space atoms.
+	pub relax_rounds: usize,
+	/// The world outline's margin around every room and pathway disc.
+	pub world_margin: f64,
 }
 
 impl Default for RequirementsConfig {
@@ -59,6 +70,11 @@ impl Default for RequirementsConfig {
 			default_gap: (0.0, 10.0),
 			direction_candidates: 72,
 			gap_candidates: 8,
+			door_span: 3.2,
+			pathway_min_gap: 2.0,
+			atom_spacing: 6.0,
+			relax_rounds: 2,
+			world_margin: 3.0,
 		}
 	}
 }
@@ -68,6 +84,65 @@ impl Default for RequirementsConfig {
 pub struct Room {
 	pub center: RspPoint,
 	pub radius: f64,
+}
+
+/// Index of a node in [`World::nodes`].
+pub type NodeId = usize;
+
+/// The hierarchy. The conceptual level (rooms, pathways, space) is what a player thinks in; the
+/// atom level is the precise graph. A room is one atom (it is its own endpoint); pathways and
+/// space have atom children.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NodeKind {
+	World,
+	Room(RoomId),
+	/// A connection with a gap: a corridor a player would recognise.
+	Pathway((RoomId, RoomId)),
+	/// Space between the non-space nodes, owned by the lowest common ancestor of its two nearest
+	/// rooms (the world, while the hierarchy is flat).
+	Space,
+	Atom,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+	pub kind: NodeKind,
+	pub parent: Option<NodeId>,
+	/// Locked once the node becomes an atom: it can have no children.
+	pub atomized: bool,
+	pub priority: f32,
+}
+
+/// A weighted point of the power diagram: a disc (a point when `radius` is 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Site {
+	pub center: RspPoint,
+	pub radius: f64,
+}
+
+/// One convex atom: its endpoint node, its site, and its region.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Atom {
+	pub node: NodeId,
+	pub site: Site,
+	pub region: RspRegion,
+}
+
+/// A locked door edge between two atoms, at least a door span wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Door {
+	pub atoms: (usize, usize),
+	pub start: RspPoint,
+	pub end: RspPoint,
+}
+
+/// A connection's passage: a direct door, or a chain of doors through its pathway's atoms.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Passage {
+	pub rooms: (RoomId, RoomId),
+	pub pathway: Option<NodeId>,
+	/// Indices into [`World::doors`], from the first room to the second.
+	pub doors: Vec<usize>,
 }
 
 /// Why a requirement was dropped.
@@ -82,6 +157,8 @@ pub struct Dropped {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LogEntry {
 	pub decision: Decision,
+	/// Effective priority when resolved (its own, or inherited from decisions waiting on it).
+	pub priority: f32,
 	pub outcome: String,
 }
 
@@ -93,6 +170,12 @@ pub enum Decision {
 	Defaults,
 	/// Give a room its concrete radius and position.
 	Place(RoomId),
+	/// A connection's locked door edges, and its pathway node when the gap is wide.
+	Passage((RoomId, RoomId)),
+	/// The world outline, the space node and its atoms.
+	Fill,
+	/// An atom's remaining edges (index into the atoms).
+	CompleteAtom(usize),
 }
 
 /// A generated world. Connections are pairs with the lower id first, as straight corridors
@@ -101,6 +184,12 @@ pub enum Decision {
 pub struct World {
 	pub rooms: Vec<Room>,
 	pub connections: Vec<(RoomId, RoomId)>,
+	pub outline: RspRegion,
+	pub nodes: Vec<Node>,
+	/// Room `r`'s atom is atom `r`.
+	pub atoms: Vec<Atom>,
+	pub doors: Vec<Door>,
+	pub passages: Vec<Passage>,
 	pub dropped: Vec<Dropped>,
 	pub log: Vec<LogEntry>,
 }
