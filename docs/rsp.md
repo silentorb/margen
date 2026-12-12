@@ -67,7 +67,7 @@ Part of the [flow](rsp-flow.md), in `graph_subdivision.rs`. It zooms a design gr
    - Child directions repeat with period `P = 2π / n`, so exit directions are compared mod `P`.
    - The smallest arc holding them all is the complement of their largest gap. The first child's direction goes to that arc's centre, and every exit then lies within half the arc of some child.
    - `slack = P/2 − arc/2` is how far the pattern can turn before any exit changes child.
-   - This is closed-form, with no search. With no exits, the rotation is 0.
+   - This is closed-form, with no trial and error. With no exits, the rotation is 0.
 3. **Jitter** (`jitter_rotation`): a uniform turn in `±min(orientation_jitter, slack / 2)`. The default is 15°. It never changes which child an exit goes to.
 4. **Assign** (`assign_exits`): each exit goes to the child whose direction is angularly closest. Ties go to the lowest index.
 5. **Open drop** (`open_drop`, Ternary Open only):
@@ -111,7 +111,7 @@ Part of the [flow](rsp-flow.md), in `separations.rs`. These are the secondary co
 
 Part of the [flow](rsp-flow.md), in `distances.rs`. It is the first stage that produces geometry: positions in relative units.
 
-**The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. `resolve_distances(history, separations, config)` solves it by **hierarchical compaction**: closed-form bounds, with no search and no iteration.
+**The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. `resolve_distances(history, separations, config)` solves it by **hierarchical compaction**: closed-form bounds, with no trial and error and no iteration.
 
 **Steps:**
 1. **Crossing edges** (`crossing_edges`): every final edge parts at exactly one split, its endpoints' lowest common ancestor, or at the design level. That is the only place its length and direction are decided.

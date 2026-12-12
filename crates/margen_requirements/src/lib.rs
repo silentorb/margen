@@ -15,6 +15,7 @@ pub mod patterns;
 pub mod placement;
 pub mod power;
 pub mod queue;
+pub mod route;
 pub mod svg;
 
 #[cfg(test)]

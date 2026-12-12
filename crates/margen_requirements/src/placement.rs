@@ -12,7 +12,8 @@ use mythic_dice::Dice;
 
 use crate::atoms::realization_fits;
 use crate::facts::{directions_between, gap_range, is_active, is_connected, radius_range, Facts};
-use crate::model::{angle_difference, Dropped, GenerationError, Requirement, RequirementKind, RequirementsConfig, Room, RoomId};
+use crate::model::{angle_difference, effective_priority, Dropped, GenerationError, Requirement, RequirementKind, RequirementsConfig, Room, RoomId};
+use crate::route::{layout_violation, route_of, Route};
 
 const EPSILON: f64 = 1e-6;
 
@@ -139,54 +140,25 @@ pub fn is_valid(room: RoomId, candidate: Room, placed: &Placed, facts: &Facts, c
 			}
 		}
 	}
-	let existing = corridors_among(placed, facts);
-	let new: Vec<(RoomId, RoomId, Room, Room)> = placed
-		.iter()
-		.filter(|(other, _)| is_connected(facts, room, *other))
-		.map(|(other, placed_room)| (room, *other, candidate, *placed_room))
-		.collect();
-	let margin = 0.5 * config.clearance;
-	for (a, b, room_a, room_b) in &new {
-		let (start, end) = corridor(*room_a, *room_b);
-		for (other, placed_room) in placed {
-			if other != a && other != b && point_segment_distance(placed_room.center, start, end) < placed_room.radius + margin - EPSILON {
-				return false;
-			}
-		}
-		for (c, d, room_c, room_d) in &existing {
-			let shares = c == a || c == b || d == a || d == b;
-			let (s2, e2) = corridor(*room_c, *room_d);
-			if !shares && segments_cross(start, end, s2, e2) {
-				return false;
-			}
-		}
-	}
-	for (_, _, room_a, room_b) in &existing {
-		let (start, end) = corridor(*room_a, *room_b);
-		if point_segment_distance(candidate.center, start, end) < candidate.radius + margin - EPSILON {
-			return false;
-		}
-	}
 	let mut rooms: Vec<(RoomId, Room)> = placed.clone();
 	rooms.push((room, candidate));
-	let connections: Vec<(RoomId, RoomId)> = facts.connections.keys().copied().collect();
-	realization_fits(&rooms, &connections, config)
+	let routes = routes_among(&rooms, facts, config);
+	layout_violation(&rooms, &routes, config).is_none() && realization_fits(&rooms, facts, config)
 }
 
-fn corridors_among(placed: &Placed, facts: &Facts) -> Vec<(RoomId, RoomId, Room, Room)> {
-	let mut corridors = Vec::new();
-	for (i, (a, room_a)) in placed.iter().enumerate() {
-		for (b, room_b) in &placed[i + 1..] {
-			if is_connected(facts, *a, *b) {
-				corridors.push((*a, *b, *room_a, *room_b));
-			}
-		}
-	}
-	corridors
+/// The routes of every connection whose two rooms are both among `rooms`.
+pub fn routes_among(rooms: &[(RoomId, Room)], facts: &Facts, config: &RequirementsConfig) -> Vec<Route> {
+	let room = |id: RoomId| rooms.iter().find(|(r, _)| *r == id).map(|(_, room)| *room);
+	facts
+		.connections
+		.keys()
+		.filter_map(|(a, b)| Some(route_of(*a, room(*a)?, *b, room(*b)?, facts, config)))
+		.collect()
 }
 
 /// The lowest-priority active requirement constraining this placement: sizes of the room, and
-/// directions and distances between it and placed rooms. Ties drop the later requirement.
+/// directions, distances and approaches between it and placed rooms. Ties drop the later
+/// requirement. Priorities are effective ones (a child is capped by its parent).
 fn weakest_constraint(room: RoomId, placed: &Placed, facts: &Facts, requirements: &[Requirement]) -> Option<usize> {
 	let placed_ids: Vec<RoomId> = placed.iter().map(|(id, _)| *id).collect();
 	let involves = |a: RoomId, b: RoomId| (a == room && placed_ids.contains(&b)) || (b == room && placed_ids.contains(&a));
@@ -198,26 +170,19 @@ fn weakest_constraint(room: RoomId, placed: &Placed, facts: &Facts, requirements
 			RequirementKind::SizeRange { room: sized, .. } => *sized == room,
 			RequirementKind::Direction { from, to, .. } => involves(*from, *to),
 			RequirementKind::DistanceRange { a, b, .. } => involves(*a, *b),
+			RequirementKind::Approach { .. } => match requirement.parent.map(|p| &requirements[p].kind) {
+				Some(RequirementKind::Connected(a, b)) => involves(*a, *b),
+				_ => false,
+			},
 			_ => false,
 		})
-		.min_by(|(ia, a), (ib, b)| a.priority.total_cmp(&b.priority).then(ib.cmp(ia)))
+		.min_by(|(ia, _), (ib, _)| effective_priority(requirements, *ia).total_cmp(&effective_priority(requirements, *ib)).then(ib.cmp(ia)))
 		.map(|(index, _)| index)
 }
 
 /// Gap between two discs' edges (negative: they overlap).
 pub fn edge_gap(a: Room, b: Room) -> f64 {
 	length_point(a.center - b.center) - a.radius - b.radius
-}
-
-/// A connection's corridor: the straight segment between the two discs' edges.
-pub fn corridor(a: Room, b: Room) -> (RspPoint, RspPoint) {
-	let delta = b.center - a.center;
-	let d = length_point(delta);
-	if d < EPSILON {
-		return (a.center, a.center);
-	}
-	let unit = delta * (1.0 / d);
-	(a.center + unit * a.radius, b.center - unit * b.radius)
 }
 
 pub fn point_segment_distance(p: RspPoint, a: RspPoint, b: RspPoint) -> f64 {

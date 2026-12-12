@@ -5,11 +5,18 @@ use std::collections::BTreeSet;
 
 use mythic_dice::Dice;
 
-use crate::facts::{directions_between, required_gap, required_radius, DirectionFact, Facts, RangeFact};
+use crate::facts::{approach_of, directions_between, is_active, required_gap, required_radius, ApproachFact, DirectionFact, Facts, RangeFact};
 use crate::model::{angle_difference, pair, requirement_connections, requirement_rooms, Requirement, RequirementKind, RequirementsConfig};
 
 /// Apply requirement `index`'s pattern. Returns the facts with its commitments, or why it conflicts.
-pub fn apply(index: usize, requirement: &Requirement, facts: &Facts, config: &RequirementsConfig) -> Result<Facts, String> {
+/// A child is dropped with its parent.
+pub fn apply(index: usize, requirements: &[Requirement], facts: &Facts, config: &RequirementsConfig, dice: &mut Dice) -> Result<Facts, String> {
+	let requirement = &requirements[index];
+	if let Some(parent) = requirement.parent {
+		if !is_active(facts, parent) {
+			return Err(format!("its parent [{parent}] was dropped"));
+		}
+	}
 	let mut next = facts.clone();
 	for room in requirement_rooms(&requirement.kind) {
 		if let Some(count) = next.count {
@@ -68,6 +75,26 @@ pub fn apply(index: usize, requirement: &Requirement, facts: &Facts, config: &Re
 				}
 			}
 			next.gaps.push(RangeFact { rooms: pair(*a, *b), min: *min, max: *max, source: index });
+		}
+		RequirementKind::Approach { min_angle, max_angle } => {
+			let Some(RequirementKind::Connected(a, b)) = requirement.parent.map(|p| &requirements[p].kind) else {
+				return Err("an approach refines a connection".into());
+			};
+			if let Some(other) = approach_of(&next, *a, *b) {
+				return Err(format!("requirement {} already sets the {a}–{b} approach", other.source));
+			}
+			// The route winds round b on waypoint discs an orbit gap off its edge, so a must clear them.
+			let need = config.waypoint_orbit_gap + 2.0 * config.waypoint_radius + config.clearance;
+			let (min, max) = (need, need + (config.default_gap.1 - config.default_gap.0));
+			if let Some((lo, hi)) = required_gap(&next, *a, *b) {
+				if lo.max(min) > hi.min(max) {
+					return Err(format!("the {a}–{b} gap is already {lo}–{hi} m, and winding needs {need} m"));
+				}
+			}
+			next.gaps.push(RangeFact { rooms: pair(*a, *b), min, max, source: index });
+			let angle = min_angle + (max_angle - min_angle) * dice.get_float(1.0) as f64;
+			let side = if dice.get_int(1) == 0 { 1.0 } else { -1.0 };
+			next.approaches.push(ApproachFact { connection: pair(*a, *b), to: *b, angle, side, source: index });
 		}
 	}
 	Ok(next)

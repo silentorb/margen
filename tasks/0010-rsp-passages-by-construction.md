@@ -1,6 +1,6 @@
 ---
 id: 10
-title: Build every passage by construction instead of searching for it
+title: Build every passage by construction instead of finding it by trial and error
 status: blocked
 area: rsp-layout
 created: 2026-12-12
@@ -15,11 +15,11 @@ related:
 
 ## Goal
 
-Every connection's door-wide passage is a requirement, so it should exist because the flow builds it, not because a search finds it in random geometry. Settings should only set proportions (door size, atom coarseness); when sizes can't work together, that is a fit check reported up front, as articulation's `DoesNotFit` is.
+Every connection's door-wide passage is a requirement, so it should exist because the flow builds it, not because trial and error finds it in random geometry. Settings should only set proportions (door size, atom coarseness); when sizes can't work together, that is a fit check reported up front, as articulation's `DoesNotFit` is.
 
 ## Context
 
-Atoms currently seed rooms, fill the rest by Poisson sampling, relax, and only then search for each passage: a shared wall at least the door span wide, or a route through free atoms, one connection at a time. Nothing upstream reserves space for passages, and since yield ([task 0009](0009-rsp-priority.md)) rooms often sit exactly one gap apart. About 2 in 100 depth-5 maps fail with `NoPassage`, and the realization sweep accepts up to 2 (`ACCEPTED_DEPTH_5_NO_PASSAGE`).
+Atoms currently seed rooms, fill the rest by Poisson sampling, relax, and only then look for each passage by trial and error: a shared wall at least the door span wide, or a route through free atoms, one connection at a time. Nothing upstream reserves space for passages, and since yield ([task 0009](0009-rsp-priority.md)) rooms often sit exactly one gap apart. About 2 in 100 depth-5 maps fail with `NoPassage`, and the realization sweep accepts up to 2 (`ACCEPTED_DEPTH_5_NO_PASSAGE`).
 
 ## Constraints
 

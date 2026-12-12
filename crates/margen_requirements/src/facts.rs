@@ -23,6 +23,18 @@ pub struct DirectionFact {
 	pub source: usize,
 }
 
+/// An approach committed by a child requirement: the connection's path arrives at `to` at
+/// `angle` from the vector between the rooms, winding round `to` on `side` (+1 counter-clockwise,
+/// −1 clockwise, seen from `to`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApproachFact {
+	pub connection: (RoomId, RoomId),
+	pub to: RoomId,
+	pub angle: f64,
+	pub side: f64,
+	pub source: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
 	/// Locked by a room-count requirement.
@@ -36,6 +48,7 @@ pub struct Facts {
 	/// Gap ranges between two rooms' edges (lower id first).
 	pub gaps: Vec<RangeFact>,
 	pub directions: Vec<DirectionFact>,
+	pub approaches: Vec<ApproachFact>,
 	/// Requirements dropped after their facts were committed.
 	pub dropped: BTreeSet<usize>,
 }
@@ -105,4 +118,10 @@ pub fn directions_between(facts: &Facts, from: RoomId, to: RoomId) -> Vec<(f64, 
 			}
 		})
 		.collect()
+}
+
+/// The active approach of a connection, if any.
+pub fn approach_of(facts: &Facts, a: RoomId, b: RoomId) -> Option<&ApproachFact> {
+	let key = pair(a, b);
+	facts.approaches.iter().find(|f| f.connection == key && is_active(facts, f.source))
 }

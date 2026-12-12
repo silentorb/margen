@@ -1,6 +1,6 @@
 # Fallbacks and provisional methods inventory
 
-Creative fallbacks are steps that compensate, at least partly, for what an earlier step produced. Provisional methods are trial-and-error steps (probing, retrying, rejection sampling, bounded search) allowed with the user's permission until a more robust abstraction replaces them. [abstract-to-concrete.md](abstract-to-concrete.md#intentional-steps-never-fix-upstream-problems-downstream) allows both, with this inventory, so that none becomes a hidden crutch.
+Creative fallbacks are steps that compensate, at least partly, for what an earlier step produced. Provisional methods are trial-and-error steps (probing by doing, retrying, rejection sampling, bounded trial search) allowed with the user's permission until a more robust abstraction replaces them. [abstract-to-concrete.md](abstract-to-concrete.md#intentional-steps-never-fix-upstream-problems-downstream) allows both, with this inventory, so that none becomes a hidden crutch.
 
 **Kinds:**
 - **Robustness:** the earlier output is reasonable, and the fallback makes the result dependable for every reasonable input.

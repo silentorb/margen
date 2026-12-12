@@ -20,5 +20,6 @@ Routine does not mean modest:
 - Prefer **constructive** methods that are correct by construction: each step knows how to produce a valid result directly.
 - Avoid **generate-and-test** methods: rejection sampling, retry-until-valid loops, backtracking search, stochastic optimisation, and output that is thrown away when it fails a check.
 - Every step should finish predictably and succeed for every valid input.
-- When a result is unsatisfying, add or refine a pattern. Do not add a search that hopes to stumble on something better.
+- When a result is unsatisfying, add or refine a pattern. Do not add trial and error that hopes to stumble on something better.
+- **Searching is not the problem; trial and error is.** Searching and probing are fine when they query the data abstractly: computing a feasible region, finding the nearest site, a graph search over known structure. What's ruled out is querying by doing: making a change or a candidate, testing it, and throwing it away when it fails.
 - **Exception, provisional only:** with the user's permission, trial and error may be used while prototyping and as a short-term solution, as long as it is inventoried and expected to be replaced by a more robust abstraction ([abstract-to-concrete.md](abstract-to-concrete.md#intentional-steps-never-fix-upstream-problems-downstream)).

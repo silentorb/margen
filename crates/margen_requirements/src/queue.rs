@@ -10,9 +10,10 @@ use mythic_dice::Dice;
 use crate::atoms::{fill_space, passage_plan, DiscRef};
 use crate::facts::{is_active, Facts};
 use crate::model::{
-	requirement_connections, requirement_rooms, Atom, Decision, Door, Dropped, GenerationError, LogEntry, Node, NodeId, NodeKind, Passage, Requirement, RequirementKind,
-	RequirementsConfig, RoomId, Site, World,
+	effective_priority, is_child_kind, refines, requirement_connections, requirement_rooms, Atom, Decision, Door, Dropped, GenerationError, LogEntry, Node, NodeId, NodeKind,
+	Passage, Requirement, RequirementKind, RequirementsConfig, RoomId, Site, Waypoint, World,
 };
+use crate::route::route_of;
 use crate::patterns::{apply, apply_defaults};
 use crate::placement::{place_room, Placed};
 use crate::power::{cell, world_outline};
@@ -42,6 +43,7 @@ struct State<'a> {
 	/// Locked door edges between endpoint nodes.
 	doors: Vec<(NodeId, NodeId, margen_rsp::RspPoint, margen_rsp::RspPoint)>,
 	passages: Vec<Passage>,
+	waypoints: Vec<Waypoint>,
 	outline: margen_rsp::RspRegion,
 	/// Atom order (rooms first, by id) and regions, once the fill has run.
 	atom_nodes: Vec<NodeId>,
@@ -101,12 +103,15 @@ pub fn generate(seed: i32, requirements: &[Requirement], config: &RequirementsCo
 		sites: Vec::new(),
 		doors: Vec::new(),
 		passages: Vec::new(),
+		waypoints: Vec::new(),
 		outline: Default::default(),
 		atom_nodes: Vec::new(),
 		regions: BTreeMap::new(),
 	};
+	// A child waits on its parent and is capped by its priority.
 	for (index, requirement) in requirements.iter().enumerate() {
-		post(&mut state, Decision::Requirement(index), requirement.priority, Vec::new());
+		let prerequisites = requirement.parent.map(|p| vec![vec![Decision::Requirement(p)]]).unwrap_or_default();
+		post(&mut state, Decision::Requirement(index), effective_priority(requirements, index), prerequisites);
 	}
 	let all_requirements = (0..requirements.len()).map(|i| vec![Decision::Requirement(i)]).collect();
 	post(&mut state, Decision::Defaults, 0.0, all_requirements);
@@ -132,6 +137,7 @@ pub fn generate(seed: i32, requirements: &[Requirement], config: &RequirementsCo
 	Ok(World {
 		rooms: state.placed.into_iter().map(|(_, room)| room).collect(),
 		connections: state.facts.connections.keys().copied().collect(),
+		waypoints: state.waypoints,
 		outline: state.outline,
 		atoms: state.atom_nodes.iter().enumerate().map(|(i, n)| Atom { node: *n, site: site_of[n], region: state.regions.remove(&i).unwrap_or_default() }).collect(),
 		doors: state.doors.iter().map(|(a, b, start, end)| Door { atoms: (atom_index[a], atom_index[b]), start: *start, end: *end }).collect(),
@@ -145,7 +151,7 @@ pub fn generate(seed: i32, requirements: &[Requirement], config: &RequirementsCo
 fn resolve(state: &mut State, decision: Decision) -> Result<String, GenerationError> {
 	let (requirements, config) = (state.requirements, state.config);
 	match decision {
-		Decision::Requirement(index) => Ok(match apply(index, &requirements[index], &state.facts, config) {
+		Decision::Requirement(index) => Ok(match apply(index, requirements, &state.facts, config, &mut state.dice) {
 			Ok(next) => {
 				state.facts = next;
 				"committed".to_string()
@@ -192,33 +198,49 @@ fn resolve(state: &mut State, decision: Decision) -> Result<String, GenerationEr
 		}
 		Decision::Passage((a, b)) => {
 			let room = |id: RoomId| state.placed.iter().find(|(r, _)| *r == id).unwrap().1;
-			let plan = passage_plan(a, room(a), b, room(b), config);
+			let route = route_of(a, room(a), b, room(b), &state.facts, config);
+			let plan = passage_plan(&route, room(a), room(b), config);
 			let priority = connection_priority((a, b), &state.facts, requirements);
-			let pathway = (!plan.corridor.is_empty()).then(|| {
-				state.nodes.push(Node { kind: NodeKind::Pathway((a, b)), parent: Some(0), atomized: false, priority });
-				state.nodes.len() - 1
-			});
-			let mut chain = Vec::new();
-			for disc in &plan.corridor {
-				state.nodes.push(Node { kind: NodeKind::Atom, parent: pathway, atomized: true, priority });
+			let mut waypoint_nodes = Vec::new();
+			let mut waypoints = Vec::new();
+			for (i, site) in plan.waypoints.iter().enumerate() {
+				state.nodes.push(Node { kind: NodeKind::Waypoint((a, b), i), parent: Some(0), atomized: true, priority });
 				let node = state.nodes.len() - 1;
-				state.sites.push((node, *disc));
-				chain.push(node);
+				state.sites.push((node, *site));
+				state.waypoints.push(Waypoint { connection: (a, b), node, site: *site });
+				waypoint_nodes.push(node);
+				waypoints.push(state.waypoints.len() - 1);
+			}
+			let mut pathways = Vec::new();
+			let mut legs: Vec<Vec<NodeId>> = Vec::new();
+			for (leg, corridor) in plan.legs.iter().enumerate() {
+				let mut chain = Vec::new();
+				if !corridor.is_empty() {
+					state.nodes.push(Node { kind: NodeKind::Pathway((a, b), leg), parent: Some(0), atomized: false, priority });
+					let pathway = state.nodes.len() - 1;
+					pathways.push(pathway);
+					for disc in corridor {
+						state.nodes.push(Node { kind: NodeKind::Atom, parent: Some(pathway), atomized: true, priority });
+						let node = state.nodes.len() - 1;
+						state.sites.push((node, *disc));
+						chain.push(node);
+					}
+				}
+				legs.push(chain);
 			}
 			let node_of = |disc: DiscRef| match disc {
 				DiscRef::Room(r) => room_node(r),
-				DiscRef::Corridor(i) => chain[i],
+				DiscRef::Waypoint(i) => waypoint_nodes[i],
+				DiscRef::Corridor(leg, i) => legs[leg][i],
 			};
 			let mut doors = Vec::new();
 			for door in &plan.doors {
 				state.doors.push((node_of(door.owners.0), node_of(door.owners.1), door.start, door.end));
 				doors.push(state.doors.len() - 1);
 			}
-			state.passages.push(Passage { rooms: (a, b), pathway, doors });
-			Ok(match pathway {
-				Some(_) => format!("pathway of {} atoms, {} door edges locked", chain.len(), plan.doors.len()),
-				None => "door edge locked".to_string(),
-			})
+			let atoms: usize = legs.iter().map(Vec::len).sum();
+			state.passages.push(Passage { rooms: (a, b), waypoints, pathways, doors });
+			Ok(format!("{} waypoints, {} pathway atoms, {} door edges locked", plan.waypoints.len(), atoms, plan.doors.len()))
 		}
 		Decision::Fill => {
 			let discs: Vec<Site> = state.sites.iter().map(|(_, s)| *s).collect();
@@ -268,7 +290,7 @@ fn room_priority(room: RoomId, facts: &Facts, requirements: &[Requirement]) -> f
 		.iter()
 		.enumerate()
 		.filter(|(index, requirement)| is_active(facts, *index) && requirement_rooms(&requirement.kind).contains(&room))
-		.map(|(_, requirement)| requirement.priority)
+		.map(|(index, _)| effective_priority(requirements, index))
 		.fold(0.0, f32::max)
 }
 
@@ -279,7 +301,7 @@ fn connection_priority(connection: (RoomId, RoomId), facts: &Facts, requirements
 		.iter()
 		.enumerate()
 		.filter(|(index, requirement)| is_active(facts, *index) && requirement_connections(&requirement.kind).contains(&connection))
-		.map(|(_, requirement)| requirement.priority)
+		.map(|(index, _)| effective_priority(requirements, index))
 		.fold(0.0, f32::max)
 }
 
@@ -290,6 +312,12 @@ fn validate_input(requirements: &[Requirement]) -> Result<(), GenerationError> {
 		let invalid = |reason: &str| Err(GenerationError::InvalidRequirement { requirement: index, reason: reason.to_string() });
 		if !(0.0..=1.0).contains(&requirement.priority) {
 			return invalid("priority must be in [0, 1]");
+		}
+		match requirement.parent {
+			Some(parent) if parent >= requirements.len() || parent == index => return invalid("its parent doesn't exist"),
+			Some(parent) if !refines(&requirement.kind, &requirements[parent].kind) => return invalid("it can't refine its parent's kind"),
+			None if is_child_kind(&requirement.kind) => return invalid("it refines a parent and has none"),
+			_ => {}
 		}
 		match &requirement.kind {
 			RequirementKind::RoomCount(_) => {}
@@ -315,6 +343,11 @@ fn validate_input(requirements: &[Requirement]) -> Result<(), GenerationError> {
 			RequirementKind::DistanceRange { a, b, min, max } => {
 				if a == b || min > max {
 					return invalid("needs two rooms and min ≤ max");
+				}
+			}
+			RequirementKind::Approach { min_angle, max_angle } => {
+				if !(0.0 <= *min_angle && min_angle <= max_angle && *max_angle <= PI) {
+					return invalid("needs 0 ≤ min ≤ max ≤ π");
 				}
 			}
 		}

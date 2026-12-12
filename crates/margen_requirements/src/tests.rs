@@ -5,6 +5,7 @@ use crate::ladder::step_depth;
 use crate::model::{describe, GenerationError, Requirement, RequirementKind, RequirementsConfig, World};
 use crate::placement::edge_gap;
 use crate::svg::{index_svg, ladder_svg};
+use crate::checks::arrival_angle;
 use crate::{check_essential, conflicts, generate, holds, ladder, step_requirements, validate_ladder};
 
 const SEEDS: std::ops::Range<i32> = 0..24;
@@ -27,7 +28,7 @@ fn assert_sound(name: &str, requirements: &[Requirement], worlds: &[(i32, Result
 		let dropped: BTreeSet<usize> = world.dropped.iter().map(|d| d.requirement).collect();
 		for (i, requirement) in requirements.iter().enumerate() {
 			if !dropped.contains(&i) {
-				assert!(holds(requirement, world), "{name} seed {seed}: [{i}] {} doesn't hold", describe(requirement));
+				assert!(holds(requirements, i, world), "{name} seed {seed}: [{i}] {} doesn't hold", describe(requirement));
 			}
 		}
 	}
@@ -62,6 +63,28 @@ fn assert_variety(name: &str, requirements: &[Requirement], worlds: &[World], co
 		let s = spread(worlds.iter().map(|w| edge_gap(w.rooms[0], w.rooms[1])).collect());
 		assert!(s >= 0.4 * (gap_hi - gap_lo), "{name}: the 0–1 gap barely varies ({s:.2} m)");
 	}
+	// An approach's open aspects: the arrival angle within its range, and the side it winds on.
+	for requirement in requirements {
+		let (RequirementKind::Approach { min_angle, max_angle }, Some(parent)) = (&requirement.kind, requirement.parent) else {
+			continue;
+		};
+		let RequirementKind::Connected(a, b) = requirements[parent].kind else { continue };
+		let angles: Vec<f64> = worlds.iter().map(|w| arrival_angle(w, a, b).unwrap()).collect();
+		let s = spread(angles);
+		assert!(s >= 0.4 * (max_angle - min_angle), "{name}: the arrival angle barely varies ({:.1}°)", s.to_degrees());
+		let sides: BTreeSet<bool> = worlds.iter().map(|w| winding_side(w, a, b) > 0.0).collect();
+		assert_eq!(sides.len(), 2, "{name}: the route always winds the same way");
+	}
+}
+
+/// Which way connection `a`–`b`'s route winds round `b`: the sign of the turn from the vector
+/// `b → a` to `b → its waypoint nearest a`.
+fn winding_side(world: &World, a: usize, b: usize) -> f64 {
+	let passage = world.passages.iter().find(|p| p.rooms == crate::model::pair(a, b)).unwrap();
+	let first = if a == passage.rooms.0 { passage.waypoints.first() } else { passage.waypoints.last() };
+	let w = world.waypoints[*first.unwrap()].site.center;
+	let (rb, ra) = (world.rooms[b].center, world.rooms[a].center);
+	margen_rsp::cross_point(ra - rb, w - rb)
 }
 
 #[test]
@@ -72,9 +95,12 @@ fn ladder_is_one_traceable_tree() {
 		match step.parent {
 			None => assert!(own.is_empty()),
 			Some(parent) => {
-				let mut expected = step_requirements(&ladder(), parent);
-				expected.extend(step.increment.clone());
-				assert_eq!(own, expected, "{}: its parent's requirements plus its one increment", step.name);
+				let expected = step_requirements(&ladder(), parent);
+				let (last, rest) = own.split_last().unwrap();
+				assert_eq!(rest, &expected[..], "{}: its parent's requirements plus its one increment", step.name);
+				let increment = step.increment.as_ref().unwrap();
+				assert_eq!((&last.kind, last.priority), (&increment.kind, increment.priority), "{}: its one increment", step.name);
+				assert_eq!(last.parent.is_some(), step.refines.is_some(), "{}: a refining step's increment has a parent", step.name);
 			}
 		}
 	}
@@ -130,8 +156,68 @@ fn malformed_input_is_an_error() {
 		RequirementKind::SizeRange { room: 0, min: 5.0, max: 4.0 },
 	];
 	for kind in bad {
-		let result = generate(0, &[Requirement { kind, priority: 1.0 }], &config);
+		let result = generate(0, &[Requirement::new(kind, 1.0)], &config);
 		assert!(matches!(result, Err(GenerationError::InvalidRequirement { requirement: 0, .. })));
+	}
+}
+
+#[test]
+fn malformed_nesting_is_an_error() {
+	let config = RequirementsConfig::default();
+	let approach = || RequirementKind::Approach { min_angle: 1.0, max_angle: 2.0 };
+	let cases: Vec<(Vec<Requirement>, usize)> = vec![
+		// A child without a parent.
+		(vec![Requirement::new(approach(), 1.0)], 0),
+		// A missing parent, and itself as parent.
+		(vec![Requirement::refining(3, approach(), 1.0)], 0),
+		(vec![Requirement::refining(0, approach(), 1.0)], 0),
+		// A parent of a kind it can't refine.
+		(vec![Requirement::new(RequirementKind::RoomCount(2), 1.0), Requirement::refining(0, approach(), 1.0)], 1),
+		// A kind that refines nothing, given a parent.
+		(vec![Requirement::new(RequirementKind::Connected(0, 1), 1.0), Requirement::refining(0, RequirementKind::RoomCount(2), 1.0)], 1),
+		// Angles out of range.
+		(vec![Requirement::new(RequirementKind::Connected(0, 1), 1.0), Requirement::refining(0, RequirementKind::Approach { min_angle: 2.0, max_angle: 4.0 }, 1.0)], 1),
+	];
+	for (requirements, index) in cases {
+		let result = generate(0, &requirements, &config);
+		assert!(matches!(result, Err(GenerationError::InvalidRequirement { requirement, .. }) if requirement == index), "{requirements:?}: {result:?}");
+	}
+}
+
+#[test]
+fn nested_child_is_capped_by_its_parent() {
+	let config = RequirementsConfig::default();
+	let requirements = [
+		Requirement::new(RequirementKind::Connected(0, 1), 0.6),
+		Requirement::refining(0, RequirementKind::Approach { min_angle: 1.4, max_angle: 1.7 }, 1.0),
+	];
+	for seed in SEEDS {
+		let world = generate(seed, &requirements, &config).unwrap();
+		let entry = |decision| world.log.iter().find(|e| e.decision == decision).unwrap();
+		let (parent, child) = (entry(crate::model::Decision::Requirement(0)), entry(crate::model::Decision::Requirement(1)));
+		assert!(child.priority <= parent.priority, "seed {seed}: the child outranks its parent");
+		let at = |decision| world.log.iter().position(|e| e.decision == decision).unwrap();
+		assert!(at(crate::model::Decision::Requirement(0)) < at(crate::model::Decision::Requirement(1)), "seed {seed}: the child waits on its parent");
+		assert!(holds(&requirements, 1, &world), "seed {seed}");
+	}
+}
+
+#[test]
+fn approach_winds_round_the_second_room() {
+	let config = RequirementsConfig::default();
+	for (step, min_waypoints) in [("two-rooms-right-angle", 1), ("two-rooms-reversed", 2)] {
+		for seed in SEEDS {
+			let world = generate(seed, &step_requirements(&ladder(), step), &config).unwrap();
+			assert!(world.waypoints.len() >= min_waypoints, "{step} seed {seed}: {} waypoints", world.waypoints.len());
+			let waypoints = world.nodes.iter().filter(|n| matches!(n.kind, crate::model::NodeKind::Waypoint(..))).count();
+			assert_eq!(waypoints, world.waypoints.len(), "{step} seed {seed}: every waypoint is a node");
+		}
+	}
+	// Given as dot products: a right angle at most, so the path never arrives head on.
+	let requirements = [Requirement::new(RequirementKind::Connected(0, 1), 1.0), Requirement::refining(0, crate::model::approach_from_dot(-1.0, 0.0), 1.0)];
+	for seed in SEEDS {
+		let world = generate(seed, &requirements, &config).unwrap();
+		assert!(arrival_angle(&world, 0, 1).unwrap() >= std::f64::consts::FRAC_PI_2 - 1e-4, "seed {seed}");
 	}
 }
 
@@ -145,7 +231,7 @@ fn deterministic_per_seed() {
 #[test]
 fn passages_follow_the_gap() {
 	let config = RequirementsConfig::default();
-	let pathways = |world: &World| world.nodes.iter().filter(|n| matches!(n.kind, crate::model::NodeKind::Pathway(_))).count();
+	let pathways = |world: &World| world.nodes.iter().filter(|n| matches!(n.kind, crate::model::NodeKind::Pathway(..))).count();
 	for seed in SEEDS {
 		let touching = generate(seed, &step_requirements(&ladder(), "two-rooms-touching"), &config).unwrap();
 		assert_eq!(pathways(&touching), 0, "seed {seed}: a direct door");
@@ -160,8 +246,8 @@ fn passages_follow_the_gap() {
 fn passage_before_lower_priority_placement() {
 	let config = RequirementsConfig::default();
 	let requirements = [
-		Requirement { kind: RequirementKind::Connected(0, 1), priority: 1.0 },
-		Requirement { kind: RequirementKind::RoomCount(3), priority: 0.5 },
+		Requirement::new(RequirementKind::Connected(0, 1), 1.0),
+		Requirement::new(RequirementKind::RoomCount(3), 0.5),
 	];
 	for seed in SEEDS {
 		let world = generate(seed, &requirements, &config).unwrap();

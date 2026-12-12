@@ -11,6 +11,20 @@ pub type RoomId = usize;
 pub struct Requirement {
 	pub kind: RequirementKind,
 	pub priority: f32,
+	/// The requirement this one refines (index into the input), as an adjective refines a noun. A
+	/// child waits on its parent, is capped by its priority and is dropped with it.
+	pub parent: Option<usize>,
+}
+
+impl Requirement {
+	pub fn new(kind: RequirementKind, priority: f32) -> Self {
+		Self { kind, priority, parent: None }
+	}
+
+	/// A child requirement refining `parent`.
+	pub fn refining(parent: usize, kind: RequirementKind, priority: f32) -> Self {
+		Self { kind, priority, parent: Some(parent) }
+	}
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +44,39 @@ pub enum RequirementKind {
 	SizeRange { room: RoomId, min: f64, max: f64 },
 	/// The gap between the two discs' edges, metres.
 	DistanceRange { a: RoomId, b: RoomId, min: f64, max: f64 },
+	/// Refines `Connected(a, b)`: the angle between the direction of travel as the path enters `b`
+	/// and the vector from `a` to `b` (radians, 0 = straight, π/2 = a right angle, π = reversed).
+	/// The path winds through waypoints around `b` to arrive that way.
+	Approach { min_angle: f64, max_angle: f64 },
+}
+
+/// An approach from a range of dot products between the arrival direction and the vector from
+/// `a` to `b` (1 = straight, 0 = a right angle, −1 = reversed).
+pub fn approach_from_dot(lo: f64, hi: f64) -> RequirementKind {
+	RequirementKind::Approach { min_angle: hi.clamp(-1.0, 1.0).acos(), max_angle: lo.clamp(-1.0, 1.0).acos() }
+}
+
+/// Whether a child kind can refine a parent kind.
+pub fn refines(child: &RequirementKind, parent: &RequirementKind) -> bool {
+	matches!((child, parent), (RequirementKind::Approach { .. }, RequirementKind::Connected(..)))
+}
+
+/// Whether a kind only exists as a refinement of a parent.
+pub fn is_child_kind(kind: &RequirementKind) -> bool {
+	matches!(kind, RequirementKind::Approach { .. })
+}
+
+/// A requirement's effective priority: its own, capped by its ancestors'.
+pub fn effective_priority(requirements: &[Requirement], index: usize) -> f32 {
+	let mut priority = requirements[index].priority;
+	let mut current = requirements[index].parent;
+	let mut steps = 0;
+	while let Some(parent) = current.filter(|p| *p < requirements.len() && steps < requirements.len()) {
+		priority = priority.min(requirements[parent].priority);
+		current = requirements[parent].parent;
+		steps += 1;
+	}
+	priority
 }
 
 /// Settings for essential requirements and default patterns. Proportions only: none decides
@@ -59,6 +106,10 @@ pub struct RequirementsConfig {
 	pub relax_rounds: usize,
 	/// The world outline's margin around every room and pathway disc.
 	pub world_margin: f64,
+	/// Proportion: the radius of a waypoint's disc on a winding route.
+	pub waypoint_radius: f64,
+	/// Proportion: the gap between a room's edge and the waypoint discs winding around it.
+	pub waypoint_orbit_gap: f64,
 }
 
 impl Default for RequirementsConfig {
@@ -75,6 +126,8 @@ impl Default for RequirementsConfig {
 			atom_spacing: 6.0,
 			relax_rounds: 2,
 			world_margin: 3.0,
+			waypoint_radius: 2.0,
+			waypoint_orbit_gap: 3.0,
 		}
 	}
 }
@@ -96,8 +149,11 @@ pub type NodeId = usize;
 pub enum NodeKind {
 	World,
 	Room(RoomId),
-	/// A connection with a gap: a corridor a player would recognise.
-	Pathway((RoomId, RoomId)),
+	/// A leg of a connection (its index along the route) with a gap: a corridor a player would
+	/// recognise.
+	Pathway((RoomId, RoomId), usize),
+	/// A bend of a winding connection (its index along the route): a conceptual node, one atom.
+	Waypoint((RoomId, RoomId), usize),
 	/// Space between the non-space nodes, owned by the lowest common ancestor of its two nearest
 	/// rooms (the world, while the hierarchy is flat).
 	Space,
@@ -136,11 +192,23 @@ pub struct Door {
 	pub end: RspPoint,
 }
 
-/// A connection's passage: a direct door, or a chain of doors through its pathway's atoms.
+/// A bend of a winding connection: a disc on the route.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waypoint {
+	pub connection: (RoomId, RoomId),
+	pub node: NodeId,
+	pub site: Site,
+}
+
+/// A connection's passage: its legs (room or waypoint to the next), each a direct door or a chain
+/// of doors through its pathway's atoms.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Passage {
 	pub rooms: (RoomId, RoomId),
-	pub pathway: Option<NodeId>,
+	/// Indices into [`World::waypoints`], from the first room to the second.
+	pub waypoints: Vec<usize>,
+	/// Pathway nodes of the legs that have a gap.
+	pub pathways: Vec<NodeId>,
 	/// Indices into [`World::doors`], from the first room to the second.
 	pub doors: Vec<usize>,
 }
@@ -170,7 +238,8 @@ pub enum Decision {
 	Defaults,
 	/// Give a room its concrete radius and position.
 	Place(RoomId),
-	/// A connection's locked door edges, and its pathway node when the gap is wide.
+	/// A connection's waypoints, its locked door edges, and a pathway node for each leg with a
+	/// wide gap.
 	Passage((RoomId, RoomId)),
 	/// The world outline, the space node and its atoms.
 	Fill,
@@ -184,6 +253,7 @@ pub enum Decision {
 pub struct World {
 	pub rooms: Vec<Room>,
 	pub connections: Vec<(RoomId, RoomId)>,
+	pub waypoints: Vec<Waypoint>,
 	pub outline: RspRegion,
 	pub nodes: Vec<Node>,
 	/// Room `r`'s atom is atom `r`.
@@ -232,6 +302,15 @@ pub fn requirement_rooms(kind: &RequirementKind) -> Vec<RoomId> {
 		RequirementKind::Direction { from, to, .. } => vec![*from, *to],
 		RequirementKind::SizeRange { room, .. } => vec![*room],
 		RequirementKind::DistanceRange { a, b, .. } => vec![*a, *b],
+		RequirementKind::Approach { .. } => Vec::new(),
+	}
+}
+
+/// Rooms a requirement refers to, through its parent for a child.
+pub fn requirement_rooms_in(requirements: &[Requirement], index: usize) -> Vec<RoomId> {
+	match requirements[index].parent {
+		Some(parent) if parent < requirements.len() && parent != index => requirement_rooms(&requirements[parent].kind),
+		_ => requirement_rooms(&requirements[index].kind),
 	}
 }
 
@@ -247,8 +326,12 @@ pub fn describe(requirement: &Requirement) -> String {
 		}
 		RequirementKind::SizeRange { room, min, max } => format!("room {room} radius {min}–{max} m"),
 		RequirementKind::DistanceRange { a, b, min, max } => format!("{a}–{b} gap {min}–{max} m"),
+		RequirementKind::Approach { min_angle, max_angle } => format!("arrival {:.0}–{:.0}°", min_angle.to_degrees(), max_angle.to_degrees()),
 	};
-	format!("{kind} (p {})", requirement.priority)
+	match requirement.parent {
+		Some(parent) => format!("{kind}, refines [{parent}] (p {})", requirement.priority),
+		None => format!("{kind} (p {})", requirement.priority),
+	}
 }
 
 fn join(rooms: &[RoomId], separator: &str) -> String {

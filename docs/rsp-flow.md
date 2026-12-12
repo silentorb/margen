@@ -72,7 +72,7 @@ Separations derive every separation from graph subdivision:
 Distance resolution resolves the forces rule by hierarchical compaction:
 - **Objective:** connected nodes as close as possible.
 - **Constraints:** orientation ranges (cone conditions; each edge's range widens as its priority falls) and separations (half-plane conditions with gaps).
-- **Well-posed:** with sides fixed by graph subdivision and separations, every condition is linear in each split's spacing, so each spacing has a closed-form minimum. No search, no iteration, always feasible.
+- **Well-posed:** with sides fixed by graph subdivision and separations, every condition is linear in each split's spacing, so each spacing has a closed-form minimum. No trial and error, no iteration, always feasible.
 - **Order:** coarse levels resolve their spacing from their already-laid-out children, then positions are placed top-down.
 
 This mirrors compaction in graph drawing's topology → shape → metrics pipeline.

@@ -9,7 +9,7 @@
   - every room's radius is at least `min_radius` (2 m), so the player fits;
   - connected rooms don't overlap (touching is a door), and other rooms keep `clearance` (1 m);
   - every room is reachable;
-  - corridors don't cross each other or pass through other rooms;
+  - corridors (through their waypoints) don't cross each other or pass through other rooms or waypoints, and waypoints keep the clearance from discs they aren't connected to;
   - atoms tile the world, every room's disc lies inside its atom, and every connection has a passage of door edges at least `door_span` (3.2 m) wide.
 - **Definition (configured) requirements** are what a design asks for. Unqualified, "requirements" means these. Each has a priority from 0 to 1 that both orders its decisions and decides what gives way in a conflict.
 
@@ -24,8 +24,37 @@ Rooms are discs, and connections are straight corridors between their edges. Dis
 | `Direction { from, to, angle, tolerance }` | a direction sector from `from` to `to` | the direction is within the tolerance |
 | `SizeRange { room, min, max }` | a radius range | the radius is in range |
 | `DistanceRange { a, b, min, max }` | a range for the gap between the discs' edges | the gap is in range |
+| `Approach { min_angle, max_angle }`, refining `Connected(a, b)` | an arrival angle and a winding side, and the gap the winding needs | the path enters b at an angle in range |
 
-Rooms referred to by a requirement exist without a room count. Direction and distance apply to any two rooms, connected or not. Every requirement is also its own check, `holds(requirement, world)`; `check_essential` checks the essential ones.
+Rooms referred to by a requirement exist without a room count. Direction and distance apply to any two rooms, connected or not. Every requirement is also its own check, `holds(requirements, i, world)`; `check_essential` checks the essential ones.
+
+### Nested requirements
+
+A requirement may refine a **parent** requirement, as an adjective refines a noun (`Requirement::refining(parent, kind, priority)`). Each child kind names the parent kinds it can refine; so far, an approach refines a connection. A child:
+- waits for its parent's decision;
+- is capped by its parent's priority: its effective priority is the lower of the two, so it never outranks its parent or lends it priority in the queue;
+- is dropped when its parent is ("its parent [p] was dropped").
+
+A missing parent, a parent of the wrong kind, or a child kind without a parent is an `InvalidRequirement`.
+
+### Approach and waypoints
+
+A straight connection arrives at b along the vector from a to b. **The arrival angle** is the angle between the direction of travel as the path enters b and that vector: 0° is straight, 90° a right angle, 180° reversed, where the player passes b and comes back to it from its far side. The range can also be given as dot products (`approach_from_dot`: 1 straight, 0 a right angle, −1 reversed). This is intentional mazing: to some degree the player moves away from the destination before reaching it.
+
+**The approach's pattern commits:**
+- an arrival angle in its range and a winding side, both from the seed;
+- a gap range between a and b that starts at what the winding needs (`waypoint_orbit_gap + 2 × waypoint_radius + clearance`, 8 m by default) and is as wide as the default gap. A conflicting higher-priority distance drops the approach, and the reverse.
+
+**The route is constructed, with no trial and error.** Its **waypoints** are discs (`waypoint_radius`, 2 m), each a conceptual node (`NodeKind::Waypoint`) and one atom, like a room:
+- **The last waypoint touches b** at the arrival angle, so the last leg enters b in that direction through a direct door.
+- **Alone,** it is reached straight from a, while that leg meets it at a right angle or wider.
+- **Otherwise the route winds round an orbit** `waypoint_orbit_gap` (3 m) off b's edge:
+  - the first leg runs straight from a as far round as the *clear circle* allows (b plus half an atom spacing, the largest corridor disc, plus the clearance);
+  - the route steps round the orbit at the largest step whose chord still clears that circle, never so small that neighbours overlap;
+  - it drops to the last waypoint along the tangent of the circle that waypoint sits on.
+- **Every bend is at least a right angle.** A waypoint's two doors lie where its neighbours' cells meet its own, so they fit a bend β when its radius is at least half a door span / tan(β/2). At a right angle that is half a span, so `waypoint_radius` must be at least that.
+
+**Each leg** (a → waypoints → b) is an ordinary passage between two discs: a direct door, or a pathway with corridor atoms. The connection a–b stays one connection; its passage lists its waypoints, the pathway node of each leg with a gap, and its doors from the first room to the second.
 
 **Open aspects** are decided by default patterns, varied by the seed:
 - radius in `default_radius` (2.5–8 m);
@@ -40,7 +69,8 @@ Rooms referred to by a requirement exist without a room count. Direction and dis
 ```
 world
 ├── room r                  (endpoint: one atom; room r's atom is atom r)
-├── pathway a–b             (a connection with a gap of at least pathway_min_gap, 2 m)
+├── waypoint a–b k          (a bend of a winding connection: one atom)
+├── pathway a–b k           (a connection's leg k with a gap of at least pathway_min_gap, 2 m)
 │   └── atom …              (one per atom_spacing, 6 m, of corridor)
 └── space                   (owned by the lowest common ancestor of its two nearest rooms:
     └── atom …               the world, while the hierarchy is flat)
@@ -49,7 +79,8 @@ world
 **Atoms are power-diagram cells.** A power diagram is a Voronoi diagram weighted by radius, so each cell is an intersection of half-planes clipped to the world.
 - **Sites:**
   - a room's site is its disc;
-  - a pathway is a chain of touching discs along the corridor's line;
+  - a waypoint's site is its disc;
+  - a pathway is a chain of touching discs along its leg's line;
   - space atoms are points.
 - **Discs don't overlap,** so each stays inside its atom. Touching discs divide at their touching point.
 - **World outline:** the convex hull of every room and pathway disc, each widened into an octagon by `world_margin` (3 m), as the RSP flow's `world_outline` does.
@@ -57,9 +88,10 @@ world
 **Atoms are decided in parts.** A passage's door edges come first, at the connection's priority, and the rest of each atom later.
 - **Door edges** are locked segments at least `door_span` wide:
   - a single door on the dividing line between the two rooms when the gap is under 2 m;
-  - otherwise one door at every joint of the pathway chain.
+  - otherwise one door at every joint of the pathway chain;
+  - per leg, for a winding connection.
 - **Nothing may cut a door edge.** A site cuts one exactly when it is nearer in power distance at one of the edge's two ends, because that difference is linear in position.
-- **Placement checks the doors fit** (`realization_fits`): it only offers positions where no discs overlap and no disc cuts a prospective door. That is the one congruency check atoms add. Passages exist by construction, never by search.
+- **Placement checks the doors fit** (`realization_fits`): it only offers positions where no discs overlap and no disc cuts a prospective door. That is the one congruency check atoms add. Passages exist by construction, never by trial and error.
 - **Space fill:** a Poisson fill (Bridson) at `atom_spacing`, keeping half a spacing off every disc and never cutting a door, then `relax_rounds` (2) Lloyd rounds. A move that would break those rules isn't taken. This is provisional, see [fallbacks.md](fallbacks.md).
 
 ## The decision queue
@@ -68,10 +100,10 @@ Decisions are locked, and later ones only add facts. There are no phases: every 
 
 | Decision | Prerequisites | Priority |
 |---|---|---|
-| requirement *i* | none | its own |
+| requirement *i* | its parent's, for a child | its own, capped by its parent's |
 | default patterns | every requirement decision | inherited |
 | place room *r* | defaults (first room); a placed neighbour (other rooms) | the room's: the highest of the requirements referring to it |
-| passage *a–b*: door edges, and the pathway node | both rooms placed | the connection's: the highest of the requirements asking for it, 0 for a default connection |
+| passage *a–b*: waypoints, door edges, and a pathway node per leg with a gap | both rooms placed | the connection's: the highest of the requirements asking for it, 0 for a default connection |
 | space fill: outline, space node and its atoms | every placement and passage | 0, inherited |
 | complete atom *n*: its remaining edges | the fill | its node's |
 
@@ -99,20 +131,23 @@ The design of the generator, not the generator itself, grows from the simplest w
   - **two-rooms** (+ 0–1 connected)
     - **two-rooms-touching** (+ 0–1 gap 0–1 m: a direct door)
     - **two-rooms-corridor** (+ 0–1 gap 8–10 m: a pathway node)
+    - **two-rooms-right-angle** (+ arrival 80–100°, refining two-rooms' connection)
+    - **two-rooms-reversed** (+ arrival 150–180°, refining two-rooms' connection)
     - **two-rooms-north** (+ 1 north of 0 ±15°)
       - **two-rooms-north-sized** (+ room 1 radius 6–8 m)
         - **two-rooms-north-sized-near** (+ 0–1 gap 0–2 m)
     - **three-room-chain** (+ chain 0–1–2)
       - **three-room-loop** (+ loop 0–1–2)
 
-A step's requirements are always the increments along its path from the root (`step_requirements`), and `validate_ladder` checks that the steps form one tree. To add a step, give it a parent and one increment; a tightened goal is a further requirement that narrows an existing one.
+A step's requirements are always the increments along its path from the root (`step_requirements`), and `validate_ladder` checks that the steps form one tree. To add a step, give it a parent and one increment; a tightened goal is a further requirement that narrows an existing one. A step whose increment is a nested requirement names the ancestor step whose increment it refines (`refines`).
 
 **Tests** (`cargo test -p margen_requirements`), over seeds 0–23:
-- every ladder step generates without drops, every essential and definition requirement holds, and open aspects vary across seeds (room 0's radius, the direction and gap from 0 to 1);
-- conflict scenarios, kept off the tree, drop exactly the expected requirement: a lower-priority room count or chain, the weaker of two opposite directions, a distance that can't close a loop, and requirements below the essential minimum size or with zero rooms;
+- every ladder step generates without drops, every essential and definition requirement holds, and open aspects vary across seeds (room 0's radius, the direction and gap from 0 to 1, and an approach's arrival angle and winding side);
+- conflict scenarios, kept off the tree, drop exactly the expected requirement: a lower-priority room count or chain, the weaker of two opposite directions, a distance that can't close a loop, an approach with its dropped parent, an approach with no room to wind, and requirements below the essential minimum size or with zero rooms;
+- a child waits on its parent and is capped by it; approaches wind through waypoint nodes (two or more for a reversed arrival), also when given as dot products;
 - passages follow the gap: a direct door when touching, a two-atom pathway with three doors for the corridor step;
 - a high-priority passage resolves before a lower-priority room is placed;
-- malformed input is an error; generation is deterministic per seed.
+- malformed input, including malformed nesting, is an error; generation is deterministic per seed.
 
 ## Viewing
 
@@ -120,16 +155,18 @@ The tests write SVGs to `target/requirements-ladder/`. `index.svg` lists the lad
 - **The base is the atoms,** each outlined:
   - room atoms in blue (room 0 darker);
   - pathway atoms in orange;
+  - waypoint atoms in amber;
   - space atoms in pale grey;
   - door edges as thick dark segments.
-- **The overlay is the conceptual graph:** dashed room discs, and dashed lines between connected room centres.
+- **The overlay is the conceptual graph:** dashed room and waypoint discs, and dashed lines between connected room centres through their waypoints.
 - **The caption** lists the requirements, and each seed notes any drops.
 
 ## Limits
 
 - Placement is greedy, one room at a time, so an early room can crowd a later one. That's fine at ladder sizes.
 - Placement candidates come from a fixed set of directions and gaps, which is provisional.
-- Connections have no requirements of their own yet.
+- Approach is the only connection requirement, and it refines only `Connected`, not chain or loop edges.
+- A winding route occupies a ring around the room it arrives at, so greedy placement has fewer candidates for later rooms near it.
 - There are no shapes, no subdivision, and no gradual descent between levels: there is only one level. A room is one atom, and there is one space node.
 - What space becomes (mass, courtyards) is undecided.
 - Small worlds have little space: the margin and the fill's clearances leave room for only a few space atoms, so room atoms reach the world's edge.

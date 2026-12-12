@@ -243,7 +243,7 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI takes 
 - **[Abstract to concrete](abstract-to-concrete.md):** claims and junction specs are decided top-down and frozen. Modules realize them and never reshape them, and detail comes in later layers.
 - **[Distilled creativity](distilled-creativity.md):**
   - Composition is constructive.
-  - Junction candidates come from declared support; the baseline guarantees there is always one, so there is no search.
+  - Junction candidates come from declared support; the baseline guarantees there is always one, so there is no trial and error.
   - Variety comes from pools and patterns.
 - **[Randomness](randomness.md):** choices among candidates are bounded variation over deterministic context, seeded per feature path.
 - **Late engine boundary:** margen outputs datasets and manifests references. Hosts own assets and rendering.

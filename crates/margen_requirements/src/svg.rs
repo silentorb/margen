@@ -52,7 +52,8 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 					let fill = match world.nodes[atom.node].kind {
 						NodeKind::Room(0) => "#b9cde3",
 						NodeKind::Room(_) => "#d4e1ef",
-						NodeKind::Atom if world.nodes[atom.node].parent.is_some_and(|p| matches!(world.nodes[p].kind, NodeKind::Pathway(_))) => "#f4d3b5",
+						NodeKind::Waypoint(..) => "#e8c27a",
+						NodeKind::Atom if world.nodes[atom.node].parent.is_some_and(|p| matches!(world.nodes[p].kind, NodeKind::Pathway(..))) => "#f4d3b5",
 						_ => "#f2f2f0",
 					};
 					let _ = writeln!(svg, r##"<polygon points="{}" fill="{fill}" stroke="#9aa" stroke-width="0.7"/>"##, polygon(&atom.region));
@@ -63,11 +64,17 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 					let (x2, y2) = map(door.end.x, door.end.y);
 					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#7a2e0e" stroke-width="3"/>"##);
 				}
-				// Overlay: the conceptual graph.
-				for (a, b) in &world.connections {
-					let (x1, y1) = map(world.rooms[*a].center.x, world.rooms[*a].center.y);
-					let (x2, y2) = map(world.rooms[*b].center.x, world.rooms[*b].center.y);
-					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#223" stroke-width="1" stroke-dasharray="3 2"/>"##);
+				// Overlay: the conceptual graph. Connections run through their waypoints.
+				for route in crate::checks::world_routes(world) {
+					let mut points = vec![world.rooms[route.rooms.0].center];
+					points.extend(route.waypoints.iter().map(|w| w.center));
+					points.push(world.rooms[route.rooms.1].center);
+					let line = points.iter().map(|p| { let (x, y) = map(p.x, p.y); format!("{x:.1},{y:.1}") }).collect::<Vec<_>>().join(" ");
+					let _ = writeln!(svg, r##"<polyline points="{line}" fill="none" stroke="#223" stroke-width="1" stroke-dasharray="3 2"/>"##);
+				}
+				for waypoint in &world.waypoints {
+					let (x, y) = map(waypoint.site.center.x, waypoint.site.center.y);
+					let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="none" stroke="#7a5a10" stroke-width="0.8" stroke-dasharray="2 2"/><circle cx="{x:.1}" cy="{y:.1}" r="1.5" fill="#7a5a10"/>"##, waypoint.site.radius * scale);
 				}
 				for (i, room) in world.rooms.iter().enumerate() {
 					let (x, y) = map(room.center.x, room.center.y);

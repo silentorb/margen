@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 
 use margen_rsp::{length_point, region_area, region_depth, region_is_convex, regions_disjoint};
 
-use crate::model::{angle_difference, requirement_connections, NodeKind, Requirement, RequirementKind, RequirementsConfig, World};
-use crate::placement::{corridor, edge_gap, point_segment_distance, segments_cross};
+use crate::model::{angle_difference, pair, requirement_connections, NodeKind, Requirement, RequirementKind, RequirementsConfig, World};
+use crate::placement::edge_gap;
+use crate::route::{layout_violation, Route};
 
 const TOLERANCE: f64 = 1e-4;
 
-/// Whether a definition requirement holds on the world.
-pub fn holds(requirement: &Requirement, world: &World) -> bool {
+/// Whether definition requirement `index` holds on the world (a child is read through its parent).
+pub fn holds(requirements: &[Requirement], index: usize, world: &World) -> bool {
+	let requirement = &requirements[index];
 	let connected = |edge: &(usize, usize)| world.connections.contains(edge);
 	let room = |id: usize| world.rooms.get(id);
 	match &requirement.kind {
@@ -31,13 +33,46 @@ pub fn holds(requirement: &Requirement, world: &World) -> bool {
 			}
 			_ => false,
 		},
+		RequirementKind::Approach { min_angle, max_angle } => {
+			let Some(RequirementKind::Connected(a, b)) = requirement.parent.map(|p| &requirements[p].kind) else {
+				return false;
+			};
+			match arrival_angle(world, *a, *b) {
+				Some(angle) => angle >= min_angle - TOLERANCE && angle <= max_angle + TOLERANCE,
+				None => false,
+			}
+		}
 	}
+}
+
+/// The angle between the direction of travel as connection `a`–`b`'s path enters `b` and the
+/// vector from `a` to `b`.
+pub fn arrival_angle(world: &World, a: usize, b: usize) -> Option<f64> {
+	let passage = world.passages.iter().find(|p| p.rooms == pair(a, b))?;
+	let (room_a, room_b) = (world.rooms.get(a)?, world.rooms.get(b)?);
+	let before = if b == passage.rooms.1 { passage.waypoints.last() } else { passage.waypoints.first() };
+	let source = before.map_or(room_a.center, |w| world.waypoints[*w].site.center);
+	let travel = room_b.center - source;
+	let axis = room_b.center - room_a.center;
+	Some(angle_difference(travel.y.atan2(travel.x), axis.y.atan2(axis.x)).abs())
+}
+
+/// Each connection's route, from its passage's waypoints.
+pub fn world_routes(world: &World) -> Vec<Route> {
+	world
+		.connections
+		.iter()
+		.map(|c| Route {
+			rooms: *c,
+			waypoints: world.passages.iter().find(|p| p.rooms == *c).map(|p| p.waypoints.iter().map(|w| world.waypoints[*w].site).collect()).unwrap_or_default(),
+		})
+		.collect()
 }
 
 /// Essential requirements, which always hold: at least one room; every radius at least the
 /// minimum; connected rooms don't overlap and others keep the clearance; every room reachable;
-/// corridors don't cross each other or pass through other rooms; and the atoms (see
-/// [`check_atoms`]).
+/// corridors (through their waypoints) don't cross each other or pass through other rooms or
+/// waypoints, and waypoints keep the clearance; and the atoms (see [`check_atoms`]).
 pub fn check_essential(world: &World, config: &RequirementsConfig) -> Result<(), String> {
 	check_layout(world, config)?;
 	check_atoms(world, config)
@@ -73,25 +108,11 @@ fn check_layout(world: &World, config: &RequirementsConfig) -> Result<(), String
 	if reached.len() != world.rooms.len() {
 		return Err("not every room is reachable".into());
 	}
-	let margin = 0.5 * config.clearance;
-	for (k, (a, b)) in world.connections.iter().enumerate() {
-		let (start, end) = corridor(world.rooms[*a], world.rooms[*b]);
-		for (i, room) in world.rooms.iter().enumerate() {
-			if i != *a && i != *b && point_segment_distance(room.center, start, end) < room.radius + margin - TOLERANCE {
-				return Err(format!("corridor {a}–{b} passes through room {i}"));
-			}
-		}
-		for (c, d) in &world.connections[k + 1..] {
-			if [c, d].iter().any(|r| *r == a || *r == b) {
-				continue;
-			}
-			let (s2, e2) = corridor(world.rooms[*c], world.rooms[*d]);
-			if segments_cross(start, end, s2, e2) {
-				return Err(format!("corridors {a}–{b} and {c}–{d} cross"));
-			}
-		}
+	let rooms: Vec<(usize, crate::model::Room)> = world.rooms.iter().copied().enumerate().collect();
+	match layout_violation(&rooms, &world_routes(world), config) {
+		Some(violation) => Err(violation),
+		None => Ok(()),
 	}
-	Ok(())
 }
 
 /// Atoms: every atom convex; together they tile the world outline; every room's disc inside its
@@ -122,6 +143,14 @@ pub fn check_atoms(world: &World, config: &RequirementsConfig) -> Result<(), Str
 		let atom = &world.atoms[r];
 		if world.nodes[atom.node].kind != NodeKind::Room(r) || region_depth(&atom.region, room.center) < room.radius - eps {
 			return Err(format!("room {r}'s disc isn't inside its atom"));
+		}
+	}
+	for (k, waypoint) in world.waypoints.iter().enumerate() {
+		let Some(atom) = world.atoms.iter().find(|atom| atom.node == waypoint.node) else {
+			return Err(format!("waypoint {k} has no atom"));
+		};
+		if region_depth(&atom.region, waypoint.site.center) < waypoint.site.radius - eps {
+			return Err(format!("waypoint {k}'s disc isn't inside its atom"));
 		}
 	}
 	for (k, door) in world.doors.iter().enumerate() {
