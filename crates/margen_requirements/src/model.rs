@@ -2,6 +2,10 @@
 
 use margen_rsp::{RspPoint, RspRegion};
 
+use crate::resolution::{LogEntry, Statement, Unknown};
+use crate::statements::StatementKind;
+use crate::unknowns::UnknownKind;
+
 /// Index of a room. Rooms are numbered from 0.
 pub type RoomId = usize;
 
@@ -64,19 +68,6 @@ pub fn refines(child: &RequirementKind, parent: &RequirementKind) -> bool {
 /// Whether a kind only exists as a refinement of a parent.
 pub fn is_child_kind(kind: &RequirementKind) -> bool {
 	matches!(kind, RequirementKind::Approach { .. })
-}
-
-/// A requirement's effective priority: its own, capped by its ancestors'.
-pub fn effective_priority(requirements: &[Requirement], index: usize) -> f32 {
-	let mut priority = requirements[index].priority;
-	let mut current = requirements[index].parent;
-	let mut steps = 0;
-	while let Some(parent) = current.filter(|p| *p < requirements.len() && steps < requirements.len()) {
-		priority = priority.min(requirements[parent].priority);
-		current = requirements[parent].parent;
-		steps += 1;
-	}
-	priority
 }
 
 /// Settings for essential requirements and default patterns. Proportions only: none decides
@@ -160,7 +151,7 @@ pub enum NodeKind {
 	Atom,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
 	pub kind: NodeKind,
 	pub parent: Option<NodeId>,
@@ -221,32 +212,6 @@ pub struct Dropped {
 	pub reason: String,
 }
 
-/// One resolved decision, in order.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LogEntry {
-	pub decision: Decision,
-	/// Effective priority when resolved (its own, or inherited from decisions waiting on it).
-	pub priority: f32,
-	pub outcome: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Decision {
-	/// Apply a definition requirement's pattern (index into the input).
-	Requirement(usize),
-	/// Default patterns for everything no requirement settled.
-	Defaults,
-	/// Give a room its concrete radius and position.
-	Place(RoomId),
-	/// A connection's waypoints, its locked door edges, and a pathway node for each leg with a
-	/// wide gap.
-	Passage((RoomId, RoomId)),
-	/// The world outline, the space node and its atoms.
-	Fill,
-	/// An atom's remaining edges (index into the atoms).
-	CompleteAtom(usize),
-}
-
 /// A generated world. Connections are pairs with the lower id first, as straight corridors
 /// between the discs' edges (zero length: a door where the discs touch).
 #[derive(Clone, Debug, PartialEq)]
@@ -261,6 +226,10 @@ pub struct World {
 	pub doors: Vec<Door>,
 	pub passages: Vec<Passage>,
 	pub dropped: Vec<Dropped>,
+	/// The resolution store every fact above was read from: given and decided statements.
+	pub statements: Vec<Statement<StatementKind>>,
+	pub unknowns: Vec<Unknown<UnknownKind>>,
+	/// One entry per decision, in order.
 	pub log: Vec<LogEntry>,
 }
 
@@ -270,6 +239,8 @@ pub struct World {
 pub enum GenerationError {
 	InvalidRequirement { requirement: usize, reason: String },
 	NoPlacement { room: RoomId },
+	/// Resolution failed in another way (no solver, stalled, or the decision bound).
+	Resolution { reason: String },
 }
 
 /// Normalized pair: lower id first.
@@ -316,7 +287,15 @@ pub fn requirement_rooms_in(requirements: &[Requirement], index: usize) -> Vec<R
 
 /// Short human-readable form, for logs and drawings.
 pub fn describe(requirement: &Requirement) -> String {
-	let kind = match &requirement.kind {
+	let kind = describe_kind(&requirement.kind);
+	match requirement.parent {
+		Some(parent) => format!("{kind}, refines [{parent}] (p {})", requirement.priority),
+		None => format!("{kind} (p {})", requirement.priority),
+	}
+}
+
+pub fn describe_kind(kind: &RequirementKind) -> String {
+	match kind {
 		RequirementKind::RoomCount(n) => format!("{n} rooms"),
 		RequirementKind::Connected(a, b) => format!("{a}–{b} connected"),
 		RequirementKind::Chain(rooms) => format!("chain {}", join(rooms, "–")),
@@ -327,10 +306,6 @@ pub fn describe(requirement: &Requirement) -> String {
 		RequirementKind::SizeRange { room, min, max } => format!("room {room} radius {min}–{max} m"),
 		RequirementKind::DistanceRange { a, b, min, max } => format!("{a}–{b} gap {min}–{max} m"),
 		RequirementKind::Approach { min_angle, max_angle } => format!("arrival {:.0}–{:.0}°", min_angle.to_degrees(), max_angle.to_degrees()),
-	};
-	match requirement.parent {
-		Some(parent) => format!("{kind}, refines [{parent}] (p {})", requirement.priority),
-		None => format!("{kind} (p {})", requirement.priority),
 	}
 }
 

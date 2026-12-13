@@ -3,7 +3,7 @@
 use margen_rsp::{length_point, region_depth, RspPoint, RspRegion};
 use mythic_dice::Dice;
 
-use crate::facts::Facts;
+use crate::statements::View;
 use crate::model::{RequirementsConfig, Room, RoomId, Site};
 use crate::route::{route_of, Route};
 use crate::power::{cell, centroid, cuts_segment};
@@ -81,16 +81,16 @@ fn leg_plan(leg: usize, (owner_a, a): (DiscRef, Site), (owner_b, b): (DiscRef, S
 /// Whether the passages of these rooms can all be realized: no two discs (rooms, waypoints and
 /// corridor discs) overlap, so each stays inside its atom, and no disc cuts another's locked door
 /// edge. The one congruency check atoms add: doors must fit.
-pub fn realization_fits(rooms: &[(RoomId, Room)], facts: &Facts, config: &RequirementsConfig) -> bool {
+pub fn realization_fits(rooms: &[(RoomId, Room)], view: &View, config: &RequirementsConfig) -> bool {
 	let room = |id: RoomId| rooms.iter().find(|(r, _)| *r == id).map(|(_, room)| *room);
 	let mut sites: Vec<Site> = rooms.iter().map(|(_, r)| Site { center: r.center, radius: r.radius }).collect();
 	let room_index = |id: RoomId| rooms.iter().position(|(r, _)| *r == id).unwrap();
 	let mut doors: Vec<(usize, usize, RspPoint, RspPoint)> = Vec::new();
-	for (a, b) in facts.connections.keys() {
+	for (a, b) in view.connections.keys() {
 		let (Some(room_a), Some(room_b)) = (room(*a), room(*b)) else {
 			continue;
 		};
-		let plan = passage_plan(&route_of(*a, room_a, *b, room_b, facts, config), room_a, room_b, config);
+		let plan = passage_plan(&route_of(*a, room_a, *b, room_b, view, config), room_a, room_b, config);
 		let waypoint_base = sites.len();
 		sites.extend(plan.waypoints.iter().copied());
 		let mut leg_base = Vec::new();

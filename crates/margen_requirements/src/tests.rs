@@ -6,6 +6,9 @@ use crate::model::{describe, GenerationError, Requirement, RequirementKind, Requ
 use crate::placement::edge_gap;
 use crate::svg::{index_svg, ladder_svg};
 use crate::checks::arrival_angle;
+use crate::resolution::{log_markdown, Origin, Scope};
+use crate::statements::{describe_statement, StatementKind};
+use crate::unknowns::{describe_unknown, UnknownKind};
 use crate::{check_essential, conflicts, generate, holds, ladder, step_requirements, validate_ladder};
 
 const SEEDS: std::ops::Range<i32> = 0..24;
@@ -87,6 +90,28 @@ fn winding_side(world: &World, a: usize, b: usize) -> f64 {
 	margen_rsp::cross_point(ra - rb, w - rb)
 }
 
+/// Seeds whose decision logs are written beside the drawings.
+const LOGGED_SEEDS: usize = 4;
+
+/// `<name>.decisions.md`: the requirements, then each logged seed's statements and decisions.
+fn write_logs(name: &str, lines: &[String], requirements: &[Requirement], worlds: &[(i32, Result<World, GenerationError>)]) {
+	let mut out = format!("# {name}\n\n");
+	for line in lines {
+		out += &format!("{line}\n\n");
+	}
+	for (i, requirement) in requirements.iter().enumerate() {
+		out += &format!("- [{i}] {}\n", describe(requirement));
+	}
+	for (seed, world) in worlds.iter().take(LOGGED_SEEDS) {
+		out += &format!("\n## Seed {seed}\n\n");
+		match world {
+			Ok(world) => out += &log_markdown(&world.statements, &world.unknowns, &world.log, describe_statement, describe_unknown),
+			Err(error) => out += &format!("{error:?}\n"),
+		}
+	}
+	std::fs::write(output_dir().join(format!("{name}.decisions.md")), out).unwrap();
+}
+
 #[test]
 fn ladder_is_one_traceable_tree() {
 	validate_ladder(&ladder()).unwrap();
@@ -120,6 +145,7 @@ fn ladder_steps_hold_and_vary() {
 			step.increment.as_ref().map(describe).unwrap_or_else(|| "one room (essential)".into())
 		)];
 		std::fs::write(output_dir().join(format!("{}.svg", step.name)), ladder_svg(step.name, &lines, &requirements, &worlds)).unwrap();
+		write_logs(step.name, &lines, &requirements, &worlds);
 		index.push((step_depth(&steps, step.name), step.name.to_string(), lines[0].clone()));
 		assert_sound(step.name, &requirements, &worlds, &config);
 		let worlds: Vec<World> = worlds.into_iter().map(|(_, w)| w.unwrap()).collect();
@@ -137,7 +163,9 @@ fn conflicts_give_way_by_priority() {
 	let config = RequirementsConfig::default();
 	for scenario in conflicts() {
 		let worlds = run(&scenario.requirements, &config);
-		std::fs::write(output_dir().join(format!("{}.svg", scenario.name)), ladder_svg(scenario.name, &[format!("expected to drop {:?}", scenario.dropped)], &scenario.requirements, &worlds)).unwrap();
+		let lines = [format!("expected to drop {:?}", scenario.dropped)];
+		std::fs::write(output_dir().join(format!("{}.svg", scenario.name)), ladder_svg(scenario.name, &lines, &scenario.requirements, &worlds)).unwrap();
+		write_logs(scenario.name, &lines, &scenario.requirements, &worlds);
 		assert_sound(scenario.name, &scenario.requirements, &worlds, &config);
 		for (seed, world) in &worlds {
 			let dropped: Vec<usize> = world.as_ref().unwrap().dropped.iter().map(|d| d.requirement).collect();
@@ -193,11 +221,9 @@ fn nested_child_is_capped_by_its_parent() {
 	];
 	for seed in SEEDS {
 		let world = generate(seed, &requirements, &config).unwrap();
-		let entry = |decision| world.log.iter().find(|e| e.decision == decision).unwrap();
-		let (parent, child) = (entry(crate::model::Decision::Requirement(0)), entry(crate::model::Decision::Requirement(1)));
-		assert!(child.priority <= parent.priority, "seed {seed}: the child outranks its parent");
-		let at = |decision| world.log.iter().position(|e| e.decision == decision).unwrap();
-		assert!(at(crate::model::Decision::Requirement(0)) < at(crate::model::Decision::Requirement(1)), "seed {seed}: the child waits on its parent");
+		let (parent, child) = (at(&world, UnknownKind::Admission(0)), at(&world, UnknownKind::Admission(1)));
+		assert!(world.log[child].priority <= world.log[parent].priority, "seed {seed}: the child outranks its parent");
+		assert!(parent < child, "seed {seed}: the child waits on its parent");
 		assert!(holds(&requirements, 1, &world), "seed {seed}");
 	}
 }
@@ -243,7 +269,7 @@ fn passages_follow_the_gap() {
 }
 
 #[test]
-fn passage_before_lower_priority_placement() {
+fn route_before_lower_priority_disc() {
 	let config = RequirementsConfig::default();
 	let requirements = [
 		Requirement::new(RequirementKind::Connected(0, 1), 1.0),
@@ -251,7 +277,49 @@ fn passage_before_lower_priority_placement() {
 	];
 	for seed in SEEDS {
 		let world = generate(seed, &requirements, &config).unwrap();
-		let at = |decision| world.log.iter().position(|e| e.decision == decision).unwrap();
-		assert!(at(crate::model::Decision::Passage((0, 1))) < at(crate::model::Decision::Place(2)), "seed {seed}: {:#?}", world.log);
+		assert!(at(&world, UnknownKind::Route((0, 1))) < at(&world, UnknownKind::Disc(2)), "seed {seed}: {:#?}", world.log);
 	}
+}
+
+/// The log position of the decision that resolved an unknown of this kind.
+fn at(world: &World, kind: UnknownKind) -> usize {
+	world.log.iter().position(|e| world.unknowns[e.unknown].kind == kind).unwrap_or_else(|| panic!("{kind:?} was never resolved"))
+}
+
+#[test]
+fn routes_are_solved_by_the_solver_their_requirements_select() {
+	let config = RequirementsConfig::default();
+	for (step, solver) in [("two-rooms", "straight-route"), ("two-rooms-reversed", "winding-route")] {
+		for seed in SEEDS {
+			let world = generate(seed, &step_requirements(&ladder(), step), &config).unwrap();
+			assert_eq!(world.log[at(&world, UnknownKind::Route((0, 1)))].solver, solver, "{step} seed {seed}");
+		}
+	}
+}
+
+#[test]
+fn every_decided_statement_traces_to_a_logged_decision() {
+	let config = RequirementsConfig::default();
+	for step in ladder() {
+		let world = generate(3, &step_requirements(&ladder(), step.name), &config).unwrap();
+		for (id, statement) in world.statements.iter().enumerate() {
+			if let Origin::Decided(decision) = statement.origin {
+				assert!(world.log[decision].added.contains(&id), "{}: statement {id} isn't among decision {decision}'s additions", step.name);
+			}
+		}
+		assert!((0..world.unknowns.len()).all(|u| world.log.iter().any(|e| e.unknown == u)), "{}: every unknown is resolved", step.name);
+	}
+}
+
+#[test]
+fn an_approach_adds_a_localized_gap() {
+	let config = RequirementsConfig::default();
+	let world = generate(0, &step_requirements(&ladder(), "two-rooms-reversed"), &config).unwrap();
+	let gap = world
+		.statements
+		.iter()
+		.find(|s| matches!(s.requirement, StatementKind::Requirement(RequirementKind::DistanceRange { .. })) && matches!(s.origin, Origin::Decided(_)))
+		.expect("the approach's gap");
+	assert_eq!(gap.parent, Some(1), "it refines the approach");
+	assert_eq!(gap.scope, Scope::Nodes(vec![1, 2]), "localized to rooms 0 and 1");
 }

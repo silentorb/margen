@@ -22,7 +22,7 @@ The RSP flow is a pipeline of uniform stages, so priority can't cut across stage
 
 - Constructive steps; trial and error only as inventoried provisional methods ([distilled-creativity.md](../docs/distilled-creativity.md), [fallbacks.md](../docs/fallbacks.md)).
 - Every ladder step adds one design goal to its parent.
-- Prototype terms (requirements, patterns) stay out of margen's other docs and code until the direction is proved.
+- Prototype terms (requirements, solvers) stay out of margen's other docs and code until the direction is proved.
 
 ## Open questions
 
@@ -38,3 +38,4 @@ The RSP flow is a pipeline of uniform stages, so priority can't cut across stage
 - 2026-12-12: first ladder built: one room → two rooms (→ north → sized → near) and → chain → loop, plus six conflict scenarios. All pass over seeds 0–23 with open aspects varying.
 - 2026-12-12: atoms and a heterogeneous queue ([atoms brainstorm](../docs/journal/2026-12-12-requirements-atoms-brainstorm.md)). Atoms are power-diagram cells tiling the world outline. A room is one atom; a connection with a gap becomes a pathway node, a chain of disc atoms; space is one node whose atoms are Poisson-filled. Door edges are locked first, at the connection's priority, and placement only offers positions where doors fit, so passages exist by construction. Decisions of every kind wait in one list with prerequisites and inherited priority. New ladder steps two-rooms-touching and two-rooms-corridor.
 - 2026-12-12: nested requirements ([nesting brainstorm](../docs/journal/2026-12-12-requirements-nesting-brainstorm.md)). A requirement may refine a parent: it waits on it, is capped by its priority and is dropped with it. The first child, `Approach`, refines `Connected(a, b)` with a range for the angle between the path's arrival at b and the vector a→b (also given as dot products). The path winds round b through waypoint nodes, each one atom, with every bend at least a right angle so the doors fit. New ladder steps two-rooms-right-angle and two-rooms-reversed, and two conflict scenarios.
+- 2026-12-12: the decision queue became the general resolution system ([task 0012](0012-resolution-system.md), [resolution.md](../docs/resolution.md)). Patterns are now solvers, selected per unknown from a table, and each ladder step and conflict scenario writes a decision log beside its drawing.

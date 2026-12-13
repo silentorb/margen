@@ -8,7 +8,7 @@
 
 use margen_rsp::{length_point, RspPoint};
 
-use crate::facts::{approach_of, Facts};
+use crate::statements::{approach_of, View};
 use crate::model::{pair, RequirementsConfig, Room, RoomId, Site};
 use crate::placement::{point_segment_distance, segments_cross};
 
@@ -23,11 +23,11 @@ pub struct Route {
 	pub waypoints: Vec<Site>,
 }
 
-/// The route of connection `a`–`b` from the committed facts.
-pub fn route_of(a: RoomId, room_a: Room, b: RoomId, room_b: Room, facts: &Facts, config: &RequirementsConfig) -> Route {
+/// The route of connection `a`–`b` from the statements in force.
+pub fn route_of(a: RoomId, room_a: Room, b: RoomId, room_b: Room, view: &View, config: &RequirementsConfig) -> Route {
 	let rooms = pair(a, b);
 	let (first, second) = if rooms.0 == a { (room_a, room_b) } else { (room_b, room_a) };
-	let Some(approach) = approach_of(facts, a, b) else {
+	let Some(approach) = approach_of(view, a, b) else {
 		return Route { rooms, waypoints: Vec::new() };
 	};
 	let mut waypoints = if approach.to == rooms.1 {

@@ -98,7 +98,7 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 }
 
 /// The ladder as a tree: each step under its parent, with the design goal it adds, linking to
-/// its drawing; then the conflict scenarios.
+/// its drawing and its decision log; then the conflict scenarios.
 pub fn index_svg(steps: &[(usize, String, String)], conflicts: &[String]) -> String {
 	let lines = steps.len() + conflicts.len() + 4;
 	let height = HEADER_LINE * 1.4 * lines as f64 + 16.0;
@@ -109,17 +109,25 @@ pub fn index_svg(steps: &[(usize, String, String)], conflicts: &[String]) -> Str
 	let _ = writeln!(svg, r#"<text x="8" y="{y}" font-weight="bold">Requirements ladder: each step adds one design goal to its parent</text>"#);
 	for (depth, name, increment) in steps {
 		y += HEADER_LINE * 1.4;
-		let x = 16.0 + 24.0 * *depth as f64;
-		let _ = writeln!(svg, r##"<a href="{name}.svg"><text x="{x}" y="{y}" fill="#1a55a0">{name}</text></a><text x="{}" y="{y}" fill="#444">{}</text>"##, x + 9.0 * name.len() as f64, escape(increment));
+		let x = LOG_COLUMN + 24.0 * *depth as f64;
+		let _ = writeln!(svg, r##"{}<a href="{name}.svg"><text x="{x}" y="{y}" fill="#1a55a0">{name}</text></a><text x="{}" y="{y}" fill="#444">{}</text>"##, log_link(name, y), x + 9.0 * name.len() as f64, escape(increment));
 	}
 	y += HEADER_LINE * 2.0;
 	let _ = writeln!(svg, r#"<text x="8" y="{y}" font-weight="bold">Conflict scenarios</text>"#);
 	for name in conflicts {
 		y += HEADER_LINE * 1.4;
-		let _ = writeln!(svg, r##"<a href="{name}.svg"><text x="16" y="{y}" fill="#1a55a0">{name}</text></a>"##);
+		let _ = writeln!(svg, r##"{}<a href="{name}.svg"><text x="{LOG_COLUMN}" y="{y}" fill="#1a55a0">{name}</text></a>"##, log_link(name, y));
 	}
 	svg.push_str("</svg>\n");
 	svg
+}
+
+/// Where the index's names start, after the column of log links.
+const LOG_COLUMN: f64 = 48.0;
+
+/// A link to a step's or scenario's decision log, in the index's left column.
+fn log_link(name: &str, y: f64) -> String {
+	format!(r##"<a href="{name}.decisions.md"><text x="16" y="{y}" fill="#1a55a0">log</text></a>"##)
 }
 
 fn world_center(world: &World) -> (f64, f64) {
