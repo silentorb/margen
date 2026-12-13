@@ -1,7 +1,7 @@
 //! Margen's statements: requirements, given or decided, and knowns. A known is just a decided
 //! statement; the narrowest is an exact value. All live in one resolution store.
 //!
-//! [`View`] reads the store's active statements into the shapes placement and admission check
+//! [`View`] reads the store's active statements into the shapes placement and the conflict rules check
 //! against (ranges per room or pair, directions, connections, approaches).
 
 use std::collections::{BTreeMap, BTreeSet};

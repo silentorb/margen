@@ -10,7 +10,10 @@
 //! - **Solvers** are a configured table. The first solver that applies to an unknown and its
 //!   relevant requirements solves it, returning a decision. Solvers never see each other.
 //! - **Conversion**, a separate domain operation, turns a decision into new statements, new
-//!   unknowns, admissions and drops.
+//!   unknowns and drops.
+//! - **Requirements enter** the store in priority order, a parent before its children, before
+//!   each decision. Every requirement is meant to be fulfilled: one is dropped only when it
+//!   conflicts with a higher-priority one already in force (the domain's `enter` rule says).
 //!
 //! The loop resolves the highest-priority ready unknown until none is left. Priority is
 //! predefined and cascading: a statement is capped by its parent's priority, and an unknown waited
@@ -22,7 +25,7 @@
 
 mod log;
 
-pub use log::log_markdown;
+pub use log::{columns_key, decisions_markdown, key_markdown, solvers_key, statements_markdown};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,6 +40,8 @@ pub enum Origin {
 	Given(usize),
 	/// Added by the conversion of a decision (index into the log).
 	Decided(usize),
+	/// Added when another statement entered (its id).
+	Entered(StatementId),
 }
 
 /// What a statement constrains, or what an unknown is about.
@@ -48,8 +53,8 @@ pub enum Scope {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
-	/// Given, but not yet admitted: not in force.
-	Pending,
+	/// Given, not yet entered: requirements enter in priority order.
+	Waiting,
 	Active,
 	Dropped(String),
 }
@@ -75,7 +80,7 @@ pub struct Unknown<U> {
 	pub prerequisites: Vec<Vec<UnknownId>>,
 }
 
-/// A problem: given statements (normally pending) and the unknowns to resolve.
+/// A problem: given statements (normally waiting to enter) and the unknowns to resolve.
 pub struct Problem<R, U> {
 	pub statements: Vec<Statement<R>>,
 	pub unknowns: Vec<Unknown<U>>,
@@ -89,7 +94,23 @@ pub struct State<R, U> {
 	pub resolved: BTreeSet<UnknownId>,
 	/// Dropped statements, in the order they were dropped.
 	pub drops: Vec<StatementId>,
+	/// Requirements as they entered, in order.
+	pub entered: Vec<Entered>,
 	pub log: Vec<LogEntry>,
+}
+
+/// One requirement entering the store.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entered {
+	pub statement: StatementId,
+	/// Its priority, capped by its parent's.
+	pub priority: f32,
+	pub added: Vec<StatementId>,
+	pub posted: Vec<UnknownId>,
+	/// The conflict that dropped it, if any.
+	pub conflict: Option<String>,
+	/// Dropped by the conflict, descendants included.
+	pub dropped: Vec<StatementId>,
 }
 
 /// What a solver works from.
@@ -104,23 +125,24 @@ pub struct Task<'a, R, U> {
 /// One entry of the solver table.
 pub struct Solver<R, U, V, C> {
 	pub name: &'static str,
+	/// What it decides and when it applies, for log keys.
+	pub description: &'static str,
 	pub applies: fn(&Task<R, U>) -> bool,
 	pub solve: fn(&Task<R, U>, &mut C) -> Result<V, String>,
 }
 
-/// What conversion adds. New statements' origin and status are set by the system (decided,
-/// active). New unknowns get ids in order from `state.unknowns.len()`.
+/// What conversion (or a requirement entering) adds. New statements' origin and status are set
+/// by the system (decided or entered; active). New unknowns get ids in order from
+/// `state.unknowns.len()`.
 pub struct Outcome<R, U> {
 	pub statements: Vec<Statement<R>>,
 	pub unknowns: Vec<Unknown<U>>,
-	/// Pending statements that come into force.
-	pub admitted: Vec<StatementId>,
 	pub dropped: Vec<(StatementId, String)>,
 }
 
 impl<R, U> Default for Outcome<R, U> {
 	fn default() -> Self {
-		Self { statements: Vec::new(), unknowns: Vec::new(), admitted: Vec::new(), dropped: Vec::new() }
+		Self { statements: Vec::new(), unknowns: Vec::new(), dropped: Vec::new() }
 	}
 }
 
@@ -130,10 +152,16 @@ pub struct Rules<R, U, V, C> {
 	/// Whether a statement's kind matters to an unknown (scope and status are checked first).
 	pub relevant: fn(&Unknown<U>, &Statement<R>) -> bool,
 	pub convert: fn(UnknownId, &V, &State<R, U>, &mut C) -> Outcome<R, U>,
+	/// A waiting requirement enters: it comes into force, perhaps adding statements and posting
+	/// unknowns, or (exceptionally) a conflict with what is already in force drops it.
+	pub enter: fn(StatementId, &State<R, U>, &mut C) -> Result<Outcome<R, U>, Conflict>,
 	pub describe: fn(&V) -> String,
 	/// The most decisions a resolution may take.
 	pub max_decisions: usize,
 }
+
+/// Why a requirement can't be fulfilled beside those already in force.
+pub type Conflict = String;
 
 /// One resolved unknown.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,7 +175,6 @@ pub struct LogEntry {
 	pub decision: String,
 	pub added: Vec<StatementId>,
 	pub posted: Vec<UnknownId>,
-	pub admitted: Vec<StatementId>,
 	/// Dropped by this decision, descendants included.
 	pub dropped: Vec<StatementId>,
 }
@@ -165,8 +192,9 @@ pub enum Failure {
 
 /// Resolve a problem.
 pub fn resolve<R, U, V, C>(problem: Problem<R, U>, rules: &Rules<R, U, V, C>, context: &mut C) -> Result<State<R, U>, (Failure, State<R, U>)> {
-	let mut state = State { statements: problem.statements, unknowns: problem.unknowns, resolved: BTreeSet::new(), drops: Vec::new(), log: Vec::new() };
+	let mut state = State { statements: problem.statements, unknowns: problem.unknowns, resolved: BTreeSet::new(), drops: Vec::new(), entered: Vec::new(), log: Vec::new() };
 	loop {
+		enter_waiting(&mut state, rules, context);
 		let open: Vec<UnknownId> = (0..state.unknowns.len()).filter(|u| !state.resolved.contains(u)).collect();
 		if open.is_empty() {
 			return Ok(state);
@@ -211,31 +239,57 @@ pub fn resolve<R, U, V, C>(problem: Problem<R, U>, rules: &Rules<R, U, V, C>, co
 			decision: (rules.describe)(&value),
 			added: Vec::new(),
 			posted: Vec::new(),
-			admitted: Vec::new(),
 			dropped: Vec::new(),
 		};
-		for mut statement in outcome.statements {
-			statement.origin = Origin::Decided(decision);
-			statement.status = Status::Active;
-			state.statements.push(statement);
-			entry.added.push(state.statements.len() - 1);
-		}
-		for unknown in outcome.unknowns {
-			state.unknowns.push(unknown);
-			entry.posted.push(state.unknowns.len() - 1);
-		}
-		for admitted in outcome.admitted {
-			if state.statements[admitted].status == Status::Pending {
-				state.statements[admitted].status = Status::Active;
-				entry.admitted.push(admitted);
-			}
-		}
-		for (dropped, reason) in outcome.dropped {
-			entry.dropped.extend(drop_statement(&mut state, dropped, reason));
-		}
+		(entry.added, entry.posted, entry.dropped) = apply(&mut state, outcome, Origin::Decided(decision));
 		state.resolved.insert(id);
 		state.log.push(entry);
 	}
+}
+
+/// Every waiting requirement enters, highest capped priority first, a parent before its
+/// children (ties to the lower id). A child of a dropped parent was dropped with it.
+fn enter_waiting<R, U, V, C>(state: &mut State<R, U>, rules: &Rules<R, U, V, C>, context: &mut C) {
+	loop {
+		let next = (0..state.statements.len())
+			.filter(|s| state.statements[*s].status == Status::Waiting)
+			.filter(|s| state.statements[*s].parent.is_none_or(|p| state.statements[p].status != Status::Waiting))
+			.max_by(|a, b| capped_priority(&state.statements, *a).total_cmp(&capped_priority(&state.statements, *b)).then(b.cmp(a)));
+		let Some(s) = next else { return };
+		let priority = capped_priority(&state.statements, s);
+		let mut entered = Entered { statement: s, priority, added: Vec::new(), posted: Vec::new(), conflict: None, dropped: Vec::new() };
+		match (rules.enter)(s, state, context) {
+			Ok(outcome) => {
+				state.statements[s].status = Status::Active;
+				(entered.added, entered.posted, entered.dropped) = apply(state, outcome, Origin::Entered(s));
+			}
+			Err(conflict) => {
+				entered.dropped = drop_statement(state, s, conflict.clone());
+				entered.conflict = Some(conflict);
+			}
+		}
+		state.entered.push(entered);
+	}
+}
+
+/// Add an outcome's statements (active, with `origin`) and unknowns, and make its drops.
+/// Returns the statements added, the unknowns posted and the statements dropped.
+fn apply<R, U>(state: &mut State<R, U>, outcome: Outcome<R, U>, origin: Origin) -> (Vec<StatementId>, Vec<UnknownId>, Vec<StatementId>) {
+	let (mut added, mut posted, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
+	for mut statement in outcome.statements {
+		statement.origin = origin;
+		statement.status = Status::Active;
+		state.statements.push(statement);
+		added.push(state.statements.len() - 1);
+	}
+	for unknown in outcome.unknowns {
+		state.unknowns.push(unknown);
+		posted.push(state.unknowns.len() - 1);
+	}
+	for (id, reason) in outcome.dropped {
+		dropped.extend(drop_statement(state, id, reason));
+	}
+	(added, posted, dropped)
 }
 
 /// Drop a statement and its descendants. Returns the statements newly dropped.

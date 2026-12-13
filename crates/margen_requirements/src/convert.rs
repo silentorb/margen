@@ -1,10 +1,9 @@
 //! Conversion: turns each decision into new statements (knowns, and localized requirements),
-//! new unknowns, admissions and drops. Kept apart from the solvers, which only decide.
+//! new unknowns and drops. Kept apart from the solvers, which only decide.
 
 use crate::atoms::DiscRef;
 use crate::model::{pair, requirement_connections, requirement_rooms, Node, NodeKind, RequirementKind, RoomId};
 use crate::resolution::{capped_priority, NodeId, Origin, Outcome, Scope, State, Statement, StatementId, Status, Unknown, UnknownId};
-use crate::solvers::admission::approach_gap;
 use crate::solvers::{Context, Decision};
 use crate::statements::{nodes, room_node, sites, view, Known, StatementKind};
 use crate::unknowns::UnknownKind;
@@ -25,15 +24,9 @@ fn rooms_scope(rooms: &[RoomId]) -> Scope {
 	Scope::Nodes(rooms.iter().map(|r| room_node(*r)).collect())
 }
 
-pub fn convert(id: UnknownId, decision: &Decision, state: &MargenState, context: &mut Context) -> MargenOutcome {
+pub fn convert(id: UnknownId, decision: &Decision, state: &MargenState, _context: &mut Context) -> MargenOutcome {
 	let own_priority = state.unknowns[id].priority;
 	match decision {
-		Decision::Admit => admit(id, state, context),
-		Decision::Reject(reason) => {
-			let UnknownKind::Admission(s) = state.unknowns[id].kind else { unreachable!() };
-			Outcome { dropped: vec![(s, reason.clone())], ..Outcome::default() }
-		}
-		Decision::AlreadyDropped => Outcome::default(),
 		Decision::Topology { rooms, defaults } => topology(*rooms, defaults, state),
 		Decision::Approach { connection, to, angle, side } => {
 			let source = state.statements.iter().position(|s| {
@@ -53,24 +46,6 @@ pub fn convert(id: UnknownId, decision: &Decision, state: &MargenState, context:
 		Decision::Space { outline, points } => space(outline, points, state),
 		Decision::Region { node, region } => Outcome { statements: vec![known(Known::Region { node: *node, region: region.clone() }, own_priority, Scope::Nodes(vec![*node]))], ..Outcome::default() },
 	}
-}
-
-/// An admitted requirement comes into force. An approach also adds the gap its winding needs,
-/// as a requirement localized to its two rooms, and posts its own unknown.
-fn admit(id: UnknownId, state: &MargenState, context: &Context) -> MargenOutcome {
-	let UnknownKind::Admission(s) = state.unknowns[id].kind else { unreachable!() };
-	let mut outcome = Outcome { admitted: vec![s], ..Outcome::default() };
-	let given = &state.statements[s];
-	if let (StatementKind::Requirement(RequirementKind::Approach { .. }), Some(parent)) = (&given.requirement, given.parent) {
-		if let StatementKind::Requirement(RequirementKind::Connected(a, b)) = state.statements[parent].requirement {
-			let priority = capped_priority(&state.statements, s);
-			let (min, max) = approach_gap(context.config);
-			let gap = RequirementKind::DistanceRange { a, b, min, max };
-			outcome.statements.push(statement(StatementKind::Requirement(gap), priority, Some(s), given.scope.clone()));
-			outcome.unknowns.push(Unknown { kind: UnknownKind::Approach(pair(a, b)), priority, scope: rooms_scope(&[a, b]), prerequisites: Vec::new() });
-		}
-	}
-	outcome
 }
 
 /// A room's priority: the highest of the requirements in force that refer to it (0 if none).

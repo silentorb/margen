@@ -9,6 +9,7 @@
 
 pub mod atoms;
 pub mod checks;
+pub mod conflicts;
 pub mod convert;
 pub mod generate;
 pub mod ladder;

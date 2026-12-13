@@ -31,7 +31,7 @@ Rooms referred to by a requirement exist without a room count. Direction and dis
 ### Nested requirements
 
 A requirement may refine a **parent** requirement, as an adjective refines a noun (`Requirement::refining(parent, kind, priority)`). Each child kind names the parent kinds it can refine; so far, an approach refines a connection. A child:
-- waits for its parent's admission;
+- enters after its parent;
 - is capped by its parent's priority: its effective priority is the lower of the two, so it never outranks its parent or lends it priority;
 - is dropped when its parent is ("its parent [p] was dropped").
 
@@ -41,7 +41,7 @@ A missing parent, a parent of the wrong kind, or a child kind without a parent i
 
 A straight connection arrives at b along the vector from a to b. **The arrival angle** is the angle between the direction of travel as the path enters b and that vector: 0° is straight, 90° a right angle, 180° reversed, where the player passes b and comes back to it from its far side. The range can also be given as dot products (`approach_from_dot`: 1 straight, 0 a right angle, −1 reversed). This is intentional mazing: to some degree the player moves away from the destination before reaching it.
 
-**Admitting an approach** adds, as a decided requirement refining it and scoped to a and b, a gap range between them that starts at what the winding needs (`waypoint_orbit_gap + 2 × waypoint_radius + clearance`, 8 m by default) and is as wide as the default gap. A conflicting higher-priority distance drops the approach, and the reverse. It also posts the connection's approach unknown, whose solver picks an arrival angle in range and a winding side from the seed.
+**When an approach enters** it adds, as a decided requirement refining it and scoped to a and b, a gap range between them that starts at what the winding needs (`waypoint_orbit_gap + 2 × waypoint_radius + clearance`, 8 m by default) and is as wide as the default gap. A conflicting higher-priority distance drops the approach, and the reverse. It also posts the connection's approach unknown, whose solver picks an arrival angle in range and a winding side from the seed.
 
 **The route is constructed, with no trial and error.** Its **waypoints** are discs (`waypoint_radius`, 2 m), each a conceptual node (`NodeKind::Waypoint`) and one atom, like a room:
 - **The last waypoint touches b** at the arrival angle, so the last leg enters b in that direction through a direct door.
@@ -97,17 +97,15 @@ world
 Generation runs on the [resolution system](resolution.md). `generate(seed, requirements, config)` builds the problem, resolves it with the solver table below, and assembles the `World` from the store.
 
 **The problem:**
-- each requirement is a **pending** given statement, scoped to its rooms' nodes (room `r` is node `r + 1`) or to the world. A child is scoped to its parent's rooms;
-- each requirement has an **admission** unknown at its capped priority, waiting on its parent's admission;
-- one **topology** unknown waits on every admission.
+- each requirement is a given statement waiting to enter, scoped to its rooms' nodes (room `r` is node `r + 1`) or to the world. A child is scoped to its parent's rooms;
+- the first question is the **topology**. Every requirement has entered (highest capped priority first, a parent before its children) before it is answered.
 
 **Unknowns and their solvers** (the first that applies wins):
 
 | Unknown | Solvers | Decides | Conversion adds | Waits on | Priority |
 |---|---|---|---|---|---|
-| admission of requirement *i* | `dropped-with-parent`, then one per family: `count`, `connection`, `direction`, `size`, `distance`, `approach` | admit, or reject with a reason | the requirement in force (an approach also adds its gap and posts its approach unknown), or the drop | its parent's admission | its own, capped by its parent's |
-| topology | `tree-completion` | the room set and default connections | the world and room nodes and every connection; posts discs, routes and the space | every admission | inherited |
-| approach *a–b* | `seeded-approach` | arrival angle and winding side | the known approach | — | the approach's |
+| topology | `tree-completion` | the room set and default connections | the world and room nodes and every connection; posts discs, routes and the space | — | inherited |
+| approach *a–b* | `seeded-approach` | arrival angle and winding side | the known approach | — (posted when the approach enters) | the approach's |
 | disc of room *r* | `placement` | radius and centre, and any placement drops | the room's site | the highest-priority room: nothing; others: any placed neighbour; and the approach unknowns of its connections | the room's: the highest of the requirements referring to it |
 | route *a–b* | `winding-route` (an approach is known), `straight-route` | waypoints, legs, door edges | waypoint, pathway and corridor atom nodes and sites, doors, the passage | both discs, and the approach unknown | the connection's: the highest of the requirements asking for it, 0 for a default connection |
 | space | `poisson-fill` | outline and space sites | the outline, the space node and its atoms; posts a region per atom | every disc and route | 0, inherited |
@@ -116,7 +114,7 @@ Generation runs on the [resolution system](resolution.md). `generate(seed, requi
 - **Relevance:** each unknown type sees only the statement types it cares about, within its scope. For example, a disc sees sizes, directions, distances and approaches, the connections and the known approaches; a route sees connections and known approaches.
 - **Solver selection by requirements:** a route goes to `winding-route` when a known approach is among its relevant requirements, otherwise to `straight-route`.
 - **Integration:** solvers share domain functions, never each other. `placement` keeps "every passage fits" by its own check (`realization_fits`), which reads the same route geometry (`route_of`, `passage_plan`) the route solvers use. That is the one place one solver's concern reaches into another's geometry.
-- **Admission:** a requirement is admitted only if it agrees with everything already in force. Otherwise it is **dropped** with a reason. Higher priorities go first, so the lower-priority side of a conflict gives way. Essential requirements are never dropped: a requirement that contradicts one is.
+- **Conflicts** (`conflicts.rs`): every requirement is meant to be fulfilled, and enters in force by default. Exceptionally, one conflicts with what is already in force: a room count with the rooms already required, a connection with the room count, a direction, size or gap with an earlier one or an essential minimum, an approach with another on its connection or with a gap too small to wind. It is then **dropped** with the reason, along with what refines it. Higher priorities enter first, so the lower-priority side of a conflict gives way. Essential requirements are never dropped: a requirement that conflicts with one is.
 - **Placement:** each room's radius is chosen from its range. Its position is picked from candidates around its first placed neighbour, or, with two placed neighbours (closing a loop), from where their gap ranges' circles meet. Every candidate is checked against the requirements in force and the door fit.
   - If no candidate fits, the lowest-priority given size, direction, distance or approach requirement constraining the room is dropped and reported (provisional, see [fallbacks.md](fallbacks.md)).
   - If none is left to drop, generation fails with `NoPlacement`. Any other resolution failure is `GenerationError::Resolution`.
@@ -153,10 +151,10 @@ A step's requirements are always the increments along its path from the root (`s
 **Tests** (`cargo test -p margen_requirements`), over seeds 0–23:
 - every ladder step generates without drops, every essential and definition requirement holds, and open aspects vary across seeds (room 0's radius, the direction and gap from 0 to 1, and an approach's arrival angle and winding side);
 - conflict scenarios, kept off the tree, drop exactly the expected requirement: a lower-priority room count or chain, the weaker of two opposite directions, a distance that can't close a loop, an approach with its dropped parent, an approach with no room to wind, and requirements below the essential minimum size or with zero rooms;
-- a child waits on its parent and is capped by it; approaches wind through waypoint nodes (two or more for a reversed arrival), also when given as dot products;
+- a child enters after its parent and is capped by it; approaches wind through waypoint nodes (two or more for a reversed arrival), also when given as dot products;
 - passages follow the gap: a direct door when touching, a two-atom pathway with three doors for the corridor step;
 - a high-priority route resolves before a lower-priority room's disc;
-- a route with an approach is decided by `winding-route` and one without by `straight-route`; an admitted approach adds its gap scoped to its two rooms; every decided statement traces to the logged decision that added it, and every unknown is resolved;
+- a route with an approach is decided by `winding-route` and one without by `straight-route`; an approach adds its gap, scoped to its two rooms, when it enters; every added statement traces to the decision or entry that added it, and every unknown is resolved;
 - malformed input, including malformed nesting, is an error; generation is deterministic per seed.
 
 ## Viewing
@@ -171,9 +169,7 @@ The tests write SVGs to `target/requirements-ladder/`. `index.svg` lists the lad
 - **The overlay is the conceptual graph:** dashed room and waypoint discs, and dashed lines between connected room centres through their waypoints.
 - **The caption** lists the requirements, and each seed notes any drops.
 
-**Decision logs:** beside each drawing, `<name>.decisions.md` lists the requirements, then for seeds 0–3 two tables:
-- **statements:** id, statement, priority, origin (given or the decision that added it), scope, status;
-- **decisions:** order, unknown, solver, priority (own → effective when inherited), the relevant requirements it saw, the decision, and what it added, posted, admitted and dropped.
+**Decision logs:** beside each drawing, `<name>.decisions.md` gives a general sense of how the flow played out for seed 0. It lists the requirements and any dropped by a conflict, with the reason. Then it gives one row per decision on generation's questions (topology, approaches, discs, routes, space, regions): the unknown, the solver, the priority (own → inherited), which of the requirements it saw, the decision, and what it added, opened and dropped. A key at the end explains every column, and every form the unknown, solver and decision columns take. The solver key comes from the solver table's own descriptions. The statements table (`statements_markdown`) exists but isn't written.
 
 ## Limits
 

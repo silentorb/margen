@@ -2,7 +2,7 @@
 
 use margen_rsp::{RspPoint, RspRegion};
 
-use crate::resolution::{LogEntry, Statement, Unknown};
+use crate::resolution::{Entered, LogEntry, Statement, Unknown};
 use crate::statements::StatementKind;
 use crate::unknowns::UnknownKind;
 
@@ -229,6 +229,8 @@ pub struct World {
 	/// The resolution store every fact above was read from: given and decided statements.
 	pub statements: Vec<Statement<StatementKind>>,
 	pub unknowns: Vec<Unknown<UnknownKind>>,
+	/// Requirements as they entered the store: in force, or dropped by a conflict.
+	pub entered: Vec<Entered>,
 	/// One entry per decision, in order.
 	pub log: Vec<LogEntry>,
 }

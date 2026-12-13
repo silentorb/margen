@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mythic_dice::Dice;
 
+use crate::conflicts::enter;
 use crate::convert::convert;
 use crate::model::{
 	is_child_kind, refines, requirement_rooms_in, Atom, Door, Dropped, GenerationError, NodeKind, Passage, Requirement, RequirementKind, RequirementsConfig, Room, Waypoint, World,
 };
-use crate::resolution::{capped_priority, resolve, Failure, NodeId, Origin, Problem, Rules, Scope, State, Statement, Status, Unknown};
+use crate::resolution::{resolve, Failure, NodeId, Origin, Problem, Rules, Scope, State, Statement, Status, Unknown};
 use crate::solvers::{describe_decision, solver_table, Context};
 use crate::statements::{nodes, placed_rooms, room_node, sites, Known, StatementKind};
 use crate::unknowns::{relevant, UnknownKind};
@@ -21,7 +22,7 @@ const MAX_DECISIONS: usize = 100_000;
 /// Generate a world from a seed and requirements.
 pub fn generate(seed: i32, requirements: &[Requirement], config: &RequirementsConfig) -> Result<World, GenerationError> {
 	validate_input(requirements)?;
-	let rules = Rules { solvers: solver_table(), relevant, convert, describe: describe_decision, max_decisions: MAX_DECISIONS };
+	let rules = Rules { solvers: solver_table(), relevant, convert, enter, describe: describe_decision, max_decisions: MAX_DECISIONS };
 	let mut context = Context { config, dice: Dice::new(seed) };
 	match resolve(problem(requirements), &rules, &mut context) {
 		Ok(state) => Ok(assemble(state)),
@@ -33,9 +34,8 @@ pub fn generate(seed: i32, requirements: &[Requirement], config: &RequirementsCo
 	}
 }
 
-/// The problem: every requirement a pending given statement, scoped to its rooms' nodes (or the
-/// world), with an admission unknown each, then the topology once all are admitted or dropped. A
-/// child's admission waits on its parent's.
+/// The problem: every requirement a given statement waiting to enter, scoped to its rooms'
+/// nodes (or the world), and the first question, the topology.
 fn problem(requirements: &[Requirement]) -> Problem<StatementKind, UnknownKind> {
 	let statements: Vec<Statement<StatementKind>> = requirements
 		.iter()
@@ -43,20 +43,10 @@ fn problem(requirements: &[Requirement]) -> Problem<StatementKind, UnknownKind> 
 		.map(|(i, requirement)| {
 			let rooms = requirement_rooms_in(requirements, i);
 			let scope = if rooms.is_empty() { Scope::World } else { Scope::Nodes(rooms.iter().map(|r| room_node(*r)).collect()) };
-			Statement { requirement: StatementKind::Requirement(requirement.kind.clone()), priority: requirement.priority, origin: Origin::Given(i), parent: requirement.parent, scope, status: Status::Pending }
+			Statement { requirement: StatementKind::Requirement(requirement.kind.clone()), priority: requirement.priority, origin: Origin::Given(i), parent: requirement.parent, scope, status: Status::Waiting }
 		})
 		.collect();
-	let mut unknowns: Vec<Unknown<UnknownKind>> = statements
-		.iter()
-		.enumerate()
-		.map(|(i, statement)| Unknown {
-			kind: UnknownKind::Admission(i),
-			priority: capped_priority(&statements, i),
-			scope: statement.scope.clone(),
-			prerequisites: statement.parent.map(|p| vec![vec![p]]).unwrap_or_default(),
-		})
-		.collect();
-	unknowns.push(Unknown { kind: UnknownKind::Topology, priority: 0.0, scope: Scope::World, prerequisites: (0..requirements.len()).map(|i| vec![i]).collect() });
+	let unknowns = vec![Unknown { kind: UnknownKind::Topology, priority: 0.0, scope: Scope::World, prerequisites: Vec::new() }];
 	Problem { statements, unknowns }
 }
 
@@ -130,6 +120,7 @@ fn assemble(state: State<StatementKind, UnknownKind>) -> World {
 		dropped,
 		statements: state.statements,
 		unknowns: state.unknowns,
+		entered: state.entered,
 		log: state.log,
 	}
 }

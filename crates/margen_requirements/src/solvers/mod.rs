@@ -3,7 +3,6 @@
 //! Solvers share domain functions (geometry, and requirements as their own checks), never each
 //! other.
 
-pub mod admission;
 pub mod approach;
 pub mod placement;
 pub mod region;
@@ -32,12 +31,6 @@ pub type MargenSolver<'a> = Solver<StatementKind, UnknownKind, Decision, Context
 /// A solver's decision, before conversion turns it into statements and unknowns.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decision {
-	/// The requirement comes into force.
-	Admit,
-	/// The requirement conflicts with what is in force, and is dropped.
-	Reject(String),
-	/// Already dropped with its parent: nothing to decide.
-	AlreadyDropped,
 	Topology { rooms: usize, defaults: Vec<(RoomId, RoomId)> },
 	Approach { connection: (RoomId, RoomId), to: RoomId, angle: f64, side: f64 },
 	/// A room's disc, and the requirements placement had to drop to find it.
@@ -47,54 +40,52 @@ pub enum Decision {
 	Region { node: NodeId, region: RspRegion },
 }
 
-/// The solver table. Order is preference: the first applicable solver wins.
+/// The solver table: the solvers that answer generation's questions. Order is preference: the
+/// first applicable solver wins.
 pub fn solver_table<'a>() -> Vec<MargenSolver<'a>> {
 	vec![
-		Solver { name: "dropped-with-parent", applies: admission::applies_dropped, solve: |_, _| Ok(Decision::AlreadyDropped) },
-		Solver { name: "count", applies: admission::applies_count, solve: admission::solve_count },
-		Solver { name: "connection", applies: admission::applies_connection, solve: admission::solve_connection },
-		Solver { name: "direction", applies: admission::applies_direction, solve: admission::solve_direction },
-		Solver { name: "size", applies: admission::applies_size, solve: admission::solve_size },
-		Solver { name: "distance", applies: admission::applies_distance, solve: admission::solve_distance },
-		Solver { name: "approach", applies: admission::applies_approach, solve: admission::solve_approach },
-		Solver { name: "tree-completion", applies: topology::applies, solve: topology::solve },
-		Solver { name: "seeded-approach", applies: approach::applies, solve: approach::solve },
-		Solver { name: "placement", applies: placement::applies, solve: placement::solve },
-		Solver { name: "winding-route", applies: route::applies_winding, solve: route::solve_winding },
-		Solver { name: "straight-route", applies: route::applies_straight, solve: route::solve_straight },
-		Solver { name: "poisson-fill", applies: space::applies, solve: space::solve },
-		Solver { name: "power-cell", applies: region::applies, solve: region::solve },
+		Solver { name: "tree-completion", description: "Topology: settles the room count and adds random connections until every room is reachable.", applies: topology::applies, solve: topology::solve },
+		Solver { name: "seeded-approach", description: "Approach: picks an arrival angle within the approach's range and a winding side, from the seed.", applies: approach::applies, solve: approach::solve },
+		Solver { name: "placement", description: "Room disc: picks a radius in range and a position among candidates that keep every requirement in force and leave every passage room for its doors. With no candidate, drops the lowest-priority requirement constraining the room and tries again (provisional).", applies: placement::applies, solve: placement::solve },
+		Solver { name: "winding-route", description: "Route of a connection with a known approach: winds through waypoints round the second room so the path arrives at the chosen angle.", applies: route::applies_winding, solve: route::solve_winding },
+		Solver { name: "straight-route", description: "Route of any other connection: straight between the two rooms.", applies: route::applies_straight, solve: route::solve_straight },
+		Solver { name: "poisson-fill", description: "Space: the world outline, and space atoms filled into what rooms and passages leave (provisional).", applies: space::applies, solve: space::solve },
+		Solver { name: "power-cell", description: "Region: an atom's power-diagram cell, its polygon in the tiling.", applies: region::applies, solve: region::solve },
 	]
 }
 
 pub fn describe_decision(decision: &Decision) -> String {
 	match decision {
-		Decision::Admit => "admit".into(),
-		Decision::Reject(reason) => format!("drop: {reason}"),
-		Decision::AlreadyDropped => "already dropped".into(),
 		Decision::Topology { rooms, defaults } => format!("{}, {}", count(*rooms, "room"), count(defaults.len(), "default connection")),
 		Decision::Approach { to, angle, side, .. } => format!("arrive at {to} at {:.0}°, winding {}", angle.to_degrees(), if *side > 0.0 { "ccw" } else { "cw" }),
 		Decision::Disc { disc, dropped, .. } => {
 			let mut text = format!("radius {:.1} at ({:.1}, {:.1})", disc.radius, disc.center.x, disc.center.y);
 			if !dropped.is_empty() {
-				text += &format!(", dropped {:?}", dropped.iter().map(|(s, _)| *s).collect::<Vec<_>>());
+				text += &format!(", after dropping {}", count(dropped.len(), "requirement"));
 			}
 			text
 		}
 		Decision::Route { plan } => {
-			format!("{}, {}, {}", count(plan.waypoints.len(), "waypoint"), count(plan.legs.iter().map(Vec::len).sum::<usize>(), "pathway atom"), count(plan.doors.len(), "door edge"))
+			format!("{}, {}, {}", count(plan.waypoints.len(), "waypoint"), count(plan.legs.iter().map(Vec::len).sum::<usize>(), "corridor atom"), count(plan.doors.len(), "door edge"))
 		}
 		Decision::Space { outline, points } => format!("outline of {}, {}", count(outline.points.len(), "corner"), count(points.len(), "space atom")),
 		Decision::Region { region, .. } => count(region.points.len(), "edge"),
 	}
 }
 
-/// The statement an admission unknown is about.
-pub fn admission_of(task: &MargenTask) -> Option<StatementId> {
-	match task.unknown.kind {
-		UnknownKind::Admission(s) => Some(s),
-		_ => None,
-	}
+/// Every form the decision column takes, with its meaning.
+pub fn decisions_key() -> Vec<(String, String)> {
+	[
+		("*n* rooms, *m* default connections", "The room count, and how many connections were added beyond those required so every room is reachable."),
+		("arrive at *b* at *x*°, winding cw/ccw", "The angle the path enters room b at (0° straight, 90° from the side, 180° from behind), and which way it winds round b: clockwise or counter-clockwise."),
+		("radius *r* at (*x*, *y*)", "The room's disc: its radius and centre in metres. \"after dropping n requirements\" means the room's requirements conflicted, leaving no position until placement dropped the lowest-priority ones (exceptional)."),
+		("*w* waypoints, *c* corridor atoms, *d* door edges", "The route: its bends (waypoint discs), the corridor atoms of its legs with a gap, and the door edges along it from the first room to the second."),
+		("outline of *n* corners, *s* space atoms", "The world's outline polygon, and the atoms filling the space between rooms and passages."),
+		("*n* edges", "The atom's region: a polygon of n edges."),
+	]
+	.into_iter()
+	.map(|(a, b)| (a.to_string(), b.to_string()))
+	.collect()
 }
 
 /// "1 room", "2 rooms".

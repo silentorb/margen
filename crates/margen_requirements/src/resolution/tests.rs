@@ -15,11 +15,28 @@ fn unknown(kind: U, priority: f32, prerequisites: Vec<Vec<UnknownId>>) -> Unknow
 }
 
 fn solver(name: &'static str, applies: fn(&Task<R, U>) -> bool) -> Solver<R, U, String, ()> {
-	Solver { name, applies, solve: |task, _| Ok(task.unknown.kind.to_string()) }
+	Solver { name, description: "", applies, solve: |task, _| Ok(task.unknown.kind.to_string()) }
 }
 
 fn rules(solvers: Vec<Solver<R, U, String, ()>>, convert: fn(UnknownId, &String, &State<R, U>, &mut ()) -> Outcome<R, U>) -> Rules<R, U, String, ()> {
-	Rules { solvers, relevant: |_, _| true, convert, describe: |v| v.clone(), max_decisions: 100 }
+	Rules { solvers, relevant: |_, _| true, convert, enter: in_force_unless_bad, describe: |v| v.clone(), max_decisions: 100 }
+}
+
+/// A requirement is in force unless its label starts with "bad", which conflicts.
+fn in_force_unless_bad(s: StatementId, state: &State<R, U>, _: &mut ()) -> Result<Outcome<R, U>, Conflict> {
+	if state.statements[s].requirement.starts_with("bad") {
+		Err("conflicts".into())
+	} else {
+		Ok(Outcome::default())
+	}
+}
+
+fn waiting(requirement: R, priority: f32, parent: Option<StatementId>) -> Statement<R> {
+	Statement { status: Status::Waiting, ..statement(requirement, priority, parent, Scope::World) }
+}
+
+fn entry_order(state: &State<R, U>) -> Vec<R> {
+	state.entered.iter().map(|e| state.statements[e.statement].requirement).collect()
 }
 
 fn nothing(_: UnknownId, _: &String, _: &State<R, U>, _: &mut ()) -> Outcome<R, U> {
@@ -60,13 +77,13 @@ fn the_first_applicable_solver_wins() {
 
 #[test]
 fn relevance_follows_scope_and_status() {
-	let mut pending = statement("pending", 1.0, None, Scope::World);
-	pending.status = Status::Pending;
+	let mut dropped = statement("dropped", 1.0, None, Scope::World);
+	dropped.status = Status::Dropped("conflict".into());
 	let statements = vec![
 		statement("world", 1.0, None, Scope::World),
 		statement("mine", 1.0, None, Scope::Nodes(vec![1, 2])),
 		statement("theirs", 1.0, None, Scope::Nodes(vec![3])),
-		pending,
+		dropped,
 	];
 	let unknowns = vec![Unknown { kind: "local", priority: 1.0, scope: Scope::Nodes(vec![2]), prerequisites: vec![] }];
 	let state = resolve(Problem { statements, unknowns }, &rules(vec![solver("any", |_| true)], nothing), &mut ()).unwrap();
@@ -77,13 +94,12 @@ fn relevance_follows_scope_and_status() {
 fn conversion_adds_statements_and_unknowns() {
 	let convert = |id: UnknownId, _: &String, _: &State<R, U>, _: &mut ()| {
 		if id == 0 {
-			Outcome { statements: vec![statement("known", 1.0, None, Scope::World)], unknowns: vec![unknown("next", 0.5, vec![vec![0]])], admitted: vec![0], dropped: vec![] }
+			Outcome { statements: vec![statement("known", 1.0, None, Scope::World)], unknowns: vec![unknown("next", 0.5, vec![vec![0]])], dropped: vec![] }
 		} else {
 			Outcome::default()
 		}
 	};
-	let mut given = statement("given", 1.0, None, Scope::World);
-	given.status = Status::Pending;
+	let given = waiting("given", 1.0, None);
 	let state = resolve(Problem { statements: vec![given], unknowns: vec![unknown("first", 1.0, vec![])] }, &rules(vec![solver("any", |_| true)], convert), &mut ()).unwrap();
 	assert_eq!(order(&state), vec!["first", "next"]);
 	assert_eq!(state.statements[0].status, Status::Active);
@@ -104,4 +120,37 @@ fn failures_are_reported() {
 	let stalled = Problem { statements: Vec::new(), unknowns: vec![unknown("a", 1.0, vec![vec![1]]), unknown("b", 1.0, vec![vec![0]])] };
 	let (failure, _) = resolve(stalled, &rules(vec![solver("any", |_| true)], nothing), &mut ()).unwrap_err();
 	assert_eq!(failure, Failure::Stalled { unknowns: vec![0, 1] });
+}
+
+#[test]
+fn requirements_enter_by_priority_parent_first() {
+	// The child outranks its parent on its own and is listed first, but is capped by it and
+	// enters after it.
+	let statements = vec![waiting("child", 1.0, Some(2)), waiting("low", 0.2, None), waiting("parent", 0.5, None), waiting("high", 0.9, None)];
+	let state = resolve(Problem { statements, unknowns: vec![] }, &rules(vec![], nothing), &mut ()).unwrap();
+	assert_eq!(entry_order(&state), vec!["high", "parent", "child", "low"]);
+	assert_eq!(state.entered[2].priority, 0.5);
+	assert!(state.statements.iter().all(|s| s.status == Status::Active));
+}
+
+#[test]
+fn a_conflict_drops_with_descendants_and_is_recorded() {
+	let statements = vec![waiting("bad parent", 1.0, None), waiting("child", 1.0, Some(0)), waiting("fine", 0.5, None)];
+	let state = resolve(Problem { statements, unknowns: vec![] }, &rules(vec![], nothing), &mut ()).unwrap();
+	assert_eq!(entry_order(&state), vec!["bad parent", "fine"], "a dropped parent's child never enters");
+	assert_eq!(state.entered[0].conflict.as_deref(), Some("conflicts"));
+	assert_eq!(state.entered[0].dropped, vec![0, 1]);
+	assert_eq!(state.statements[1].status, Status::Dropped("its parent [0] was dropped".into()));
+	assert_eq!(state.statements[2].status, Status::Active);
+}
+
+#[test]
+fn entering_adds_and_posts() {
+	let enter = |_: StatementId, _: &State<R, U>, _: &mut ()| Ok(Outcome { statements: vec![statement("localized", 1.0, Some(0), Scope::World)], unknowns: vec![unknown("question", 1.0, vec![])], dropped: vec![] });
+	let rules = Rules { enter, ..rules(vec![solver("any", |_| true)], nothing) };
+	let state = resolve(Problem { statements: vec![waiting("given", 1.0, None)], unknowns: vec![] }, &rules, &mut ()).unwrap();
+	assert_eq!(state.statements[1].origin, Origin::Entered(0));
+	assert_eq!(state.entered[0].added, vec![1]);
+	assert_eq!(state.entered[0].posted, vec![0]);
+	assert_eq!(order(&state), vec!["question"]);
 }

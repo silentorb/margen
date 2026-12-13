@@ -45,3 +45,12 @@ For now it stays predefined and cascading, and this is a possible issue to watch
 - [resolution.md](../resolution.md) describes the general system: vocabulary, the loop, the invariants and the watch items.
 - [requirements-prototype.md](../requirements-prototype.md#resolution) has margen's unknowns and solver table.
 - [Task 0012](../../tasks/0012-resolution-system.md) tracks it.
+
+## Requirements enter; conflicts are the exception (2026-12-13)
+
+Reading the first decision logs, you found admission getting too much attention. The prototype had modeled "is this requirement admitted or dropped?" as an unknown, with a solver per requirement family.
+
+- **Canonical unknowns are generation's questions:** the ones that, once answered, mean generation is finished (minus possible post-processing passes). Whether a requirement needs to be dropped is not a goal generation pursues. It happens along the way.
+- **The system doesn't vet requirements.** By default every requirement is fulfilled, and the system tries its best to fulfil them all. Dropping one is exceptional behaviour.
+
+So requirements now **enter** the store in priority order, a parent before its children, and are in force by default. A **conflict** with a higher-priority or essential requirement drops one, with whatever refines it. Admission is gone from the code, the docs and the logs. The unknowns are only the questions: topology, approaches, discs, routes, space and regions. The worlds are unchanged.

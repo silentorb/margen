@@ -6,9 +6,10 @@ use crate::model::{describe, GenerationError, Requirement, RequirementKind, Requ
 use crate::placement::edge_gap;
 use crate::svg::{index_svg, ladder_svg};
 use crate::checks::arrival_angle;
-use crate::resolution::{log_markdown, Origin, Scope};
-use crate::statements::{describe_statement, StatementKind};
-use crate::unknowns::{describe_unknown, UnknownKind};
+use crate::resolution::{columns_key, decisions_markdown, key_markdown, solvers_key, Origin, Scope};
+use crate::solvers::{decisions_key, solver_table};
+use crate::statements::StatementKind;
+use crate::unknowns::{describe_unknown, unknowns_key, UnknownKind};
 use crate::{check_essential, conflicts, generate, holds, ladder, step_requirements, validate_ladder};
 
 const SEEDS: std::ops::Range<i32> = 0..24;
@@ -90,25 +91,42 @@ fn winding_side(world: &World, a: usize, b: usize) -> f64 {
 	margen_rsp::cross_point(ra - rb, w - rb)
 }
 
-/// Seeds whose decision logs are written beside the drawings.
-const LOGGED_SEEDS: usize = 4;
+/// The seed whose decision log is written beside the drawings.
+const LOGGED_SEED: i32 = 0;
 
-/// `<name>.decisions.md`: the requirements, then each logged seed's statements and decisions.
+/// `<name>.decisions.md`: the requirements, one seed's decisions, and keys to the table.
 fn write_logs(name: &str, lines: &[String], requirements: &[Requirement], worlds: &[(i32, Result<World, GenerationError>)]) {
 	let mut out = format!("# {name}\n\n");
 	for line in lines {
 		out += &format!("{line}\n\n");
 	}
+	out += "Requirements:\n\n";
 	for (i, requirement) in requirements.iter().enumerate() {
 		out += &format!("- [{i}] {}\n", describe(requirement));
 	}
-	for (seed, world) in worlds.iter().take(LOGGED_SEEDS) {
-		out += &format!("\n## Seed {seed}\n\n");
-		match world {
-			Ok(world) => out += &log_markdown(&world.statements, &world.unknowns, &world.log, describe_statement, describe_unknown),
-			Err(error) => out += &format!("{error:?}\n"),
+	if requirements.is_empty() {
+		out += "- none\n";
+	}
+	let world = worlds.iter().find(|(seed, _)| *seed == LOGGED_SEED).map(|(_, w)| w);
+	if let Some(Ok(world)) = world {
+		if !world.dropped.is_empty() {
+			out += "\nDropped:\n\n";
+			for dropped in &world.dropped {
+				out += &format!("- [{}] {}\n", dropped.requirement, dropped.reason);
+			}
 		}
 	}
+	out += &format!("\n## Decisions, seed {LOGGED_SEED}\n\n");
+	match world {
+		Some(Ok(world)) => out += &decisions_markdown(&world.statements, &world.unknowns, &world.log, |u| describe_unknown(&world.nodes, u)),
+		Some(Err(error)) => out += &format!("{error:?}\n"),
+		None => out += "not generated\n",
+	}
+	out += "\n## Key\n\n";
+	out += &format!("### Columns\n\n{}\n", key_markdown("Column", &columns_key()));
+	out += &format!("### Unknowns\n\n{}\n", key_markdown("Unknown", &unknowns_key()));
+	out += &format!("### Solvers\n\nIn preference order: each unknown goes to the first solver that applies.\n\n{}\n", key_markdown("Solver", &solvers_key(&solver_table())));
+	out += &format!("### Decisions\n\n{}", key_markdown("Decision", &decisions_key()));
 	std::fs::write(output_dir().join(format!("{name}.decisions.md")), out).unwrap();
 }
 
@@ -221,9 +239,10 @@ fn nested_child_is_capped_by_its_parent() {
 	];
 	for seed in SEEDS {
 		let world = generate(seed, &requirements, &config).unwrap();
-		let (parent, child) = (at(&world, UnknownKind::Admission(0)), at(&world, UnknownKind::Admission(1)));
-		assert!(world.log[child].priority <= world.log[parent].priority, "seed {seed}: the child outranks its parent");
-		assert!(parent < child, "seed {seed}: the child waits on its parent");
+		let entered = |s: usize| world.entered.iter().position(|e| e.statement == s).unwrap();
+		let (parent, child) = (entered(0), entered(1));
+		assert!(world.entered[child].priority <= world.entered[parent].priority, "seed {seed}: the child outranks its parent");
+		assert!(parent < child, "seed {seed}: the child enters after its parent");
 		assert!(holds(&requirements, 1, &world), "seed {seed}");
 	}
 }
@@ -303,8 +322,10 @@ fn every_decided_statement_traces_to_a_logged_decision() {
 	for step in ladder() {
 		let world = generate(3, &step_requirements(&ladder(), step.name), &config).unwrap();
 		for (id, statement) in world.statements.iter().enumerate() {
-			if let Origin::Decided(decision) = statement.origin {
-				assert!(world.log[decision].added.contains(&id), "{}: statement {id} isn't among decision {decision}'s additions", step.name);
+			match statement.origin {
+				Origin::Decided(decision) => assert!(world.log[decision].added.contains(&id), "{}: statement {id} isn't among decision {decision}'s additions", step.name),
+				Origin::Entered(s) => assert!(world.entered.iter().any(|e| e.statement == s && e.added.contains(&id)), "{}: statement {id} isn't among [{s}]'s additions", step.name),
+				Origin::Given(_) => {}
 			}
 		}
 		assert!((0..world.unknowns.len()).all(|u| world.log.iter().any(|e| e.unknown == u)), "{}: every unknown is resolved", step.name);
@@ -318,7 +339,7 @@ fn an_approach_adds_a_localized_gap() {
 	let gap = world
 		.statements
 		.iter()
-		.find(|s| matches!(s.requirement, StatementKind::Requirement(RequirementKind::DistanceRange { .. })) && matches!(s.origin, Origin::Decided(_)))
+		.find(|s| matches!(s.requirement, StatementKind::Requirement(RequirementKind::DistanceRange { .. })) && s.origin == Origin::Entered(1))
 		.expect("the approach's gap");
 	assert_eq!(gap.parent, Some(1), "it refines the approach");
 	assert_eq!(gap.scope, Scope::Nodes(vec![1, 2]), "localized to rooms 0 and 1");
