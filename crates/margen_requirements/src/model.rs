@@ -1,7 +1,7 @@
 //! Requirements (the problem) and the world they produce.
 
 use margen_rsp::{RspGraph, RspNodeId, RspPoint};
-use margen_rsp_generation::{RspClaimOwner, RspClaims, RspGraphHistory, RspGraphSubdivisionConfig, RspPlacement, DEFAULT_LOOP_WEIGHT};
+use margen_rsp_generation::{RspClaimOwner, RspClaims, RspGraphHistory, RspGraphSubdivisionConfig, RspPlacement, DEFAULT_LOOP_WEIGHT, DEFAULT_WEAK_ANGLE_TOLERANCE, RspDistanceConfig};
 
 use margen_resolution::{Entered, LogEntry, Statement, Unknown};
 use crate::statements::StatementKind;
@@ -107,9 +107,25 @@ pub struct RequirementsConfig {
 	pub loop_weight: f32,
 	/// RSP's subdivision settings: the orientation jitter and the off-route priority.
 	pub subdivision: RspGraphSubdivisionConfig,
-	/// Essential: how far a leaf edge may turn from its frozen direction (RSP's angle tolerance
-	/// of a priority-1 edge; by priority comes later).
-	pub edge_tolerance: f64,
+	/// Essential: how far a priority-1 leaf edge may turn from its frozen direction (RSP's
+	/// `angle_tolerance`).
+	pub angle_tolerance: f64,
+	/// Essential: how far a priority-0 leaf edge may turn (RSP's `weak_angle_tolerance`). An
+	/// edge takes its weaker endpoint's priority, and its tolerance widens linearly between the
+	/// two.
+	pub weak_angle_tolerance: f64,
+}
+
+impl RequirementsConfig {
+	/// RSP's distance settings: the minimum distance as the gap, and the edge tolerances.
+	pub fn distance_config(&self) -> RspDistanceConfig {
+		RspDistanceConfig { gap: self.min_distance, angle_tolerance: self.angle_tolerance, weak_angle_tolerance: self.weak_angle_tolerance }
+	}
+
+	/// A leaf edge's tolerance, from its weaker endpoint's priority (RSP's rule).
+	pub fn leaf_edge_tolerance(&self, graph: &RspGraph, edge: &margen_rsp::RspConstraint) -> f64 {
+		self.distance_config().edge_tolerance(margen_rsp_generation::edge_priority(graph, edge))
+	}
 }
 
 impl Default for RequirementsConfig {
@@ -126,7 +142,8 @@ impl Default for RequirementsConfig {
 			waypoint_orbit_gap: 3.0,
 			loop_weight: DEFAULT_LOOP_WEIGHT,
 			subdivision: RspGraphSubdivisionConfig::default(),
-			edge_tolerance: 20f64.to_radians(),
+			angle_tolerance: 20f64.to_radians(),
+			weak_angle_tolerance: DEFAULT_WEAK_ANGLE_TOLERANCE,
 		}
 	}
 }

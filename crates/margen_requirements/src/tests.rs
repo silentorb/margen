@@ -506,3 +506,40 @@ fn splits_add_their_separations() {
 		}
 	}
 }
+
+/// RSP's tolerance by priority: a leaf edge takes its weaker endpoint's priority, and its
+/// tolerance widens from 20° at priority 1 to 60° at 0.
+#[test]
+fn tolerance_follows_priority() {
+	let config = RequirementsConfig::default();
+	let steps = ladder();
+	let degrees = |t: f64| (t.to_degrees() * 10.0).round() / 10.0;
+	let tolerances = |name: &str, seed: i32| -> Vec<(f32, f64)> {
+		let world = generate(seed, &step_requirements(&steps, name), &config).unwrap();
+		let leaves = world.levels.last().unwrap();
+		let view = crate::hierarchy::leaf_view(&world.statements, &BTreeSet::new(), &config);
+		leaves
+			.constraints
+			.iter()
+			.map(|c| {
+				let (a, b) = (c.reference.0 as usize, c.subject.0 as usize);
+				let fact = view.directions.iter().find(|f| f.rooms == (a, b)).unwrap();
+				(margen_rsp_generation::edge_priority(leaves, c), degrees(fact.tolerance))
+			})
+			.collect()
+	};
+	let mut seen = BTreeSet::new();
+	for seed in SEEDS {
+		for (priority, tolerance) in tolerances("two-rooms-depth-1", seed) {
+			let expected = match priority {
+				1.0 => 20.0,
+				p if (p - 0.6).abs() < 1e-6 => 36.0,
+				p => panic!("unexpected edge priority {p}"),
+			};
+			assert_eq!(tolerance, expected);
+			seen.insert(expected as i64);
+		}
+		assert!(tolerances("one-room-depth-1", seed).iter().all(|(p, t)| *p == 0.0 && *t == 60.0));
+	}
+	assert_eq!(seen, BTreeSet::from([20, 36]), "both strong and weak edges appear");
+}

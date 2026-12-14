@@ -73,26 +73,30 @@ Distances aren't open: each link takes the shortest distance the requirements al
 | links of design room *r* | `forces` | the direction to each placed neighbour, which freezes the design edge for every level below. Distances are provisional until the forces rule runs over the hierarchy | — |
 | forms of level *L* | `form-pool` | each node's pattern: binary, ternary open or ternary closed, in the proportions `loop_weight` sets (⅔ closed) | `allocate_split_forms` |
 | split of node *p* | `pattern-split` | the pattern's rotation (oriented to *p*'s edges, jittered within its slack, 15° at most), the child each edge goes to, a ternary open split's dropped side, and the sibling edges with their directions | `split_graph_node` on the level's graph, rebuilt from the store as `subdivide_graph_pass` rebuilds it |
-| links of leaf *n* | `forces` | the leaf's position: the shortest links that keep every leaf edge within `edge_tolerance` (20°) of its frozen direction, and every requirement on its carriers | — |
+| links of leaf *n* | `forces` | the leaf's position: the shortest links that keep every leaf edge within its tolerance (by priority, 20°–60°) of its frozen direction, every separation, and every requirement on its carriers | — |
 
 - **Separations** are RSP's, added as requirements by the decisions that freeze the edges they run along, at those decisions' priority: a design room's links add one along each design edge they decide, and each split adds one per side of its pattern (RSP's `split_separations`, so a Ternary Open split's unconnected pair too). Each says every leaf under its subject lies at least the minimum distance beyond every leaf under its reference, along its angle. A leaf's links keep every separation in force between its subtree and a placed leaf's. Like other requirements in force, a separation can give way: when a leaf has no candidate, the forces fallback may drop the weakest constraint, a separation included ([fallbacks.md](fallbacks.md)). Ladder worlds keep every one; the report counts worlds that dropped any.
 - **Priority inheritance** is RSP's rule: a child carrying one of its parent's edges keeps the parent's priority, the others take `off_route_priority` (0.6) of it. Splits and leaves are decided in that order.
-- **Frozen directions:** an inherited edge keeps its angle exactly at every level (RSP's `inherited_direction_drift` is 0); a sibling edge takes its pattern's direction. At the leaves, every edge's frozen direction is an essential requirement, within `edge_tolerance`.
+- **Frozen directions:** an inherited edge keeps its angle exactly at every level (RSP's `inherited_direction_drift` is 0); a sibling edge takes its pattern's direction. At the leaves, every edge's frozen direction is an essential requirement, within its tolerance.
+- **Tolerance by priority** is RSP's rule (`edge_priority`, `RspDistanceConfig::edge_tolerance`): a leaf edge takes the lower of its endpoints' priorities, and its tolerance widens linearly from `angle_tolerance` (20°) at priority 1 to `weak_angle_tolerance` (60°) at priority 0, so strong routes keep their directions and weak edges bend. Design edges are decided exactly, and direction requirements on carriers keep their own tolerance. A room no requirement names has priority 0 (RSP's design nodes are always 1), so a design asking only for a depth bends every edge up to 60°; two rooms connected at priority 1 keep 20° on the route and 36° on off-route edges.
 - **Level synchronization by the store:** a level's forms wait until the level above is complete. The split that completes a level posts the next level's forms; the split that completes level 1 posts every leaf's links (the highest-priority leaf first, every other after a neighbour), every leaf edge's route, and the space. A design room's split also waits for its own and its neighbours' links.
 - **The world:** `history` holds one graph per level, the design first, with RSP's splits, then the final graph of leaves and waypoints with the legs. `levels` holds every level's graph down to the leaves with its frozen edges. Each split node sits at the mean of its leaves in `placement`; RSP's anchors are decided pattern centres, which come with the forces rule over the hierarchy. RSP's `validate_priorities` checks every world, and its realization runs on them unchanged; waypoints have no parent, and nothing in RSP's later stages minds.
 
-**How deep it holds** (`depth_report`, seeds 0–23; sound worlds, then those keeping every separation; every sound world also realizes). The hierarchy alone (before separations) for comparison:
+**How deep it holds** (`depth_report`, seeds 0–23; sound worlds, with those keeping every separation in brackets; every sound world also realizes). Earlier steps for comparison:
 
-| Probe | Sound (keeping every separation) | Hierarchy alone |
-|---|---|---|
-| one room, depth 1; two rooms, depth 1 (also north, corridor, chain) | 24 (24, ladder) | 24 |
-| two rooms with a right-angle approach, depth 1 | 21 (21) | 21 |
-| three-room loop, depth 1 | 15 (14) | 11 |
-| one room, depth 2 / 3 / 4 | 14 (14) / 2 (2) / 0 | 13 / 3 / 0 |
-| two rooms, depth 2 / 3 | 8 (7) / 1 (1) | 9 / 0 |
-| three-room loop, depth 2 | 0 | 0 |
+| Probe | Tolerance by priority | Separations, every edge 20° | Hierarchy alone |
+|---|---|---|---|
+| one room, depth 1; two rooms, depth 1 (also north, corridor, chain) | 24 (24, ladder) | 24 (24) | 24 |
+| two rooms with a right-angle approach, depth 1 | 20 (19) | 21 (21) | 21 |
+| three-room loop, depth 1 | 15 (14) | 15 (14) | 11 |
+| one room, depth 2 | 23 (18) | 14 (14) | 13 |
+| one room, depth 3 | 16 (10) | 2 (2) | 3 |
+| one room, depth 4 | 3 (0) | 0 | 0 |
+| two rooms, depth 2 | 18 (17) | 8 (7) | 9 |
+| two rooms, depth 3 | 10 (6) | 1 (1) | 0 |
+| three-room loop, depth 2 | 5 (3) | 0 | 0 |
 
-The failures are `NoPlacement` at a leaf closing a loop between two subtrees: leaves are placed one at a time, and nothing reserves room for a subtree, so by the time the loop closes the frozen directions of its edges no longer meet at or beyond the minimum distance. Separations keep subtrees apart but don't reserve room either, so they barely move these numbers. Reserving room is what the forces rule over the hierarchy (task 0013, step 5) does, spacing each split from the separations' and edges' bounds; nothing is tuned for it.
+The failures are `NoPlacement` at a leaf closing a loop between two subtrees: leaves are placed one at a time, and nothing reserves room for a subtree, so by the time the loop closes the frozen directions of its edges no longer meet at or beyond the minimum distance. Separations keep subtrees apart but don't reserve room either, so they barely move these numbers. Tolerance by priority lets weak edges bend round what's in the way, which closes many more loops (one room at depth 3: 2 → 16), but a world that closes only by the forces fallback dropping a separation still counts as sound: the bracketed counts are the ones that keep the hierarchy whole. Reserving room is what the forces rule over the hierarchy (task 0013, step 5) does, spacing each split from the separations' and edges' bounds; nothing is tuned for it.
 
 ## Nodes and atoms
 
@@ -175,7 +179,7 @@ A step's requirements are always the increments along its path from the root (`s
 - a high-priority route resolves before a lower-priority room's links;
 - a route with an approach is decided by `winding-route` and one without by `straight-route`; an approach adds its minimum distance, scoped to its two rooms, when it enters; every added statement traces to the decision or entry that added it, and every unknown is resolved;
 - malformed input, including malformed nesting, is an error; generation is deterministic per seed;
-- the hierarchy: every world passes RSP's `validate_priorities`, has zero direction drift, keeps every leaf edge within its tolerance, and keeps every separation in force (ladder worlds drop none); splits and design links add exactly RSP's separations, at their own priority; each level is the level above rebuilt from its splits; children inherit priority by RSP's rule; each level's forms are RSP's pool; two depths conflict, as does a direction between unconnected rooms at depth 1;
+- the hierarchy: every world passes RSP's `validate_priorities`, has zero direction drift, keeps every leaf edge within its tolerance by priority (20° on a priority-1 edge, 36° at 0.6, 60° at 0, tested), and keeps every separation in force (ladder worlds drop none); splits and design links add exactly RSP's separations, at their own priority; each level is the level above rebuilt from its splits; children inherit priority by RSP's rule; each level's forms are RSP's pool; two depths conflict, as does a direction between unconnected rooms at depth 1;
 - `depth_report` prints how many seeds of each probe come out sound and realize, and draws them as `probe-*.svg`.
 
 ## Viewing

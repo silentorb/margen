@@ -163,7 +163,7 @@ pub fn carriers(statements: &[MargenStatement]) -> BTreeMap<(RoomId, RoomId), (N
 }
 
 /// The requirements in force at the leaves, leaving out `excluded`: the leaf edges as
-/// connections, each with its frozen direction within `edge_tolerance`, and the design
+/// connections, each with its frozen direction within its tolerance by priority, and the design
 /// requirements on connected rooms moved to their carriers. Without a depth, the design rooms are
 /// the leaves and this is the design view.
 pub fn leaf_view(statements: &[MargenStatement], excluded: &BTreeSet<StatementId>, config: &RequirementsConfig) -> View {
@@ -184,7 +184,7 @@ pub fn leaf_view(statements: &[MargenStatement], excluded: &BTreeSet<StatementId
 		let carried = levels[0].graph.constraints.get(index).map(|d| pair(d.reference.0 as usize, d.subject.0 as usize));
 		let asked = carried.and_then(|d| design.connections.get(&d).copied().flatten());
 		out.connections.insert(pair(a, b), asked);
-		out.directions.push(DirectionFact { rooms: (a, b), angle: f64::from(c.angle), tolerance: config.edge_tolerance, source: *source });
+		out.directions.push(DirectionFact { rooms: (a, b), angle: f64::from(c.angle), tolerance: config.leaf_edge_tolerance(&leaf.graph, c), source: *source });
 	}
 	// A design pair's carrier, oriented from the leaf under `from` to the leaf under `to`.
 	let carrier = |from: RoomId, to: RoomId| -> Option<(NodeId, NodeId)> {

@@ -113,9 +113,10 @@ pub fn check_hierarchy(world: &World, config: &RequirementsConfig) -> Result<(),
 		return Err(format!("an inherited edge turned by {:.1}°", drift.to_degrees()));
 	}
 	if world.levels.len() > 1 {
-		for c in &world.levels.last().unwrap().constraints {
+		let leaves = world.levels.last().unwrap();
+		for c in &leaves.constraints {
 			let delta = world.position(c.subject) - world.position(c.reference);
-			if angle_difference(delta.y.atan2(delta.x), f64::from(c.angle)).abs() > config.edge_tolerance + TOLERANCE {
+			if angle_difference(delta.y.atan2(delta.x), f64::from(c.angle)).abs() > config.leaf_edge_tolerance(leaves, c) + TOLERANCE {
 				return Err(format!("leaf edge {}–{} left its frozen direction", c.reference.0, c.subject.0));
 			}
 		}
