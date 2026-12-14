@@ -6,7 +6,7 @@ use crate::model::{describe, GenerationError, Requirement, RequirementKind, Requ
 use crate::placement::edge_gap;
 use crate::svg::{index_svg, ladder_svg};
 use crate::checks::arrival_angle;
-use crate::resolution::{columns_key, decisions_markdown, key_markdown, solvers_key, Origin, Scope};
+use margen_resolution::{columns_key, decisions_markdown, key_markdown, solvers_key, Origin, Scope};
 use crate::solvers::{decisions_key, solver_table};
 use crate::statements::StatementKind;
 use crate::unknowns::{describe_unknown, unknowns_key, UnknownKind};

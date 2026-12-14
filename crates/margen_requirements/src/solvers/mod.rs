@@ -15,7 +15,7 @@ use mythic_dice::Dice;
 
 use crate::atoms::PassagePlan;
 use crate::model::{RequirementsConfig, Room, RoomId};
-use crate::resolution::{NodeId, Solver, StatementId, Task};
+use margen_resolution::{NodeId, Solver, StatementId, Task};
 use crate::statements::StatementKind;
 use crate::unknowns::UnknownKind;
 

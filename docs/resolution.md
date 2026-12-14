@@ -2,7 +2,7 @@
 
 The resolution system resolves a **problem**: a set of **requirements** and **unknowns**. Every requirement is meant to be fulfilled; the unknowns are the questions generation answers, and once all are answered the world is generated. A configured table of **solvers** takes each unknown in turn, with its relevant requirements and what is already known, and returns a **decision**. A separate **conversion** turns each decision into new knowns and unknowns. The whole process is gradual definition: every known is a requirement narrowed further, down to an exact value.
 
-It lives in `margen_requirements::resolution` and has no margen types, so it can become its own crate once the requirements prototype is out of the prototype stage. The [requirements prototype](requirements-prototype.md) is its first domain. See the [brainstorm](journal/2026-12-12-resolution-system-brainstorm.md) and [task 0012](../tasks/0012-resolution-system.md).
+It is its own crate, `margen_resolution`, with no margen types, so other layers can use it. The [requirements prototype](requirements-prototype.md) is its first domain. RSP's features are being ported into the prototype as decisions before the flow goes back to RSP ([journal](journal/2026-12-14-rsp-into-the-prototype-brainstorm.md)). See the [brainstorm](journal/2026-12-12-resolution-system-brainstorm.md) and [task 0012](../tasks/0012-resolution-system.md).
 
 ## Vocabulary
 
@@ -55,4 +55,4 @@ Each solver also carries a one-line description. `decisions_markdown` writes the
 ## Watch items
 
 - **Dynamic priority.** Priority is predefined now. Some of it may need to come from what is immediately solvable: a high-priority unknown may depend in practice on a lower-priority one. Inherited priority covers the declared prerequisites. Watch for cases it misses.
-- **One domain so far.** The seams (relevance, conversion, the solver table) are shaped by one domain. A second user may reshape them, so the module stays inside the prototype crate until then.
+- **One domain so far.** The seams (relevance, conversion, the solver table) are shaped by one domain. A second user may reshape them. One limit already seen: `applies` sees only the task, so whatever a solver needs to decide whether it applies has to be in the store.

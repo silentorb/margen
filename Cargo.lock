@@ -101,9 +101,14 @@ dependencies = [
 name = "margen_requirements"
 version = "0.1.0"
 dependencies = [
+ "margen_resolution",
  "margen_rsp",
  "mythic_dice",
 ]
+
+[[package]]
+name = "margen_resolution"
+version = "0.1.0"
 
 [[package]]
 name = "margen_rsp"

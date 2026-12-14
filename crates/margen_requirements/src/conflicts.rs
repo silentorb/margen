@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::model::{angle_difference, pair, requirement_rooms, RequirementKind, RequirementsConfig};
-use crate::resolution::{capped_priority, Conflict, Outcome, Scope, State, Statement, StatementId, Status, Unknown};
+use margen_resolution::{capped_priority, Conflict, Outcome, Scope, State, Statement, StatementId, Status, Unknown};
 use crate::solvers::Context;
 use crate::statements::{directions_between, room_node, required_gap, required_radius, view, StatementKind, View};
 use crate::unknowns::UnknownKind;
@@ -122,7 +122,7 @@ fn enter_approach(s: StatementId, state: &MargenState, view: &View, config: &Req
 	let gap = Statement {
 		requirement: StatementKind::Requirement(RequirementKind::DistanceRange { a, b, min, max }),
 		priority,
-		origin: crate::resolution::Origin::Entered(s),
+		origin: margen_resolution::Origin::Entered(s),
 		parent: Some(s),
 		scope: statements[s].scope.clone(),
 		status: Status::Active,

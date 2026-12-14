@@ -3,7 +3,7 @@
 
 use crate::atoms::DiscRef;
 use crate::model::{pair, requirement_connections, requirement_rooms, Node, NodeKind, RequirementKind, RoomId};
-use crate::resolution::{capped_priority, NodeId, Origin, Outcome, Scope, State, Statement, StatementId, Status, Unknown, UnknownId};
+use margen_resolution::{capped_priority, NodeId, Origin, Outcome, Scope, State, Statement, StatementId, Status, Unknown, UnknownId};
 use crate::solvers::{Context, Decision};
 use crate::statements::{nodes, room_node, sites, view, Known, StatementKind};
 use crate::unknowns::UnknownKind;

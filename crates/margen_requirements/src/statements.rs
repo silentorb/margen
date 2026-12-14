@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use margen_rsp::{RspPoint, RspRegion};
 
 use crate::model::{pair, requirement_connections, requirement_rooms, Node, RequirementKind, RequirementsConfig, RoomId, Site};
-use crate::resolution::{descends_from_any, NodeId, Statement, StatementId, Status};
+use margen_resolution::{descends_from_any, NodeId, Statement, StatementId, Status};
 
 /// What a statement says.
 #[derive(Clone, Debug, PartialEq)]

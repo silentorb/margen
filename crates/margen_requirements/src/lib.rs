@@ -16,7 +16,7 @@ pub mod ladder;
 pub mod model;
 pub mod placement;
 pub mod power;
-pub mod resolution;
+pub use margen_resolution as resolution;
 pub mod route;
 pub mod solvers;
 pub mod statements;

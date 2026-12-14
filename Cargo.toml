@@ -10,6 +10,7 @@ members = [
     "crates/margen_rsp",
     "crates/margen_rsp_generation",
     "crates/margen_rsp_realization",
+    "crates/margen_resolution",
     "crates/margen_requirements",
     "crates/margen_ffi",
 ]

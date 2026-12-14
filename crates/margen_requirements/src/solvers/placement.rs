@@ -15,7 +15,7 @@ use mythic_dice::Dice;
 use super::{Context, Decision, MargenTask};
 use crate::model::{RequirementKind, RequirementsConfig, Room, RoomId};
 use crate::placement::{is_valid, Placed};
-use crate::resolution::{capped_priority, Origin, StatementId};
+use margen_resolution::{capped_priority, Origin, StatementId};
 use crate::statements::{directions_between, gap_range, is_connected, placed_rooms, radius_range, view, StatementKind, View};
 use crate::unknowns::UnknownKind;
 

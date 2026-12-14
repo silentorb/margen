@@ -1,7 +1,7 @@
 //! Margen's unknowns: what resolution decides, and which statements matter to each.
 
 use crate::model::{Node, NodeKind, RoomId};
-use crate::resolution::{NodeId, Statement, Unknown};
+use margen_resolution::{NodeId, Statement, Unknown};
 use crate::statements::{Known, StatementKind};
 use crate::model::RequirementKind;
 

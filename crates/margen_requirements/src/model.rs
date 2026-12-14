@@ -2,7 +2,7 @@
 
 use margen_rsp::{RspPoint, RspRegion};
 
-use crate::resolution::{Entered, LogEntry, Statement, Unknown};
+use margen_resolution::{Entered, LogEntry, Statement, Unknown};
 use crate::statements::StatementKind;
 use crate::unknowns::UnknownKind;
 

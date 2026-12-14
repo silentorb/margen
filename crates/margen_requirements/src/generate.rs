@@ -10,7 +10,7 @@ use crate::convert::convert;
 use crate::model::{
 	is_child_kind, refines, requirement_rooms_in, Atom, Door, Dropped, GenerationError, NodeKind, Passage, Requirement, RequirementKind, RequirementsConfig, Room, Waypoint, World,
 };
-use crate::resolution::{resolve, Failure, NodeId, Origin, Problem, Rules, Scope, State, Statement, Status, Unknown};
+use margen_resolution::{resolve, Failure, NodeId, Origin, Problem, Rules, Scope, State, Statement, Status, Unknown};
 use crate::solvers::{describe_decision, solver_table, Context};
 use crate::statements::{nodes, placed_rooms, room_node, sites, Known, StatementKind};
 use crate::unknowns::{relevant, UnknownKind};

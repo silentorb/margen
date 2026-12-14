@@ -1,0 +1,8 @@
+[package]
+name = "margen_resolution"
+version = "0.1.0"
+edition = "2021"
+description = "Domain-neutral resolution system: requirements and prioritized unknowns, decided by a table of independent solvers into one add-only store"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
