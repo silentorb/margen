@@ -40,6 +40,7 @@ pub fn holds(requirements: &[Requirement], index: usize, world: &World) -> bool 
 			Some((a, b)) => length_point(a - b) >= min - TOLERANCE,
 			_ => false,
 		},
+		RequirementKind::Separation { reference, subject, angle } => separation_holds(world, *reference, *subject, *angle, 0.0),
 		RequirementKind::Approach { min_angle, max_angle } => {
 			let Some(RequirementKind::Connected(a, b)) = requirement.parent.map(|p| &requirements[p].kind) else {
 				return false;
@@ -50,6 +51,21 @@ pub fn holds(requirements: &[Requirement], index: usize, world: &World) -> bool 
 			}
 		}
 	}
+}
+
+/// Whether every leaf under `subject` lies at least `gap` beyond every leaf under `reference`
+/// along `angle`.
+pub fn separation_holds(world: &World, reference: usize, subject: usize, angle: f64, gap: f64) -> bool {
+	let parents: std::collections::BTreeMap<usize, usize> =
+		world.history.graphs.iter().flat_map(|g| g.nodes.values()).filter_map(|n| n.parent.map(|p| (n.id.0 as usize, p.0 as usize))).collect();
+	let under = |root: usize| -> Vec<RspPoint> {
+		world.leaves.iter().filter(|l| crate::hierarchy::ancestry(&parents, l.0 as usize).contains(&root)).map(|l| world.position(*l)).collect()
+	};
+	let normal = RspPoint::new(angle.cos(), angle.sin());
+	let along = |p: RspPoint| p.x * normal.x + p.y * normal.y;
+	let near = under(subject).into_iter().map(along).fold(f64::INFINITY, f64::min);
+	let far = under(reference).into_iter().map(along).fold(f64::NEG_INFINITY, f64::max);
+	near - far >= gap - TOLERANCE
 }
 
 /// The angle between the direction of travel as design connection `a`–`b`'s path enters `b`
@@ -80,9 +96,17 @@ pub fn check_essential(world: &World, config: &RequirementsConfig) -> Result<(),
 }
 
 /// The hierarchy: RSP's priority rules (children within their parent's priority, splits that
-/// match their patterns, no reused ids); no level turning an inherited edge (zero drift); and
-/// every leaf edge within the edge tolerance of its frozen direction.
+/// match their patterns, no reused ids); no level turning an inherited edge (zero drift); every
+/// leaf edge within the edge tolerance of its frozen direction; and every separation in force
+/// keeping its subtrees the minimum distance apart across its line.
 pub fn check_hierarchy(world: &World, config: &RequirementsConfig) -> Result<(), String> {
+	for statement in world.statements.iter().filter(|s| s.status == margen_resolution::Status::Active) {
+		if let crate::statements::StatementKind::Requirement(RequirementKind::Separation { reference, subject, angle }) = statement.requirement {
+			if !separation_holds(world, reference, subject, angle, config.min_distance) {
+				return Err(format!("node {subject}'s subtree isn't beyond node {reference}'s at {:.0}°", angle.to_degrees()));
+			}
+		}
+	}
 	validate_priorities(&world.history).map_err(|e| format!("priorities: {e:?}"))?;
 	let drift = inherited_direction_drift(&world.levels);
 	if drift > TOLERANCE {

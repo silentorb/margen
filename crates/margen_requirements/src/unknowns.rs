@@ -34,7 +34,7 @@ pub fn relevant(unknown: &Unknown<UnknownKind>, statement: &Statement<StatementK
 	match (unknown.kind, &statement.requirement) {
 		(UnknownKind::Topology, StatementKind::Requirement(_)) => true,
 		(UnknownKind::Approach(_), StatementKind::Requirement(Approach { .. })) => true,
-		(UnknownKind::Links(_), StatementKind::Requirement(Direction { .. } | MinimumDistance { .. } | Approach { .. })) => true,
+		(UnknownKind::Links(_), StatementKind::Requirement(Direction { .. } | MinimumDistance { .. } | Approach { .. } | Separation { .. })) => true,
 		(UnknownKind::Links(_) | UnknownKind::Route(_), StatementKind::Known(Known::Connection(_) | Known::Approach { .. })) => true,
 		(UnknownKind::Space, StatementKind::Known(Known::Position { .. } | Known::CorridorAtom { .. } | Known::Door { .. })) => true,
 		_ => false,

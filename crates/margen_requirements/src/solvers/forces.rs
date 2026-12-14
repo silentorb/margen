@@ -17,7 +17,7 @@ use margen_rsp::{length_point, RspPoint};
 use mythic_dice::Dice;
 
 use super::{Context, Decision, MargenTask};
-use crate::hierarchy::{carriers, depth, leaf_view};
+use crate::hierarchy::{ancestry, carriers, depth, leaf_view, parents};
 use crate::model::{pair, RequirementKind, RequirementsConfig, RoomId};
 use crate::placement::{is_valid, Placed};
 use crate::statements::{directions_between, is_connected, minimum_distance, nodes, placed, view, StatementKind, View};
@@ -139,7 +139,8 @@ fn circle_intersections(c1: RspPoint, r1: f64, c2: RspPoint, r2: f64) -> Vec<Rsp
 }
 
 /// The lowest-priority given requirement constraining these links, among the room's relevant
-/// requirements: directions, minimum distances and approaches between it and placed rooms.
+/// requirements: directions, minimum distances and approaches between it and placed rooms; or,
+/// for a leaf, a separation (decided) between its subtree and a placed leaf's.
 /// Ties drop the later requirement. Priorities are capped by parents.
 fn weakest_constraint(task: &MargenTask, room: RoomId, placed: &Placed, excluded: &BTreeSet<StatementId>, leaf: bool) -> Option<StatementId> {
 	let statements = &task.state.statements;
@@ -159,8 +160,14 @@ fn weakest_constraint(task: &MargenTask, room: RoomId, placed: &Placed, excluded
 	task.relevant
 		.iter()
 		.copied()
-		.filter(|s| matches!(statements[*s].origin, Origin::Given(_)) && !excluded.contains(s))
+		.filter(|s| (matches!(statements[*s].origin, Origin::Given(_)) || matches!(statements[*s].requirement, StatementKind::Requirement(RequirementKind::Separation { .. }))) && !excluded.contains(s))
 		.filter(|s| match &statements[*s].requirement {
+			StatementKind::Requirement(RequirementKind::Separation { reference, subject, .. }) => {
+				let parents = parents(statements);
+				let under = |n: usize, root: usize| ancestry(&parents, n).contains(&root);
+				let across = |a: usize, b: usize| under(room, a) && placed_ids.iter().any(|p| under(*p, b));
+				leaf && (across(*reference, *subject) || across(*subject, *reference))
+			}
 			StatementKind::Requirement(RequirementKind::Direction { from, to, .. }) => involves(*from, *to),
 			StatementKind::Requirement(RequirementKind::MinimumDistance { a, b, .. }) => involves(*a, *b),
 			StatementKind::Requirement(RequirementKind::Approach { .. }) => match statements[*s].parent.map(|p| &statements[p].requirement) {

@@ -30,6 +30,7 @@ pub fn enter(s: StatementId, state: &MargenState, context: &mut Context) -> Resu
 		RequirementKind::Direction { .. } => conflict_direction(kind, &in_force).or_else(|| unconnected_at_depth(kind, &in_force)),
 		RequirementKind::MinimumDistance { .. } => rooms_beyond_count(kind, &in_force).or_else(|| unconnected_at_depth(kind, &in_force)),
 		RequirementKind::Approach { .. } => return enter_approach(s, state, context),
+		RequirementKind::Separation { .. } => None,
 	};
 	match conflict {
 		Some(conflict) => Err(conflict),

@@ -178,7 +178,7 @@ pub fn leaf_view(statements: &[MargenStatement], excluded: &BTreeSet<StatementId
 	};
 	let carriers = carriers(statements);
 	let parents = parents(statements);
-	let mut out = View { count: design.count, rooms: design.rooms, depth: design.depth, excluded: design.excluded.clone(), ..View::default() };
+	let mut out = View { count: design.count, rooms: design.rooms, depth: design.depth, separations: design.separations.clone(), parents: parents.clone(), excluded: design.excluded.clone(), ..View::default() };
 	for (index, (c, source)) in leaf.graph.constraints.iter().zip(&leaf.sources).enumerate() {
 		let (a, b) = (c.reference.0 as usize, c.subject.0 as usize);
 		let carried = levels[0].graph.constraints.get(index).map(|d| pair(d.reference.0 as usize, d.subject.0 as usize));

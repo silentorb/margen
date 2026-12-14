@@ -45,8 +45,15 @@ pub fn convert(id: UnknownId, decision: &Decision, state: &MargenState, context:
 		}
 		Decision::Links { room, position, links, dropped } => {
 			let node = room_node(*room);
+			// A design room above the leaves freezes its design edges: each link adds the
+			// separation along it (RSP's design separation), at the links' priority.
+			let design = nodes(&state.statements).iter().any(|n| n.id.0 as usize == *room && n.level > 0);
 			let mut statements = vec![known(Known::Position { node, point: *position }, own_priority, Scope::Nodes(vec![node]))];
 			for link in links {
+				if design {
+					let separation = RequirementKind::Separation { reference: link.from, subject: *room, angle: link.angle };
+					statements.push(statement(StatementKind::Requirement(separation), own_priority, None, Scope::Nodes(vec![link.from, *room])));
+				}
 				let link = Known::Link { from: link.from, to: *room, angle: link.angle, distance: link.distance };
 				statements.push(known(link, own_priority, Scope::Nodes(vec![node])));
 			}
@@ -162,6 +169,14 @@ fn split_of(parent: NodeId, split: &margen_rsp_generation::RspGraphSplit, priori
 		outcome.statements.push(known(Known::Node(rsp), child_priority, Scope::Nodes(vec![child.0 as usize, parent])));
 	}
 	outcome.statements.push(known(Known::Split { parent, split: split.clone() }, priority, Scope::Nodes(vec![parent])));
+	// The split's separations, one per pair of children along the pattern's sides (RSP's
+	// `split_separations`), at the split's priority.
+	let history = margen_rsp_generation::RspGraphHistory { splits: vec![std::collections::BTreeMap::from([(node.id, split.clone())])], ..Default::default() };
+	for s in margen_rsp_generation::split_separations(&history) {
+		let (reference, subject) = (s.reference.0 as usize, s.subject.0 as usize);
+		let separation = RequirementKind::Separation { reference, subject, angle: f64::from(s.angle) };
+		outcome.statements.push(statement(StatementKind::Requirement(separation), priority, None, Scope::Nodes(vec![reference, subject])));
+	}
 	let split_done = |n: NodeId| n == parent || statements.iter().any(|s| s.status == Status::Active && matches!(&s.requirement, StatementKind::Known(Known::Split { parent: p, .. }) if *p == n));
 	let level: Vec<&RspNode> = all.iter().filter(|n| n.level == node.level).collect();
 	if !level.iter().all(|n| split_done(n.id.0 as usize)) {

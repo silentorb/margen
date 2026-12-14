@@ -80,6 +80,16 @@ pub struct MinimumFact {
 	pub source: StatementId,
 }
 
+/// A separation: every leaf under `subject` lies on the `angle` side of every leaf under
+/// `reference`, at least the minimum distance across the line between them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeparationFact {
+	pub reference: NodeId,
+	pub subject: NodeId,
+	pub angle: f64,
+	pub source: StatementId,
+}
+
 /// A direction constraint: `rooms.1` lies at `angle` from `rooms.0`, within `tolerance`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DirectionFact {
@@ -114,6 +124,10 @@ pub struct View {
 	pub minimums: Vec<MinimumFact>,
 	pub directions: Vec<DirectionFact>,
 	pub approaches: Vec<ApproachFact>,
+	/// Separations in force (decided by the hierarchy).
+	pub separations: Vec<SeparationFact>,
+	/// Every split child's parent, for reading which subtree a node lies in (leaf views only).
+	pub parents: BTreeMap<NodeId, NodeId>,
 	/// Statements set aside by the solver reading the view (it drops them if it decides to).
 	pub excluded: BTreeSet<StatementId>,
 }
@@ -144,6 +158,9 @@ pub fn view(statements: &[MargenStatement], excluded: &BTreeSet<StatementId>) ->
 						view.directions.push(DirectionFact { rooms: (*from, *to), angle: *angle, tolerance: *tolerance, source: id });
 					}
 					RequirementKind::MinimumDistance { a, b, min } => view.minimums.push(MinimumFact { rooms: pair(*a, *b), min: *min, source: id }),
+					RequirementKind::Separation { reference, subject, angle } => {
+						view.separations.push(SeparationFact { reference: *reference, subject: *subject, angle: *angle, source: id });
+					}
 					_ => {}
 				}
 			}

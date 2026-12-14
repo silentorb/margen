@@ -163,6 +163,7 @@ fn validate_input(requirements: &[Requirement]) -> Result<(), GenerationError> {
 		}
 		match &requirement.kind {
 			RequirementKind::RoomCount(_) | RequirementKind::Depth(_) => {}
+			RequirementKind::Separation { .. } => return invalid("separations are decided by splits, not given"),
 			RequirementKind::Connected(a, b) if a == b => return invalid("a room can't connect to itself"),
 			RequirementKind::Connected(..) => {}
 			RequirementKind::Chain(rooms) | RequirementKind::Loop(rooms) => {

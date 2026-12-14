@@ -55,6 +55,11 @@ pub enum RequirementKind {
 	/// and the vector from `a` to `b` (radians, 0 = straight, π/2 = a right angle, π = reversed).
 	/// The path winds through waypoint nodes around `b` to arrive that way.
 	Approach { min_angle: f64, max_angle: f64 },
+	/// Decided, never given: every leaf under node `subject` lies on the `angle` side of a line,
+	/// and every leaf under node `reference` on the other, the minimum distance apart across it
+	/// (RSP's separation). Added by the decision that freezes the edge it runs along: a design
+	/// room's links, or a split.
+	Separation { reference: usize, subject: usize, angle: f64 },
 }
 
 /// An approach from a range of dot products between the arrival direction and the vector from
@@ -207,6 +212,14 @@ impl World {
 		self.connections.iter().find(|c| c.carries == Some(pair(a, b)))
 	}
 
+	/// Separations the hierarchy decided and placement dropped (none, when every subtree fits).
+	pub fn dropped_separations(&self) -> usize {
+		self.statements
+			.iter()
+			.filter(|s| matches!(s.status, margen_resolution::Status::Dropped(_)) && matches!(s.requirement, StatementKind::Requirement(RequirementKind::Separation { .. })))
+			.count()
+	}
+
 	/// The design room a node descends from.
 	pub fn design_room(&self, node: RspNodeId) -> RoomId {
 		let mut at = node;
@@ -270,7 +283,7 @@ pub fn requirement_rooms(kind: &RequirementKind) -> Vec<RoomId> {
 		RequirementKind::Chain(rooms) | RequirementKind::Loop(rooms) => rooms.clone(),
 		RequirementKind::Direction { from, to, .. } => vec![*from, *to],
 		RequirementKind::MinimumDistance { a, b, .. } => vec![*a, *b],
-		RequirementKind::Approach { .. } => Vec::new(),
+		RequirementKind::Approach { .. } | RequirementKind::Separation { .. } => Vec::new(),
 	}
 }
 
@@ -303,6 +316,7 @@ pub fn describe_kind(kind: &RequirementKind) -> String {
 		}
 		RequirementKind::MinimumDistance { a, b, min } => format!("{a}–{b} at least {min} m apart"),
 		RequirementKind::Approach { min_angle, max_angle } => format!("arrival {:.0}–{:.0}°", min_angle.to_degrees(), max_angle.to_degrees()),
+		RequirementKind::Separation { reference, subject, angle } => format!("node {subject}'s subtree beyond node {reference}'s at {:.0}°", angle.to_degrees()),
 	}
 }
 

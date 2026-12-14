@@ -28,6 +28,7 @@ fn assert_sound(name: &str, requirements: &[Requirement], worlds: &[(i32, Result
 	for (seed, result) in worlds {
 		let world = result.as_ref().unwrap_or_else(|e| panic!("{name} seed {seed}: {e:?}"));
 		check_essential(world, config).unwrap_or_else(|e| panic!("{name} seed {seed}: essential: {e}"));
+		assert_eq!(world.dropped_separations(), 0, "{name} seed {seed}: separations dropped");
 		let dropped: BTreeSet<usize> = world.dropped.iter().map(|d| d.requirement).collect();
 		for (i, requirement) in requirements.iter().enumerate() {
 			if !dropped.contains(&i) {
@@ -386,13 +387,14 @@ fn depth_report() {
 	for (name, requirements) in crate::ladder::depth_probes() {
 		let worlds = run(&requirements, &config);
 		let sound: Vec<(i32, &World)> = worlds.iter().filter_map(|(seed, w)| w.as_ref().ok().filter(|w| check_essential(w, &config).is_ok()).map(|w| (*seed, w))).collect();
+		let kept = sound.iter().filter(|(_, w)| w.dropped_separations() == 0).count();
 		let realized: Vec<String> = sound.iter().filter_map(|(seed, w)| realize(w, *seed).err().map(|e| format!("seed {seed}: {e}"))).collect();
 		let sound = sound.len();
-		println!("{name}: {sound} of {} seeds sound, {} of them realized", worlds.len(), sound - realized.len());
+		println!("{name}: {sound} of {} seeds sound ({kept} keeping every separation), {} of them realized", worlds.len(), sound - realized.len());
 		for failure in &realized {
 			println!("  {name} {failure}");
 		}
-		let lines = vec![format!("probe, not asserted: {sound} of {} seeds sound", worlds.len())];
+		let lines = vec![format!("probe, not asserted: {sound} of {} seeds sound, {kept} keeping every separation", worlds.len())];
 		let name = format!("probe-{name}");
 		std::fs::write(output_dir().join(format!("{name}.svg")), ladder_svg(&name, &lines, &requirements, &worlds)).unwrap();
 		write_logs(&name, &lines, &requirements, &worlds);
@@ -470,6 +472,37 @@ fn forms_follow_the_pool() {
 			};
 			let pool = allocate_split_forms(forms.len(), &mut mythic_dice::Dice::new(0), config.loop_weight);
 			assert_eq!(count(&mut forms.iter().map(|(_, f)| *f)), count(&mut pool.into_iter()));
+		}
+	}
+}
+
+/// Each decision that freezes an edge adds the separation along it, at its own priority: one
+/// per design edge (from the design room's links) and one per side of every split's pattern
+/// (RSP's `split_separations`, so a Ternary Open split's unconnected pair too).
+#[test]
+fn splits_add_their_separations() {
+	use margen_rsp_generation::{pattern_for, split_separations};
+	for world in depth_worlds() {
+		let separations: Vec<(usize, usize, f64, f32)> = world
+			.statements
+			.iter()
+			.filter_map(|s| match s.requirement {
+				StatementKind::Requirement(RequirementKind::Separation { reference, subject, angle }) => {
+					assert!(matches!(s.origin, Origin::Decided(_)));
+					Some((reference, subject, angle, s.priority))
+				}
+				_ => None,
+			})
+			.collect();
+		let sides: usize = world.history.splits[0].values().map(|s| pattern_for(s.form).sibling_edges.len()).sum();
+		assert_eq!(separations.len(), world.levels[0].constraints.len() + sides);
+		for s in split_separations(&world.history) {
+			let parent = world.levels[1].nodes[&s.subject].parent.unwrap();
+			let priority = world.levels[0].nodes[&parent].priority;
+			assert!(separations.contains(&(s.reference.0 as usize, s.subject.0 as usize, f64::from(s.angle), priority)));
+		}
+		for c in &world.levels[0].constraints {
+			assert!(separations.iter().any(|(r, s, a, _)| (*r, *s) == (c.reference.0 as usize, c.subject.0 as usize) && (*a as f32 - c.angle).abs() < 1e-5));
 		}
 	}
 }
