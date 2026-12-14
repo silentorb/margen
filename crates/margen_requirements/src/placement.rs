@@ -15,8 +15,9 @@ const EPSILON: f64 = 1e-6;
 pub type Placed = Vec<(RoomId, RspPoint)>;
 
 /// Whether `room` at `candidate` keeps every requirement in force with the rooms already placed:
-/// minimum distances, directions, the layout rules of every route among them, and door fit.
-pub fn is_valid(room: RoomId, candidate: RspPoint, placed: &Placed, view: &View, config: &RequirementsConfig) -> bool {
+/// minimum distances and directions, and, when the rooms are `realized` (the leaves), the layout
+/// rules of every route among them and door fit.
+pub fn is_valid(room: RoomId, candidate: RspPoint, placed: &Placed, view: &View, realized: bool, config: &RequirementsConfig) -> bool {
 	for (other, point) in placed {
 		if length_point(candidate - *point) < minimum_distance(view, room, *other, config) - EPSILON {
 			return false;
@@ -27,6 +28,9 @@ pub fn is_valid(room: RoomId, candidate: RspPoint, placed: &Placed, view: &View,
 				return false;
 			}
 		}
+	}
+	if !realized {
+		return true;
 	}
 	let mut rooms: Placed = placed.clone();
 	rooms.push((room, candidate));

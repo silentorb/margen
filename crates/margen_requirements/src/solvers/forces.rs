@@ -17,9 +17,10 @@ use margen_rsp::{length_point, RspPoint};
 use mythic_dice::Dice;
 
 use super::{Context, Decision, MargenTask};
-use crate::model::{RequirementKind, RequirementsConfig, RoomId};
+use crate::hierarchy::{carriers, depth, leaf_view};
+use crate::model::{pair, RequirementKind, RequirementsConfig, RoomId};
 use crate::placement::{is_valid, Placed};
-use crate::statements::{directions_between, is_connected, minimum_distance, placed_rooms, view, StatementKind, View};
+use crate::statements::{directions_between, is_connected, minimum_distance, nodes, placed, view, StatementKind, View};
 use crate::unknowns::UnknownKind;
 use margen_resolution::{capped_priority, Origin, StatementId};
 
@@ -37,15 +38,21 @@ pub fn applies(task: &MargenTask) -> bool {
 	matches!(task.unknown.kind, UnknownKind::Links(_))
 }
 
+/// A node's links, at its level: a design room with a depth decides only directions (and a
+/// provisional position), among the design rooms; a leaf (or a room without a depth) its
+/// position among the leaves, keeping routes, doors and every frozen direction.
 pub fn solve(task: &MargenTask, context: &mut Context) -> Result<Decision, String> {
 	let UnknownKind::Links(room) = task.unknown.kind else { unreachable!() };
-	let placed: Placed = placed_rooms(&task.state.statements);
+	let statements = &task.state.statements;
+	let level = nodes(statements).iter().find(|n| n.id.0 as usize == room).map_or(0, |n| n.level);
+	let leaf = level == 0;
+	let placed: Placed = placed(statements, level);
 	let config = context.config;
 	let mut excluded = BTreeSet::new();
 	let mut dropped = Vec::new();
 	loop {
-		let view = view(&task.state.statements, &excluded);
-		if let Some(point) = shortest(room, &placed, &view, config, &mut context.dice) {
+		let view = if leaf { leaf_view(statements, &excluded, config) } else { view(statements, &excluded) };
+		if let Some(point) = shortest(room, &placed, &view, leaf, config, &mut context.dice) {
 			let links = placed
 				.iter()
 				.filter(|(other, _)| is_connected(&view, room, *other))
@@ -56,7 +63,7 @@ pub fn solve(task: &MargenTask, context: &mut Context) -> Result<Decision, Strin
 				.collect();
 			return Ok(Decision::Links { room, position: point, links, dropped });
 		}
-		let Some(weakest) = weakest_constraint(task, room, &placed, &excluded) else {
+		let Some(weakest) = weakest_constraint(task, room, &placed, &excluded, leaf) else {
 			return Err(format!("no links for room {room}"));
 		};
 		excluded.insert(weakest);
@@ -67,14 +74,14 @@ pub fn solve(task: &MargenTask, context: &mut Context) -> Result<Decision, Strin
 /// The room's position at the shortest links that keep every requirement: the origin for the
 /// first room; around one placed neighbour, the smallest distance any direction allows; between
 /// two, the smallest sum of the two distances.
-fn shortest(room: RoomId, placed: &Placed, view: &View, config: &RequirementsConfig, dice: &mut Dice) -> Option<RspPoint> {
+fn shortest(room: RoomId, placed: &Placed, view: &View, realized: bool, config: &RequirementsConfig, dice: &mut Dice) -> Option<RspPoint> {
 	if placed.is_empty() {
 		return Some(RspPoint::new(0.0, 0.0));
 	}
 	let neighbours: Vec<(RoomId, RspPoint)> = placed.iter().copied().filter(|(other, _)| is_connected(view, room, *other)).collect();
 	let (anchor_id, anchor) = *neighbours.first()?;
 	let step = config.distance_step;
-	let valid = |p: RspPoint| is_valid(room, p, placed, view, config);
+	let valid = |p: RspPoint| is_valid(room, p, placed, view, realized, config);
 	let lo = minimum_distance(view, room, anchor_id, config);
 	if let Some((second_id, second)) = neighbours.get(1).copied() {
 		let lo2 = minimum_distance(view, room, second_id, config);
@@ -134,10 +141,21 @@ fn circle_intersections(c1: RspPoint, r1: f64, c2: RspPoint, r2: f64) -> Vec<Rsp
 /// The lowest-priority given requirement constraining these links, among the room's relevant
 /// requirements: directions, minimum distances and approaches between it and placed rooms.
 /// Ties drop the later requirement. Priorities are capped by parents.
-fn weakest_constraint(task: &MargenTask, room: RoomId, placed: &Placed, excluded: &BTreeSet<StatementId>) -> Option<StatementId> {
+fn weakest_constraint(task: &MargenTask, room: RoomId, placed: &Placed, excluded: &BTreeSet<StatementId>, leaf: bool) -> Option<StatementId> {
 	let statements = &task.state.statements;
 	let placed_ids: Vec<RoomId> = placed.iter().map(|(id, _)| *id).collect();
-	let involves = |a: RoomId, b: RoomId| (a == room && placed_ids.contains(&b)) || (b == room && placed_ids.contains(&a));
+	// At the leaves of a hierarchy, a requirement between design rooms constrains their carrier.
+	let carriers = if leaf && depth(statements) > 0 { Some(carriers(statements)) } else { None };
+	let involves = |a: RoomId, b: RoomId| {
+		let (a, b) = match &carriers {
+			Some(carriers) => match carriers.get(&pair(a, b)) {
+				Some(leaves) => *leaves,
+				None => return false,
+			},
+			None => (a, b),
+		};
+		(a == room && placed_ids.contains(&b)) || (b == room && placed_ids.contains(&a))
+	};
 	task.relevant
 		.iter()
 		.copied()

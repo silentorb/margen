@@ -17,6 +17,7 @@
 | Requirement | Decided from it | Check |
 |---|---|---|
 | `RoomCount(n)` | n rooms | exactly n rooms |
+| `Depth(n)` | every room a design node subdivided n times (see [The hierarchy](#the-hierarchy)) | n levels below the design |
 | `Connected(a, b)` | a connection | it exists |
 | `Chain(rooms)` | connections along the list | each consecutive pair is connected |
 | `Loop(rooms)` | the same, closed | the cycle exists |
@@ -24,7 +25,7 @@
 | `MinimumDistance { a, b, min }` | a lower bound for the distance between the rooms (a long connection states how long it must be) | the rooms are at least that far apart |
 | `Approach { min_angle, max_angle }`, refining `Connected(a, b)` | an arrival angle and a winding side, and the minimum distance the winding needs | the path enters b at an angle in range |
 
-Rooms referred to by a requirement exist without a room count. Direction and minimum distance apply to any two rooms, connected or not. Every requirement is also its own check, `holds(requirements, i, world)`; `check_essential` checks the essential ones.
+Rooms referred to by a requirement exist without a room count. Direction and minimum distance apply to any two rooms, connected or not; with a depth, only to connected rooms (see below). Every requirement is also its own check, `holds(requirements, i, world)`; `check_essential` checks the essential ones.
 
 ### Nested requirements
 
@@ -57,10 +58,45 @@ A straight connection arrives at b along the vector from a to b. **The arrival a
 
 Distances aren't open: each link takes the shortest distance the requirements allow.
 
+## The hierarchy
+
+`Depth(n)` ports RSP's graph subdivision ([rsp.md](rsp.md)) as decisions. One depth applies to the whole world, as in RSP's designs; a second conflicts. Without one, the depth is 0 and every room is a leaf, as before.
+
+- **Design rooms:** the rooms requirements name are RSP's design nodes, all at level n. Room `r` is still node `r`; split children and waypoints follow.
+- **Leaves** (level 0) are what the world is made of: each is one atom, placed by the links solver.
+- **Carriers:** every design connection is inherited down to exactly one leaf edge, its carrier. Direction, minimum distance and approach between two rooms apply to the carrier, and `holds` checks them there. A direction or minimum distance between *unconnected* rooms has no carrier, so at depth ≥ 1 it conflicts (in either entry order, against the depth or the requirement). Separations, the next port, are what will place subtrees apart.
+
+**Every level is decided, in priority order, by RSP's own split code:**
+
+| Unknown | Solver | Decides | Reuses |
+|---|---|---|---|
+| links of design room *r* | `forces` | the direction to each placed neighbour, which freezes the design edge for every level below. Distances are provisional until the forces rule runs over the hierarchy | — |
+| forms of level *L* | `form-pool` | each node's pattern: binary, ternary open or ternary closed, in the proportions `loop_weight` sets (⅔ closed) | `allocate_split_forms` |
+| split of node *p* | `pattern-split` | the pattern's rotation (oriented to *p*'s edges, jittered within its slack, 15° at most), the child each edge goes to, a ternary open split's dropped side, and the sibling edges with their directions | `split_graph_node` on the level's graph, rebuilt from the store as `subdivide_graph_pass` rebuilds it |
+| links of leaf *n* | `forces` | the leaf's position: the shortest links that keep every leaf edge within `edge_tolerance` (20°) of its frozen direction, and every requirement on its carriers | — |
+
+- **Priority inheritance** is RSP's rule: a child carrying one of its parent's edges keeps the parent's priority, the others take `off_route_priority` (0.6) of it. Splits and leaves are decided in that order.
+- **Frozen directions:** an inherited edge keeps its angle exactly at every level (RSP's `inherited_direction_drift` is 0); a sibling edge takes its pattern's direction. At the leaves, every edge's frozen direction is an essential requirement, within `edge_tolerance`.
+- **Level synchronization by the store:** a level's forms wait until the level above is complete. The split that completes a level posts the next level's forms; the split that completes level 1 posts every leaf's links (the highest-priority leaf first, every other after a neighbour), every leaf edge's route, and the space. A design room's split also waits for its own and its neighbours' links.
+- **The world:** `history` holds one graph per level, the design first, with RSP's splits, then the final graph of leaves and waypoints with the legs. `levels` holds every level's graph down to the leaves with its frozen edges. Each split node sits at the mean of its leaves in `placement`; RSP's anchors are decided pattern centres, which come with the forces rule over the hierarchy. RSP's `validate_priorities` checks every world, and its realization runs on them unchanged; waypoints have no parent, and nothing in RSP's later stages minds.
+
+**How deep it holds** (`depth_report`, seeds 0–23, sound worlds; every sound world also realizes):
+
+| Probe | Sound |
+|---|---|
+| one room, depth 1; two rooms, depth 1 (also north, corridor, chain) | 24 (ladder) |
+| two rooms with a right-angle approach, depth 1 | 21 |
+| three-room loop, depth 1 | 11 |
+| one room, depth 2 / 3 / 4 | 13 / 3 / 0 |
+| two rooms, depth 2 / 3 | 9 / 0 |
+| three-room loop, depth 2 | 0 |
+
+The failures are `NoPlacement` at a leaf closing a loop between two subtrees: leaves are placed one at a time, and nothing reserves room for a subtree, so by the time the loop closes the frozen directions of its edges no longer meet at or beyond the minimum distance. That is the limit separations and the forces rule over the hierarchy (task 0013, steps 3 and 5) exist to lift; nothing is tuned for it.
+
 ## Nodes and atoms
 
 **A world is margen's own structures** (`World`):
-- `history`: an `RspGraphHistory` of one graph. Rooms and waypoints are its `RspNode`s (room `r` is node `r`; waypoints follow), and every leg is an `RspConstraint` from node to node, its angle the leg's direction;
+- `history`: an `RspGraphHistory`. Without a depth it is one graph: rooms and waypoints are its `RspNode`s (room `r` is node `r`; waypoints follow), and every leg is an `RspConstraint` from node to node, its angle the leg's direction. With a depth, the levels above come first (see [The hierarchy](#the-hierarchy)), and the last graph holds the leaves and waypoints with the legs;
 - `placement`: an `RspPlacement` of every node, with the minimum distance as its gap;
 - `claims`: `RspClaims` with an `RspAtomLayout`. Every node owns one atom (`RspClaimOwner::Node`), a leg's corridor atoms are its route (`RspClaimOwner::Route`, by leg index), and space belongs to the design (`RspClaimOwner::Design`) while the prototype has one level. Every leg has an `RspPassage`.
 
@@ -89,7 +125,7 @@ Generation runs on the [resolution system](resolution.md). `generate(seed, requi
 
 | Unknown | Solvers | Decides | Conversion adds | Waits on | Priority |
 |---|---|---|---|---|---|
-| topology | `tree-completion` | the room set and default connections | the room nodes and every connection; posts links, routes and the space | — | inherited |
+| topology | `tree-completion` | the room set and default connections | the room nodes and every connection; posts links, routes and the space (with a depth: the design rooms' links and the first level's forms, see [The hierarchy](#the-hierarchy)) | — | inherited |
 | approach *a–b* | `seeded-approach` | arrival angle and winding side | the known approach | — (posted when the approach enters) | the approach's |
 | links of room *r* | `forces` | the orientation and distance to each placed neighbour, and any drops | the room's position and its links | the highest-priority room: nothing; others: any neighbour's links; and the approach unknowns of its connections | the room's: the highest of the requirements referring to it |
 | route *a–b* | `winding-route` (an approach is known), `straight-route` | waypoints, legs, door edges | waypoint nodes and positions, legs, corridor atoms, doors, the passage | both rooms' links, and the approach unknown | the connection's: the highest of the requirements asking for it, 0 for a default connection |
@@ -120,6 +156,11 @@ The design of the generator, not the generator itself, grows from the simplest w
     - **two-rooms-north** (+ 1 north of 0 ±15°)
     - **three-room-chain** (+ chain 0–1–2)
       - **three-room-loop** (+ loop 0–1–2)
+      - **three-room-chain-depth-1** (+ depth 1)
+    - **two-rooms-depth-1**, **two-rooms-north-depth-1**, **two-rooms-corridor-depth-1** (+ depth 1, each under the step it names)
+  - **one-room-depth-1** (+ depth 1)
+
+Depths and steps that don't hold on every seed yet are probes (`depth_probes`), drawn and measured by `depth_report` but not asserted.
 
 A step's requirements are always the increments along its path from the root (`step_requirements`), and `validate_ladder` checks that the steps form one tree. To add a step, give it a parent and one increment; a tightened goal is a further requirement that narrows an existing one. A step whose increment is a nested requirement names the ancestor step whose increment it refines (`refines`).
 
@@ -132,18 +173,20 @@ A step's requirements are always the increments along its path from the root (`s
 - corridors follow the distance: a direct door for neighbours, two corridor atoms with three doors for the corridor step;
 - a high-priority route resolves before a lower-priority room's links;
 - a route with an approach is decided by `winding-route` and one without by `straight-route`; an approach adds its minimum distance, scoped to its two rooms, when it enters; every added statement traces to the decision or entry that added it, and every unknown is resolved;
-- malformed input, including malformed nesting, is an error; generation is deterministic per seed.
+- malformed input, including malformed nesting, is an error; generation is deterministic per seed;
+- the hierarchy: every world passes RSP's `validate_priorities`, has zero direction drift, and keeps every leaf edge within its tolerance; each level is the level above rebuilt from its splits; children inherit priority by RSP's rule; each level's forms are RSP's pool; two depths conflict, as does a direction between unconnected rooms at depth 1;
+- `depth_report` prints how many seeds of each probe come out sound and realize, and draws them as `probe-*.svg`.
 
 ## Viewing
 
 The tests write SVGs to `target/requirements-ladder/`. `index.svg` lists the ladder as a tree, with each step's parent and increment, and links to each step's drawing and decision log. Each drawing shows 24 seeds at one shared scale, with a 10 m bar.
 - **The base is the atoms,** each outlined and coloured by owner:
-  - room atoms in blue (room 0 darker);
+  - room atoms in blue (room 0 darker); with a depth, leaf atoms tinted by their design room;
   - waypoint atoms in amber;
   - corridor atoms in orange;
   - space atoms in pale grey;
   - door edges as thick dark segments.
-- **The overlay is the graph:** nodes as points (rooms labelled), and every leg as a dashed line.
+- **The overlay is the graph:** nodes as points (rooms or leaves labelled), and every leg as a dashed line. With a depth, the design edges are drawn as wide blue lines between the design rooms (at their leaves' mean), labelled in blue.
 - **The caption** lists the requirements, and each seed notes any drops.
 
 **Decision logs:** beside each drawing, `<name>.decisions.md` gives a general sense of how the flow played out for seed 0. It lists the requirements and any dropped by a conflict, with the reason. Then it gives one row per decision on generation's questions (topology, approaches, links, routes, space, regions): the unknown, the solver, the priority (own → inherited), which of the requirements it saw, the decision, and what it added, opened and dropped. A key at the end explains every column, and every form the unknown, solver and decision columns take. The solver key comes from the solver table's own descriptions. The statements table (`statements_markdown`) exists but isn't written.
@@ -155,6 +198,7 @@ The tests write SVGs to `target/requirements-ladder/`. `index.svg` lists the lad
 - A room is one atom, so a node can't hold legs at narrow angles: their doors and corridor atoms would cut into each other. A loop with a narrow corner can't close with straight legs; added path nodes, a later port, are what bend them.
 - Approach is the only connection requirement, and it refines only `Connected`, not chain or loop edges.
 - A winding route occupies a ring around the room it arrives at, so later rooms near it have fewer candidates.
-- There is no hierarchy yet (one graph, one level), and no added nodes for long connections or leftover space: those are the next ports from RSP.
+- The hierarchy holds at depth 1 without loops between subtrees; deeper, or with such loops, it often fails (see [The hierarchy](#the-hierarchy)). Separations, tolerance by priority and the forces rule over the hierarchy are the next ports from RSP, then added nodes for long connections and leftover space.
+- With a depth, requirements between unconnected rooms conflict, and design-level distances are provisional.
 - What space becomes (mass, courtyards) is undecided.
 - Small worlds have little space: the margin and the fill's clearances leave room for only a few space atoms, so node atoms reach the world's edge.

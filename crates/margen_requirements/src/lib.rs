@@ -13,6 +13,7 @@ pub mod checks;
 pub mod conflicts;
 pub mod convert;
 pub mod generate;
+pub mod hierarchy;
 pub mod ladder;
 pub mod model;
 pub mod placement;

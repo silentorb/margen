@@ -25,9 +25,10 @@ pub fn enter(s: StatementId, state: &MargenState, context: &mut Context) -> Resu
 	let in_force = view(&state.statements, &BTreeSet::new());
 	let conflict = match kind {
 		RequirementKind::RoomCount(n) => conflict_count(*n, &in_force),
+		RequirementKind::Depth(_) => conflict_depth(&in_force),
 		RequirementKind::Connected(..) | RequirementKind::Chain(_) | RequirementKind::Loop(_) => rooms_beyond_count(kind, &in_force),
-		RequirementKind::Direction { .. } => conflict_direction(kind, &in_force),
-		RequirementKind::MinimumDistance { .. } => rooms_beyond_count(kind, &in_force),
+		RequirementKind::Direction { .. } => conflict_direction(kind, &in_force).or_else(|| unconnected_at_depth(kind, &in_force)),
+		RequirementKind::MinimumDistance { .. } => rooms_beyond_count(kind, &in_force).or_else(|| unconnected_at_depth(kind, &in_force)),
 		RequirementKind::Approach { .. } => return enter_approach(s, state, context),
 	};
 	match conflict {
@@ -52,6 +53,27 @@ fn conflict_count(n: usize, view: &View) -> Option<Conflict> {
 	} else {
 		None
 	}
+}
+
+/// One depth per world.
+fn conflict_depth(view: &View) -> Option<Conflict> {
+	if let Some(depth) = view.depth {
+		return Some(format!("depth {depth} is already required"));
+	}
+	let unconnected = view.directions.iter().map(|f| (f.rooms, f.source)).chain(view.minimums.iter().map(|f| (f.rooms, f.source))).find(|((a, b), _)| !view.connections.contains_key(&pair(*a, *b)));
+	unconnected.map(|((a, b), source)| format!("requirement [{source}] relates unconnected rooms {a} and {b}, which a hierarchy can't carry yet"))
+}
+
+/// With a depth, a direction or minimum distance applies to the leaf edge carrying its rooms'
+/// connection: unconnected rooms have none (separations come later).
+fn unconnected_at_depth(kind: &RequirementKind, view: &View) -> Option<Conflict> {
+	let depth = view.depth.filter(|d| *d > 0)?;
+	let (a, b) = match kind {
+		RequirementKind::Direction { from, to, .. } => (*from, *to),
+		RequirementKind::MinimumDistance { a, b, .. } => (*a, *b),
+		_ => return None,
+	};
+	(!view.connections.contains_key(&pair(a, b))).then(|| format!("rooms {a} and {b} aren't connected, and at depth {depth} only a connection carries a requirement between rooms"))
 }
 
 fn conflict_direction(kind: &RequirementKind, view: &View) -> Option<Conflict> {

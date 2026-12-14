@@ -49,11 +49,13 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 				let (cx, cy) = world_center(world);
 				let map = |x: f64, y: f64| (ox + CELL / 2.0 + (x - cx) * scale, oy + CELL / 2.0 - (y - cy) * scale);
 				let polygon = |region: &margen_rsp::RspRegion| region.points.iter().map(|p| { let (x, y) = map(p.x, p.y); format!("{x:.1},{y:.1}") }).collect::<Vec<_>>().join(" ");
-				// Base: the atoms, coloured by owner.
+				// Base: the atoms, coloured by owner; leaves tinted by their design room.
+				let deep = world.history.graphs.len() > 1;
 				for claim in &world.claims.claims {
 					let fill = match claim.owner {
+						RspClaimOwner::Node(id) if world.leaves.contains(&id) && deep => DESIGN_TINTS[world.design_room(id) % DESIGN_TINTS.len()],
 						RspClaimOwner::Node(id) if id.0 == 0 => "#b9cde3",
-						RspClaimOwner::Node(id) if (id.0 as usize) < world.rooms => "#d4e1ef",
+						RspClaimOwner::Node(id) if world.leaves.contains(&id) => "#d4e1ef",
 						RspClaimOwner::Node(_) => "#e8c27a",
 						RspClaimOwner::Route { .. } => "#f4d3b5",
 						_ => "#f2f2f0",
@@ -72,9 +74,23 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 					let ((x1, y1), (x2, y2)) = (map(p.x, p.y), map(q.x, q.y));
 					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#223" stroke-width="1" stroke-dasharray="3 2"/>"##);
 				}
-				for (id, point) in &world.placement.positions {
+				// With a depth: the design edges, between the design rooms (at their leaves' mean).
+				if deep {
+					for constraint in &world.levels[0].constraints {
+						let (p, q) = (world.position(constraint.reference), world.position(constraint.subject));
+						let ((x1, y1), (x2, y2)) = (map(p.x, p.y), map(q.x, q.y));
+						let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#1a55a0" stroke-width="2.5" stroke-opacity="0.45"/>"##);
+					}
+					for room in 0..world.rooms {
+						let point = world.room(room);
+						let (x, y) = map(point.x, point.y);
+						let _ = writeln!(svg, r##"<text x="{x:.1}" y="{y:.1}" fill="#1a55a0" font-weight="bold">{room}</text>"##);
+					}
+				}
+				let finals = &world.graph().nodes;
+				for (id, point) in world.placement.positions.iter().filter(|(id, _)| finals.contains_key(id)) {
 					let (x, y) = map(point.x, point.y);
-					if (id.0 as usize) < world.rooms {
+					if world.leaves.contains(id) {
 						let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="2.5" fill="#223"/><text x="{:.1}" y="{:.1}">{}</text>"##, x + 3.0, y - 3.0, id.0);
 					} else {
 						let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="1.8" fill="#7a5a10"/>"##);
@@ -120,6 +136,9 @@ pub fn index_svg(steps: &[(usize, String, String)], conflicts: &[String]) -> Str
 	svg.push_str("</svg>\n");
 	svg
 }
+
+/// Leaf tints, one per design room.
+const DESIGN_TINTS: [&str; 6] = ["#b9cde3", "#c9e3b9", "#e3c9e0", "#e3dcb9", "#b9e3df", "#d9c4b0"];
 
 /// Where the index's names start, after the column of log links.
 const LOG_COLUMN: f64 = 48.0;

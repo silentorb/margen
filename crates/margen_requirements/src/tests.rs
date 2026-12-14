@@ -293,23 +293,28 @@ fn links_take_the_shortest_distance() {
 }
 
 /// Prototype worlds are margen's model: RSP's stages after ownership run on them unchanged.
-#[test]
-fn rsp_realization_runs_on_prototype_worlds() {
+/// RSP's realization chain on a world: junctions, articulation and the scene, each validated.
+fn realize(world: &World, seed: i32) -> Result<(), String> {
 	use margen_rsp_generation::{derive_junctions, validate_junctions};
 	use margen_rsp_realization::{articulate, baseline_modules, baseline_pool, realize_scene, validate_articulation, validate_scene, RspArticulationConfig};
+	let config = RspArticulationConfig::default();
+	let (history, placement, claims) = (&world.history, &world.placement, &world.claims);
+	let junctions = derive_junctions(history, claims);
+	validate_junctions(history, claims, &junctions).map_err(|e| format!("junctions: {e:?}"))?;
+	let articulation = articulate(history, placement, claims, &junctions, &config).map_err(|e| format!("articulation: {e:?}"))?;
+	validate_articulation(history, placement, claims, &junctions, &articulation, &config).map_err(|e| format!("articulation: {e:?}"))?;
+	let scene = realize_scene(history, placement, &junctions, &articulation, seed, &config, &baseline_pool(), &baseline_modules()).map_err(|e| format!("realization: {e:?}"))?;
+	validate_scene(&articulation, &scene, &config).map_err(|e| format!("scene: {e:?}"))
+}
+
+#[test]
+fn rsp_realization_runs_on_prototype_worlds() {
 	let config = RequirementsConfig::default();
-	let articulation_config = RspArticulationConfig::default();
 	for step in ladder() {
 		for seed in SEEDS {
 			let name = step.name;
 			let world = generate(seed, &step_requirements(&ladder(), name), &config).unwrap();
-			let (history, placement, claims) = (&world.history, &world.placement, &world.claims);
-			let junctions = derive_junctions(history, claims);
-			validate_junctions(history, claims, &junctions).unwrap_or_else(|e| panic!("{name} seed {seed}: junctions: {e:?}"));
-			let articulation = articulate(history, placement, claims, &junctions, &articulation_config).unwrap_or_else(|e| panic!("{name} seed {seed}: articulation: {e:?}"));
-			validate_articulation(history, placement, claims, &junctions, &articulation, &articulation_config).unwrap_or_else(|e| panic!("{name} seed {seed}: articulation: {e:?}"));
-			let scene = realize_scene(history, placement, &junctions, &articulation, seed, &articulation_config, &baseline_pool(), &baseline_modules()).unwrap_or_else(|e| panic!("{name} seed {seed}: realization: {e:?}"));
-			validate_scene(&articulation, &scene, &articulation_config).unwrap_or_else(|e| panic!("{name} seed {seed}: scene: {e:?}"));
+			realize(&world, seed).unwrap_or_else(|e| panic!("{name} seed {seed}: {e}"));
 		}
 	}
 }
@@ -372,3 +377,99 @@ fn an_approach_adds_a_localized_minimum_distance() {
 	assert_eq!(minimum.scope, Scope::Nodes(vec![0, 1]), "localized to rooms 0 and 1");
 }
 
+
+/// How far the hierarchy holds beyond the ladder: generated worlds whose essential requirements
+/// hold, per probe. Printed, not asserted (see [`crate::ladder::depth_probes`]).
+#[test]
+fn depth_report() {
+	let config = RequirementsConfig::default();
+	for (name, requirements) in crate::ladder::depth_probes() {
+		let worlds = run(&requirements, &config);
+		let sound: Vec<(i32, &World)> = worlds.iter().filter_map(|(seed, w)| w.as_ref().ok().filter(|w| check_essential(w, &config).is_ok()).map(|w| (*seed, w))).collect();
+		let realized: Vec<String> = sound.iter().filter_map(|(seed, w)| realize(w, *seed).err().map(|e| format!("seed {seed}: {e}"))).collect();
+		let sound = sound.len();
+		println!("{name}: {sound} of {} seeds sound, {} of them realized", worlds.len(), sound - realized.len());
+		for failure in &realized {
+			println!("  {name} {failure}");
+		}
+		let lines = vec![format!("probe, not asserted: {sound} of {} seeds sound", worlds.len())];
+		let name = format!("probe-{name}");
+		std::fs::write(output_dir().join(format!("{name}.svg")), ladder_svg(&name, &lines, &requirements, &worlds)).unwrap();
+		write_logs(&name, &lines, &requirements, &worlds);
+	}
+}
+
+fn depth_worlds() -> Vec<World> {
+	let config = RequirementsConfig::default();
+	let steps = ladder();
+	["one-room-depth-1", "two-rooms-depth-1"].iter().flat_map(|name| run(&step_requirements(&steps, name), &config)).map(|(_, w)| w.unwrap()).collect()
+}
+
+/// Every level is the level above rebuilt from its splits, as RSP's subdivision pass rebuilds
+/// it: each split's children replace their parent; inherited edges keep their index and angle
+/// and move to the child their exit went to; sibling edges follow, by parent id.
+#[test]
+fn levels_rebuild_from_their_splits() {
+	for world in depth_worlds() {
+		assert!(world.levels.len() == 2 && world.history.graphs.len() == 2 && world.history.splits.len() == 1);
+		let (above, below, splits) = (&world.levels[0], &world.levels[1], &world.history.splits[0]);
+		assert_eq!(splits.keys().collect::<Vec<_>>(), above.nodes.keys().collect::<Vec<_>>());
+		let children: BTreeSet<_> = splits.values().flat_map(|s| s.children.iter().copied()).collect();
+		assert_eq!(children, below.nodes.keys().copied().collect());
+		for (edge, (a, b)) in above.constraints.iter().zip(&below.constraints).enumerate() {
+			assert_eq!(b.angle, a.angle);
+			assert_eq!(b.subject, splits[&a.subject].exit_children[&edge]);
+			assert_eq!(b.reference, splits[&a.reference].exit_children[&edge]);
+		}
+		let siblings: Vec<_> = splits.values().flat_map(|s| s.sibling_edges.iter().copied()).collect();
+		assert_eq!(below.constraints[above.constraints.len()..], siblings[..]);
+		// The world's final graph holds the same leaves.
+		for leaf in below.nodes.values() {
+			assert_eq!(world.graph().nodes.get(&leaf.id), Some(leaf));
+		}
+	}
+}
+
+/// RSP's priority rule: a child carrying one of its parent's connections keeps the parent's
+/// priority; the others take the off-route share.
+#[test]
+fn children_inherit_priority() {
+	let config = RequirementsConfig::default();
+	let mut off_route = 0;
+	for world in depth_worlds() {
+		for (parent, split) in &world.history.splits[0] {
+			let parent = world.levels[0].nodes[parent];
+			let carriers: Vec<_> = split.exit_children.values().copied().collect();
+			for (k, child) in split.children.iter().enumerate() {
+				let priority = world.levels[1].nodes[child].priority;
+				if carriers.contains(child) || (carriers.is_empty() && k == 0) {
+					assert_eq!(priority, parent.priority);
+				} else {
+					assert!((priority - parent.priority * config.subdivision.off_route_priority).abs() < 1e-6);
+					off_route += usize::from(parent.priority > 0.0);
+				}
+			}
+		}
+	}
+	assert!(off_route > 0, "no split took the off-route share");
+}
+
+/// Each level's forms are RSP's form pool for that many nodes: the counts the loop weight sets.
+#[test]
+fn forms_follow_the_pool() {
+	use crate::statements::Known;
+	use margen_rsp_generation::allocate_split_forms;
+	let config = RequirementsConfig::default();
+	for world in depth_worlds() {
+		for statement in &world.statements {
+			let StatementKind::Known(Known::Forms { forms, .. }) = &statement.requirement else { continue };
+			let count = |list: &mut dyn Iterator<Item = margen_rsp_generation::RspSplitForm>| {
+				let mut v: Vec<_> = list.map(|f| f as usize).collect();
+				v.sort();
+				v
+			};
+			let pool = allocate_split_forms(forms.len(), &mut mythic_dice::Dice::new(0), config.loop_weight);
+			assert_eq!(count(&mut forms.iter().map(|(_, f)| *f)), count(&mut pool.into_iter()));
+		}
+	}
+}

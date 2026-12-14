@@ -1,7 +1,7 @@
 //! Requirements (the problem) and the world they produce.
 
 use margen_rsp::{RspGraph, RspNodeId, RspPoint};
-use margen_rsp_generation::{RspClaimOwner, RspClaims, RspGraphHistory, RspPlacement};
+use margen_rsp_generation::{RspClaimOwner, RspClaims, RspGraphHistory, RspGraphSubdivisionConfig, RspPlacement, DEFAULT_LOOP_WEIGHT};
 
 use margen_resolution::{Entered, LogEntry, Statement, Unknown};
 use crate::statements::StatementKind;
@@ -36,6 +36,9 @@ impl Requirement {
 pub enum RequirementKind {
 	/// Exactly this many rooms.
 	RoomCount(usize),
+	/// Every room is a design node subdivided `n` times (RSP's graph subdivision): its leaves
+	/// are what the world is made of.
+	Depth(usize),
 	/// The two rooms are connected.
 	Connected(RoomId, RoomId),
 	/// Each consecutive pair is connected.
@@ -94,6 +97,14 @@ pub struct RequirementsConfig {
 	/// Proportion: how much farther than the minimum distance the waypoints winding round a room
 	/// orbit it.
 	pub waypoint_orbit_gap: f64,
+	/// Default pattern: the share of ternary closed splits in each level's form pool (RSP's
+	/// `loop_weight`).
+	pub loop_weight: f32,
+	/// RSP's subdivision settings: the orientation jitter and the off-route priority.
+	pub subdivision: RspGraphSubdivisionConfig,
+	/// Essential: how far a leaf edge may turn from its frozen direction (RSP's angle tolerance
+	/// of a priority-1 edge; by priority comes later).
+	pub edge_tolerance: f64,
 }
 
 impl Default for RequirementsConfig {
@@ -108,16 +119,22 @@ impl Default for RequirementsConfig {
 			relax_rounds: 2,
 			world_margin: 6.0,
 			waypoint_orbit_gap: 3.0,
+			loop_weight: DEFAULT_LOOP_WEIGHT,
+			subdivision: RspGraphSubdivisionConfig::default(),
+			edge_tolerance: 20f64.to_radians(),
 		}
 	}
 }
 
-/// A connection as the world realizes it: its rooms (lower id first), the waypoint nodes its
-/// route winds through, and its legs (constraints of the graph, from the first room to the
-/// second).
+/// A connection as the world realizes it: a leaf edge (lower id first), the design connection
+/// it carries if any, the waypoint nodes its route winds through, and its legs (constraints of
+/// the final graph, from the first leaf to the second). Without a depth, leaves are the design
+/// rooms and every connection carries itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Connection {
 	pub rooms: (RoomId, RoomId),
+	/// The design connection (lower room first) this edge carries down to the leaves.
+	pub carries: Option<(RoomId, RoomId)>,
 	pub waypoints: Vec<RspNodeId>,
 	/// Indices into the graph's constraints.
 	pub legs: Vec<usize>,
@@ -139,17 +156,23 @@ pub struct Dropped {
 	pub reason: String,
 }
 
-/// A generated world, in margen's own structures: a graph of nodes (room `r` is node `r`;
-/// waypoints follow), their placement, and atom claims. Every leg of a connection is a
-/// constraint of the graph, and has a passage in the atom layout.
+/// A generated world, in margen's own structures: the hierarchy (design room `r` is node `r`;
+/// split children and waypoints follow), its placement, and atom claims. Every leg of a
+/// connection is a constraint of the final graph, and has a passage in the atom layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
-	/// One graph: the prototype has no hierarchy yet.
+	/// One graph per level above the leaves (the design first) with their splits, then the
+	/// final graph: leaves and waypoints, with legs.
 	pub history: RspGraphHistory,
+	/// Every final node at its position; every split node at the mean of its leaves.
 	pub placement: RspPlacement,
 	pub claims: RspClaims,
-	/// The number of rooms.
+	/// Every level's graph from the design down to the leaves, with its frozen edge directions.
+	pub levels: Vec<RspGraph>,
+	/// The number of design rooms.
 	pub rooms: usize,
+	/// The leaves, in id order.
+	pub leaves: Vec<RspNodeId>,
 	pub connections: Vec<Connection>,
 	/// Every locked door edge: along each leg, from node to corridor atom to node.
 	pub doors: Vec<Door>,
@@ -169,17 +192,37 @@ impl World {
 		self.placement.positions[&node]
 	}
 
-	/// Room `r`'s position.
+	/// Design room `r`'s position: its own without a depth, the mean of its leaves otherwise.
 	pub fn room(&self, room: RoomId) -> RspPoint {
 		self.position(RspNodeId(room as u32))
 	}
 
+	/// The final graph: leaves and waypoints, with legs.
 	pub fn graph(&self) -> &RspGraph {
-		&self.history.graphs[0]
+		self.history.graphs.last().unwrap()
 	}
 
+	/// The connection carrying design connection `a`–`b`.
 	pub fn connection(&self, a: RoomId, b: RoomId) -> Option<&Connection> {
-		self.connections.iter().find(|c| c.rooms == pair(a, b))
+		self.connections.iter().find(|c| c.carries == Some(pair(a, b)))
+	}
+
+	/// The design room a node descends from.
+	pub fn design_room(&self, node: RspNodeId) -> RoomId {
+		let mut at = node;
+		for graph in self.history.graphs.iter().rev() {
+			if let Some(parent) = graph.nodes.get(&at).and_then(|n| n.parent) {
+				at = parent;
+			}
+		}
+		at.0 as usize
+	}
+
+	/// The leaf under design room `room` that carries connection `room`–`other`.
+	pub fn carrier_end(&self, room: RoomId, other: RoomId) -> Option<RspNodeId> {
+		let (a, b) = self.connection(room, other)?.rooms;
+		let (a, b) = (RspNodeId(a as u32), RspNodeId(b as u32));
+		Some(if self.design_room(a) == room { a } else { b })
 	}
 
 	/// Atoms (claims) owned by this owner.
@@ -222,7 +265,7 @@ pub fn requirement_connections(kind: &RequirementKind) -> Vec<(RoomId, RoomId)> 
 /// Rooms a requirement refers to.
 pub fn requirement_rooms(kind: &RequirementKind) -> Vec<RoomId> {
 	match kind {
-		RequirementKind::RoomCount(_) => Vec::new(),
+		RequirementKind::RoomCount(_) | RequirementKind::Depth(_) => Vec::new(),
 		RequirementKind::Connected(a, b) => vec![*a, *b],
 		RequirementKind::Chain(rooms) | RequirementKind::Loop(rooms) => rooms.clone(),
 		RequirementKind::Direction { from, to, .. } => vec![*from, *to],
@@ -251,6 +294,7 @@ pub fn describe(requirement: &Requirement) -> String {
 pub fn describe_kind(kind: &RequirementKind) -> String {
 	match kind {
 		RequirementKind::RoomCount(n) => format!("{n} rooms"),
+		RequirementKind::Depth(n) => format!("depth {n}"),
 		RequirementKind::Connected(a, b) => format!("{a}–{b} connected"),
 		RequirementKind::Chain(rooms) => format!("chain {}", join(rooms, "–")),
 		RequirementKind::Loop(rooms) => format!("loop {}", join(rooms, "–")),

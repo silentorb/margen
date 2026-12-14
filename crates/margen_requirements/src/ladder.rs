@@ -37,6 +37,30 @@ pub fn ladder() -> Vec<LadderStep> {
 		refining("two-rooms-reversed", "two-rooms", "two-rooms", Approach { min_angle: 150f64.to_radians(), max_angle: PI }, 0.9),
 		step("three-room-chain", "two-rooms", Chain(vec![0, 1, 2]), 1.0),
 		step("three-room-loop", "three-room-chain", Loop(vec![0, 1, 2]), 1.0),
+		step("one-room-depth-1", "one-room", Depth(1), 1.0),
+		step("two-rooms-depth-1", "two-rooms", Depth(1), 1.0),
+		step("two-rooms-north-depth-1", "two-rooms-north", Depth(1), 1.0),
+		step("two-rooms-corridor-depth-1", "two-rooms-corridor", Depth(1), 1.0),
+		step("three-room-chain-depth-1", "three-room-chain", Depth(1), 1.0),
+	]
+}
+
+/// Hierarchies the ladder can't hold yet: leaves are placed one at a time, and nothing reserves
+/// room for a subtree, so a loop between subtrees often can't close (task 0013, steps 3 and 5).
+/// Measured by a report test, not asserted.
+pub fn depth_probes() -> Vec<(&'static str, Vec<Requirement>)> {
+	use RequirementKind::*;
+	let r = |kind: RequirementKind| Requirement::new(kind, 1.0);
+	let loop_rooms = || vec![r(Chain(vec![0, 1, 2])), r(Loop(vec![0, 1, 2]))];
+	vec![
+		("one-room-depth-2", vec![r(Depth(2))]),
+		("one-room-depth-3", vec![r(Depth(3))]),
+		("one-room-depth-4", vec![r(Depth(4))]),
+		("two-rooms-depth-2", vec![r(Connected(0, 1)), r(Depth(2))]),
+		("two-rooms-depth-3", vec![r(Connected(0, 1)), r(Depth(3))]),
+		("two-rooms-right-angle-depth-1", vec![r(Connected(0, 1)), Requirement { parent: Some(0), ..Requirement::new(Approach { min_angle: 80f64.to_radians(), max_angle: 100f64.to_radians() }, 0.9) }, r(Depth(1))]),
+		("three-room-loop-depth-1", [loop_rooms(), vec![r(Depth(1))]].concat()),
+		("three-room-loop-depth-2", [loop_rooms(), vec![r(Depth(2))]].concat()),
 	]
 }
 
@@ -168,6 +192,12 @@ pub fn conflicts() -> Vec<ConflictScenario> {
 				Requirement::refining(0, Approach { min_angle: 2.6, max_angle: PI }, 0.9),
 				Requirement::refining(0, Approach { min_angle: 1.4, max_angle: 1.7 }, 0.5),
 			],
+			dropped: vec![2],
+		},
+		ConflictScenario { name: "conflict-two-depths", requirements: vec![r(Depth(1), 0.9), r(Depth(2), 0.5)], dropped: vec![1] },
+		ConflictScenario {
+			name: "conflict-depth-unconnected-direction",
+			requirements: vec![r(Chain(vec![0, 1, 2]), 1.0), r(Depth(1), 1.0), r(Direction { from: 0, to: 2, angle: 0.0, tolerance: 15f64.to_radians() }, 0.5)],
 			dropped: vec![2],
 		},
 		ConflictScenario { name: "essential-at-least-one-room", requirements: vec![r(RoomCount(0), 1.0)], dropped: vec![0] },

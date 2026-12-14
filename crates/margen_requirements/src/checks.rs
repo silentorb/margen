@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use margen_rsp::{length_point, region_depth, RspPoint};
-use margen_rsp_generation::validate_atoms;
+use margen_rsp_generation::{inherited_direction_drift, validate_atoms, validate_priorities};
 
 use crate::model::{angle_difference, requirement_connections, Requirement, RequirementKind, RequirementsConfig, World};
 use crate::route::{layout_violation, Route};
@@ -14,19 +14,30 @@ const TOLERANCE: f64 = 1e-4;
 pub fn holds(requirements: &[Requirement], index: usize, world: &World) -> bool {
 	let requirement = &requirements[index];
 	let connected = |edge: &(usize, usize)| world.connection(edge.0, edge.1).is_some();
-	let room = |id: usize| (id < world.rooms).then(|| world.room(id));
+	// Between two rooms, a requirement holds on the leaves carrying their connection (with no
+	// depth, the rooms themselves).
+	let ends = |a: usize, b: usize| -> Option<(RspPoint, RspPoint)> {
+		if a >= world.rooms || b >= world.rooms {
+			return None;
+		}
+		if world.levels.len() <= 1 {
+			return Some((world.room(a), world.room(b)));
+		}
+		Some((world.position(world.carrier_end(a, b)?), world.position(world.carrier_end(b, a)?)))
+	};
 	match &requirement.kind {
 		RequirementKind::RoomCount(n) => world.rooms == *n,
+		RequirementKind::Depth(n) => world.levels.len() == n + 1 && world.history.graphs.len() == n + 1,
 		RequirementKind::Connected(..) | RequirementKind::Chain(_) | RequirementKind::Loop(_) => requirement_connections(&requirement.kind).iter().all(connected),
-		RequirementKind::Direction { from, to, angle, tolerance } => match (room(*from), room(*to)) {
-			(Some(a), Some(b)) => {
+		RequirementKind::Direction { from, to, angle, tolerance } => match ends(*from, *to) {
+			Some((a, b)) => {
 				let delta = b - a;
 				angle_difference(delta.y.atan2(delta.x), *angle).abs() <= tolerance + TOLERANCE
 			}
 			_ => false,
 		},
-		RequirementKind::MinimumDistance { a, b, min } => match (room(*a), room(*b)) {
-			(Some(a), Some(b)) => length_point(a - b) >= min - TOLERANCE,
+		RequirementKind::MinimumDistance { a, b, min } => match ends(*a, *b) {
+			Some((a, b)) => length_point(a - b) >= min - TOLERANCE,
 			_ => false,
 		},
 		RequirementKind::Approach { min_angle, max_angle } => {
@@ -41,12 +52,13 @@ pub fn holds(requirements: &[Requirement], index: usize, world: &World) -> bool 
 	}
 }
 
-/// The angle between the direction of travel as connection `a`–`b`'s path enters `b` and the
-/// vector from `a` to `b`.
+/// The angle between the direction of travel as design connection `a`–`b`'s path enters `b`
+/// (the leaf carrying it) and the vector from `a`'s leaf to `b`'s.
 pub fn arrival_angle(world: &World, a: usize, b: usize) -> Option<f64> {
 	let connection = world.connection(a, b)?;
-	let (point_a, point_b) = (world.room(a), world.room(b));
-	let before = if b == connection.rooms.1 { connection.waypoints.last() } else { connection.waypoints.first() };
+	let (leaf_a, leaf_b) = (world.carrier_end(a, b)?, world.carrier_end(b, a)?);
+	let (point_a, point_b) = (world.position(leaf_a), world.position(leaf_b));
+	let before = if leaf_b.0 as usize == connection.rooms.1 { connection.waypoints.last() } else { connection.waypoints.first() };
 	let source = before.map_or(point_a, |w| world.position(*w));
 	let travel = point_b - source;
 	let axis = point_b - point_a;
@@ -59,18 +71,40 @@ pub fn world_routes(world: &World) -> Vec<Route> {
 }
 
 /// Essential requirements, which always hold: at least one room; every two nodes the minimum
-/// distance apart; every room reachable; legs that don't cross or pass other nodes; and the
-/// atoms (see [`check_atoms`]).
+/// distance apart; every leaf reachable; legs that don't cross or pass other nodes; the
+/// hierarchy (see [`check_hierarchy`]); and the atoms (see [`check_atoms`]).
 pub fn check_essential(world: &World, config: &RequirementsConfig) -> Result<(), String> {
 	check_layout(world, config)?;
+	check_hierarchy(world, config)?;
 	check_atoms(world, config)
+}
+
+/// The hierarchy: RSP's priority rules (children within their parent's priority, splits that
+/// match their patterns, no reused ids); no level turning an inherited edge (zero drift); and
+/// every leaf edge within the edge tolerance of its frozen direction.
+pub fn check_hierarchy(world: &World, config: &RequirementsConfig) -> Result<(), String> {
+	validate_priorities(&world.history).map_err(|e| format!("priorities: {e:?}"))?;
+	let drift = inherited_direction_drift(&world.levels);
+	if drift > TOLERANCE {
+		return Err(format!("an inherited edge turned by {:.1}°", drift.to_degrees()));
+	}
+	if world.levels.len() > 1 {
+		for c in &world.levels.last().unwrap().constraints {
+			let delta = world.position(c.subject) - world.position(c.reference);
+			if angle_difference(delta.y.atan2(delta.x), f64::from(c.angle)).abs() > config.edge_tolerance + TOLERANCE {
+				return Err(format!("leaf edge {}–{} left its frozen direction", c.reference.0, c.subject.0));
+			}
+		}
+	}
+	Ok(())
 }
 
 fn check_layout(world: &World, config: &RequirementsConfig) -> Result<(), String> {
 	if world.rooms == 0 {
 		return Err("no rooms".into());
 	}
-	let points: Vec<(u32, RspPoint)> = world.placement.positions.iter().map(|(id, p)| (id.0, *p)).collect();
+	let finals = &world.graph().nodes;
+	let points: Vec<(u32, RspPoint)> = world.placement.positions.iter().filter(|(id, _)| finals.contains_key(id)).map(|(id, p)| (id.0, *p)).collect();
 	for (i, (a, p)) in points.iter().enumerate() {
 		for (b, q) in points.iter().skip(i + 1) {
 			if length_point(*p - *q) < config.min_distance - TOLERANCE {
@@ -78,8 +112,9 @@ fn check_layout(world: &World, config: &RequirementsConfig) -> Result<(), String
 			}
 		}
 	}
-	let mut reached = BTreeSet::from([0]);
-	let mut stack = vec![0];
+	let leaves: Vec<usize> = world.leaves.iter().map(|n| n.0 as usize).collect();
+	let mut reached = BTreeSet::from([leaves[0]]);
+	let mut stack = vec![leaves[0]];
 	while let Some(room) = stack.pop() {
 		for c in &world.connections {
 			let (a, b) = c.rooms;
@@ -89,10 +124,10 @@ fn check_layout(world: &World, config: &RequirementsConfig) -> Result<(), String
 			}
 		}
 	}
-	if reached.len() != world.rooms {
-		return Err("not every room is reachable".into());
+	if reached.len() != leaves.len() {
+		return Err("not every leaf is reachable".into());
 	}
-	let rooms: Vec<(usize, RspPoint)> = (0..world.rooms).map(|r| (r, world.room(r))).collect();
+	let rooms: Vec<(usize, RspPoint)> = leaves.iter().map(|n| (*n, world.position(margen_rsp::RspNodeId(*n as u32)))).collect();
 	match layout_violation(&rooms, &world_routes(world), config) {
 		Some(violation) => Err(violation),
 		None => Ok(()),

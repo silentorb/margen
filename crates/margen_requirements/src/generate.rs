@@ -13,7 +13,8 @@ use margen_rsp_generation::{atom_walls, RspAtomLayout, RspClaim, RspClaimOwner, 
 use crate::model::{is_child_kind, refines, requirement_rooms_in, Connection, Door, Dropped, GenerationError, Requirement, RequirementKind, RequirementsConfig, World};
 use margen_resolution::{resolve, Failure, Origin, Problem, Rules, Scope, State, Statement, Status, Unknown};
 use crate::solvers::{describe_decision, solver_table, Context};
-use crate::statements::{atom_index, atom_sites, corridor_atoms, doors, layout, legs, nodes, room_node, waypoint_nodes, Known, StatementKind};
+use crate::hierarchy::{carriers, depth, design_nodes, final_nodes};
+use crate::statements::{atom_index, atom_sites, corridor_atoms, doors, layout, legs, room_node, waypoint_nodes, AtomRef, Known, StatementKind};
 use crate::unknowns::{relevant, UnknownKind};
 
 /// The most decisions one world may take: far above any ladder world, so reaching it means a
@@ -56,16 +57,26 @@ fn problem(requirements: &[Requirement]) -> Problem<StatementKind, UnknownKind> 
 /// two end doors of its corridor atoms, which are its route.
 fn assemble(state: State<StatementKind, UnknownKind>, config: &RequirementsConfig) -> World {
 	let statements = &state.statements;
-	let (history, placement) = layout(statements, config.min_distance);
-	let node_count = nodes(statements).len();
+	let (history, placement, levels) = layout(statements, config.min_distance);
+	let finals = final_nodes(statements);
+	let node_count = finals.len();
 	let waypoints = waypoint_nodes(statements);
-	let rooms = node_count - waypoints.len();
+	let rooms = design_nodes(statements).len();
+	let leaves: Vec<RspNodeId> = finals.iter().filter(|n| !waypoints.contains(n)).map(|n| RspNodeId(*n as u32)).collect();
+	let carried: std::collections::BTreeMap<(usize, usize), (usize, usize)> = if depth(statements) == 0 {
+		Default::default()
+	} else {
+		carriers(statements).into_iter().map(|(design, (a, b))| (crate::model::pair(a, b), design)).collect()
+	};
 	let active = || statements.iter().filter(|s| s.status == Status::Active).map(|s| &s.requirement);
 	let mut connections: Vec<Connection> = active()
 		.filter_map(|k| match k {
-			StatementKind::Known(Known::Passage { rooms, waypoints, legs }) => {
-				Some(Connection { rooms: *rooms, waypoints: waypoints.iter().map(|n| RspNodeId(*n as u32)).collect(), legs: legs.clone() })
-			}
+			StatementKind::Known(Known::Passage { rooms, waypoints, legs }) => Some(Connection {
+				rooms: *rooms,
+				carries: if depth(statements) == 0 { Some(*rooms) } else { carried.get(rooms).copied() },
+				waypoints: waypoints.iter().map(|n| RspNodeId(*n as u32)).collect(),
+				legs: legs.clone(),
+			}),
 			_ => None,
 		})
 		.collect();
@@ -87,7 +98,7 @@ fn assemble(state: State<StatementKind, UnknownKind>, config: &RequirementsConfi
 	let corridors = corridor_atoms(statements);
 	let owner = |atom: usize| {
 		if atom < node_count {
-			RspClaimOwner::Node(RspNodeId(atom as u32))
+			RspClaimOwner::Node(RspNodeId(finals[atom] as u32))
 		} else if let Some((leg, _)) = corridors.get(atom - node_count) {
 			RspClaimOwner::Route { connection: *leg }
 		} else {
@@ -100,6 +111,7 @@ fn assemble(state: State<StatementKind, UnknownKind>, config: &RequirementsConfi
 		.into_iter()
 		.enumerate()
 		.map(|(leg, (_, from, to))| {
+			let (from, to) = (atom_index(AtomRef::Node(from), &finals), atom_index(AtomRef::Node(to), &finals));
 			let route: Vec<usize> = corridors.iter().enumerate().filter(|(_, (l, _))| *l == leg).map(|(k, _)| node_count + k).collect();
 			let doors = match (route.first(), route.last()) {
 				(Some(first), Some(last)) => vec![wall(from, *first), wall(*last, to)],
@@ -109,7 +121,7 @@ fn assemble(state: State<StatementKind, UnknownKind>, config: &RequirementsConfi
 		})
 		.collect();
 	let claims = RspClaims { world: outline, lines: Vec::new(), claims, atoms: Some(RspAtomLayout { sites, edges, passages, door_span: config.door_span }) };
-	let doors = doors(statements).into_iter().map(|(atoms, start, end)| Door { atoms: (atom_index(atoms.0, node_count), atom_index(atoms.1, node_count)), start, end }).collect();
+	let doors = doors(statements).into_iter().map(|(atoms, start, end)| Door { atoms: (atom_index(atoms.0, &finals), atom_index(atoms.1, &finals)), start, end }).collect();
 	let dropped = state
 		.drops
 		.iter()
@@ -122,7 +134,9 @@ fn assemble(state: State<StatementKind, UnknownKind>, config: &RequirementsConfi
 		history,
 		placement,
 		claims,
+		levels,
 		rooms,
+		leaves,
 		connections,
 		doors,
 		dropped,
@@ -148,7 +162,7 @@ fn validate_input(requirements: &[Requirement]) -> Result<(), GenerationError> {
 			_ => {}
 		}
 		match &requirement.kind {
-			RequirementKind::RoomCount(_) => {}
+			RequirementKind::RoomCount(_) | RequirementKind::Depth(_) => {}
 			RequirementKind::Connected(a, b) if a == b => return invalid("a room can't connect to itself"),
 			RequirementKind::Connected(..) => {}
 			RequirementKind::Chain(rooms) | RequirementKind::Loop(rooms) => {

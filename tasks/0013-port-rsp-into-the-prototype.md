@@ -30,7 +30,7 @@ Porting the prototype's prioritized unknowns into RSP's layout one stage at a ti
 ## Port order
 
 1. **Nodes instead of discs** — done 2026-12-14: worlds are `RspGraphHistory`, `RspPlacement` and `RspClaims`; essential minimum distances; links decided by the forces rule; Voronoi atoms from RSP's atom code; RSP's later stages run on prototype worlds.
-2. The hierarchy: graph subdivision's patterns, frozen directions, priority inheritance.
+2. **The hierarchy** — done 2026-12-14: a world-wide `Depth(n)`; form pools and pattern splits as decisions through RSP's own split code, level by level in priority order; frozen directions (zero drift; leaf edges within 20°); RSP's priority inheritance; design requirements on their carrier edges. Holds on every seed at depth 1 without loops between subtrees ([measured limits](../docs/requirements-prototype.md#the-hierarchy)).
 3. Separations, added as requirements by each split's decision.
 4. Tolerance by priority.
 5. The forces rule over the hierarchy (distance resolution's closed form, where it applies).
@@ -46,3 +46,4 @@ Then the port back: RSP's layout stages give way to the decisions.
 ## Notes
 
 - 2026-12-14: One atom per node means a node can't hold legs at narrow angles (their doors and corridor atoms cut into each other), so a loop with a narrow corner can't close with straight legs. Added path nodes (step 6) are what bend them.
+- 2026-12-14: The hierarchy alone fails where a loop closes between subtrees (a three-room loop at depth 1 holds on 11 of 24 seeds; one room at depth 2 on 13, at depth 3 on 3, at depth 4 on none). Leaves are placed one at a time and nothing reserves room for a subtree, so the loop's frozen directions no longer meet. Steps 3 and 5 are expected to lift it; `depth_report` measures each step's effect. Until separations, requirements between unconnected rooms conflict at depth ≥ 1.

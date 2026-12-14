@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use margen_rsp::{RspConstraint, RspGraph, RspNode, RspNodeId, RspPoint, RspRegion};
-use margen_rsp_generation::{RspEdgeSource, RspGraphHistory, RspPlacement};
+use margen_rsp_generation::{RspEdgeSource, RspGraphHistory, RspGraphSplit, RspPlacement, RspSplitForm};
 
 use crate::model::{pair, requirement_connections, requirement_rooms, RequirementKind, RequirementsConfig, RoomId};
 use margen_resolution::{descends_from_any, NodeId, Statement, StatementId, Status};
@@ -32,8 +32,13 @@ pub enum AtomRef {
 /// Decided facts about the world.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Known {
-	/// A node exists: a room (the topology's), or a waypoint (a route's). Room `r` is node `r`.
+	/// A node exists: a design room (the topology's; room `r` is node `r`), a split's child, or a
+	/// waypoint (a route's).
 	Node(RspNode),
+	/// The split form of every node of a level (RSP's per-level form pool).
+	Forms { level: i32, forms: Vec<(NodeId, RspSplitForm)> },
+	/// A node's split: RSP's pattern, its rotation, its children and where each exit went.
+	Split { parent: NodeId, split: RspGraphSplit },
 	/// Two rooms are connected (lower id first).
 	Connection((RoomId, RoomId)),
 	/// A connection's path arrives at `to` at `angle` from the vector between the rooms, winding
@@ -99,6 +104,8 @@ pub struct ApproachFact {
 pub struct View {
 	/// Set by a room-count requirement.
 	pub count: Option<usize>,
+	/// Set by a depth requirement.
+	pub depth: Option<usize>,
 	/// Rooms referred to or known to exist.
 	pub rooms: usize,
 	/// Connections and the requirement statement that asked for each (`None`: a default).
@@ -128,6 +135,7 @@ pub fn view(statements: &[MargenStatement], excluded: &BTreeSet<StatementId>) ->
 					view.connections.entry(edge).or_insert(Some(id));
 				}
 				match kind {
+					RequirementKind::Depth(n) => view.depth = Some(*n),
 					RequirementKind::RoomCount(n) => {
 						view.count = Some(*n);
 						view.rooms = view.rooms.max(*n);
@@ -234,12 +242,14 @@ pub fn positions(statements: &[MargenStatement]) -> BTreeMap<NodeId, RspPoint> {
 		.collect()
 }
 
-/// Placed rooms, in the order their links were decided.
-pub fn placed_rooms(statements: &[MargenStatement]) -> Vec<(RoomId, RspPoint)> {
+/// Placed nodes of one level (not waypoints), in the order their links were decided: the design
+/// rooms at the design level, or the leaves at level 0.
+pub fn placed(statements: &[MargenStatement], level: i32) -> Vec<(NodeId, RspPoint)> {
 	let waypoints = waypoint_nodes(statements);
+	let levels: BTreeMap<NodeId, i32> = nodes(statements).into_iter().map(|n| (n.id.0 as usize, n.level)).collect();
 	active(statements)
 		.filter_map(|k| match k {
-			Known::Position { node, point } if !waypoints.contains(node) => Some((*node, *point)),
+			Known::Position { node, point } if !waypoints.contains(node) && levels.get(node) == Some(&level) => Some((*node, *point)),
 			_ => None,
 		})
 		.collect()
@@ -285,37 +295,69 @@ pub fn doors(statements: &[MargenStatement]) -> Vec<((AtomRef, AtomRef), RspPoin
 		.collect()
 }
 
-/// The atom index of a door's end: nodes first, then corridor atoms.
-pub fn atom_index(atom: AtomRef, node_count: usize) -> usize {
+/// The atom index of a door's end: final nodes first (in id order), then corridor atoms.
+pub fn atom_index(atom: AtomRef, finals: &[NodeId]) -> usize {
 	match atom {
-		AtomRef::Node(n) => n,
-		AtomRef::Corridor(k) => node_count + k,
+		AtomRef::Node(n) => finals.binary_search(&n).expect("a door's node is a final node"),
+		AtomRef::Corridor(k) => finals.len() + k,
 	}
 }
 
-/// Every atom's site so far, by atom index: nodes, then corridor atoms, then space atoms.
+/// Every atom's site so far, by atom index: final nodes (leaves and waypoints), then corridor
+/// atoms, then space atoms.
 pub fn atom_sites(statements: &[MargenStatement]) -> Vec<RspPoint> {
-	let mut sites: Vec<RspPoint> = positions(statements).into_values().collect();
+	let mut sites: Vec<RspPoint> = crate::hierarchy::final_positions(statements).into_values().collect();
 	sites.extend(corridor_atoms(statements).into_iter().map(|(_, p)| p));
 	sites.extend(space_atoms(statements));
 	sites
 }
 
-/// The decided nodes and legs as margen's graph (one level, every leg a constraint whose angle
-/// is its direction) and their placement. `gap` is the placement's gap: the minimum distance.
-pub fn layout(statements: &[MargenStatement], gap: f64) -> (RspGraphHistory, RspPlacement) {
-	let positions: BTreeMap<RspNodeId, RspPoint> = positions(statements).into_iter().map(|(n, p)| (RspNodeId(n as u32), p)).collect();
-	let mut graph = RspGraph::default();
-	for node in nodes(statements) {
-		graph.nodes.insert(node.id, node);
+/// The decided hierarchy as margen's graph history and placement:
+/// - one graph per level above the leaves (the design first), with their splits;
+/// - the final graph: the leaves and waypoints, every leg a constraint whose angle is its
+///   direction;
+/// - every final node at its position, and every split node at the mean of its leaves.
+///
+/// Also returns every level's graph down to the leaves, with their frozen edges. `gap` is the
+/// placement's gap: the minimum distance.
+pub fn layout(statements: &[MargenStatement], gap: f64) -> (RspGraphHistory, RspPlacement, Vec<RspGraph>) {
+	use crate::hierarchy::{depth, final_nodes, final_positions, levels, splits};
+	let depth = depth(statements);
+	let levels: Vec<RspGraph> = levels(statements, depth).into_iter().map(|l| l.graph).collect();
+	let mut positions: BTreeMap<RspNodeId, RspPoint> = final_positions(statements).into_iter().map(|(n, p)| (RspNodeId(n as u32), p)).collect();
+	let mut last = RspGraph::default();
+	let all: BTreeMap<NodeId, RspNode> = nodes(statements).into_iter().map(|n| (n.id.0 as usize, n)).collect();
+	for node in final_nodes(statements) {
+		last.nodes.insert(RspNodeId(node as u32), all[&node]);
 	}
 	for (_, from, to) in legs(statements) {
 		let (reference, subject) = (RspNodeId(from as u32), RspNodeId(to as u32));
 		let delta = positions[&subject] - positions[&reference];
-		graph.constraints.push(RspConstraint { subject, angle: delta.y.atan2(delta.x) as f32, reference });
+		last.constraints.push(RspConstraint { subject, angle: delta.y.atan2(delta.x) as f32, reference });
+	}
+	let splits = splits(statements);
+	let mut history = RspGraphHistory::from_design(last.clone());
+	if depth > 0 && levels.len() == depth + 1 {
+		history.graphs = levels[..depth].to_vec();
+		history.graphs.push(last);
+		history.splits = levels[..depth]
+			.iter()
+			.map(|level| level.nodes.keys().map(|id| (*id, splits[&(id.0 as usize)].1.clone())).collect())
+			.collect();
+		// Split nodes at the mean of their leaves, deepest first.
+		for level in levels[..depth].iter().rev() {
+			for id in level.nodes.keys() {
+				let children = &splits[&(id.0 as usize)].1.children;
+				let points: Vec<RspPoint> = children.iter().filter_map(|c| positions.get(c).copied()).collect();
+				if !points.is_empty() {
+					let sum = points.iter().fold(RspPoint::new(0.0, 0.0), |a, p| a + *p);
+					positions.insert(*id, sum * (1.0 / points.len() as f64));
+				}
+			}
+		}
 	}
 	let placement = RspPlacement { positions, spacings: BTreeMap::new(), design_spacing: 0.0, gap };
-	(RspGraphHistory::from_design(graph), placement)
+	(history, placement, levels)
 }
 
 /// Short human-readable form, for logs.
@@ -323,7 +365,12 @@ pub fn describe_statement(kind: &StatementKind) -> String {
 	match kind {
 		StatementKind::Requirement(kind) => crate::model::describe_kind(kind),
 		StatementKind::Known(known) => match known {
-			Known::Node(node) => format!("node {}", node.id.0),
+			Known::Node(node) => match node.parent {
+				Some(parent) => format!("node {} (level {}, child of {}, p {:.2})", node.id.0, node.level, parent.0, node.priority),
+				None => format!("node {} (level {})", node.id.0, node.level),
+			},
+			Known::Forms { level, forms } => format!("forms of level {level}: {}", describe_forms(forms.iter().map(|(_, f)| *f))),
+			Known::Split { parent, split } => format!("split of node {parent}: {}", describe_split(split)),
 			Known::Connection((a, b)) => format!("{a}–{b} connected"),
 			Known::Approach { connection, to, angle, side } => {
 				format!("{}–{} arrives at {to} at {:.0}°, winding {}", connection.0, connection.1, angle.to_degrees(), if *side > 0.0 { "ccw" } else { "cw" })
@@ -339,4 +386,31 @@ pub fn describe_statement(kind: &StatementKind) -> String {
 			Known::Region { atom, region, .. } => format!("atom {atom} region of {} edges", region.points.len()),
 		},
 	}
+}
+
+/// "2 binary, 1 ternary closed".
+pub fn describe_forms(forms: impl Iterator<Item = RspSplitForm>) -> String {
+	let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+	for form in forms {
+		*counts.entry(form_name(form)).or_default() += 1;
+	}
+	counts.iter().map(|(name, n)| format!("{n} {name}")).collect::<Vec<_>>().join(", ")
+}
+
+pub fn form_name(form: RspSplitForm) -> &'static str {
+	match form {
+		RspSplitForm::Binary => "binary",
+		RspSplitForm::TernaryOpen => "ternary open",
+		RspSplitForm::TernaryClosed => "ternary closed",
+	}
+}
+
+/// "ternary closed at 37°, children 6 7 8, exits → 6, 7".
+pub fn describe_split(split: &RspGraphSplit) -> String {
+	let children = split.children.iter().map(|c| c.0.to_string()).collect::<Vec<_>>().join(" ");
+	let mut text = format!("{} at {:.0}°, children {children}", form_name(split.form), split.rotation.to_degrees());
+	if !split.exit_children.is_empty() {
+		text += &format!(", exits → {}", split.exit_children.values().map(|c| c.0.to_string()).collect::<Vec<_>>().join(", "));
+	}
+	text
 }

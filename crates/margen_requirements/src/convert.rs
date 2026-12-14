@@ -7,7 +7,9 @@ use crate::atoms::SiteRef;
 use crate::model::{pair, requirement_connections, requirement_rooms, RequirementKind, RoomId};
 use margen_resolution::{capped_priority, NodeId, Origin, Outcome, Scope, State, Statement, StatementId, Status, Unknown, UnknownId};
 use crate::solvers::{Context, Decision};
-use crate::statements::{atom_sites, corridor_atoms, legs, nodes, room_node, view, AtomRef, Known, StatementKind};
+use crate::hierarchy::{ancestry, depth, final_nodes, levels, parents};
+use crate::statements::{atom_sites, corridor_atoms, legs, nodes, room_node, view, AtomRef, Known, MargenStatement, StatementKind};
+use margen_rsp_generation::clamp_off_route_priority;
 use crate::unknowns::UnknownKind;
 
 type MargenState = State<StatementKind, UnknownKind>;
@@ -26,10 +28,12 @@ fn rooms_scope(rooms: &[RoomId]) -> Scope {
 	Scope::Nodes(rooms.iter().map(|r| room_node(*r)).collect())
 }
 
-pub fn convert(id: UnknownId, decision: &Decision, state: &MargenState, _context: &mut Context) -> MargenOutcome {
+pub fn convert(id: UnknownId, decision: &Decision, state: &MargenState, context: &mut Context) -> MargenOutcome {
 	let own_priority = state.unknowns[id].priority;
 	match decision {
 		Decision::Topology { rooms, defaults } => topology(*rooms, defaults, state),
+		Decision::Forms { level, forms } => forms_of(*level, forms, own_priority, state),
+		Decision::Split { parent, split } => split_of(*parent, split, own_priority, state, context),
 		Decision::Approach { connection, to, angle, side } => {
 			let source = state.statements.iter().position(|s| {
 				s.status == Status::Active
@@ -75,15 +79,17 @@ fn in_force(state: &MargenState) -> impl Iterator<Item = (StatementId, &Requirem
 	})
 }
 
-/// The room nodes, every connection, and the unknowns that follow: each room's links (the
-/// highest-priority room first, others after a placed neighbour), each connection's route (after
-/// both rooms' links), and the space (after everything else).
+/// The design rooms (at the depth's level), every connection, and the unknowns that follow.
+/// Without a depth the rooms are the leaves (see [`leaf_unknowns`]). With one, each design room's
+/// links (the highest-priority room first, others after a placed neighbour) freeze its
+/// connections' directions, and the design level's form pool starts the subdivision.
 fn topology(rooms: usize, defaults: &[(RoomId, RoomId)], state: &MargenState) -> MargenOutcome {
 	let view = view(&state.statements, &Default::default());
+	let depth = view.depth.unwrap_or(0) as i32;
 	let mut outcome = Outcome::default();
 	let priorities: Vec<f32> = (0..rooms).map(|r| room_priority(state, r)).collect();
 	for (room, priority) in priorities.iter().enumerate() {
-		let node = RspNode { id: RspNodeId(room as u32), level: 0, parent: None, priority: *priority };
+		let node = RspNode { id: RspNodeId(room as u32), level: depth, parent: None, priority: *priority };
 		outcome.statements.push(known(Known::Node(node), *priority, Scope::Nodes(vec![room_node(room)])));
 	}
 	let mut connections: Vec<((RoomId, RoomId), Option<StatementId>)> = view.connections.iter().map(|(c, source)| (*c, *source)).collect();
@@ -94,27 +100,139 @@ fn topology(rooms: usize, defaults: &[(RoomId, RoomId)], state: &MargenState) ->
 		let priority = connection_priority(state, *connection);
 		outcome.statements.push(statement(StatementKind::Known(Known::Connection(*connection)), priority, *source, rooms_scope(&[connection.0, connection.1])));
 	}
-	let approach_unknown = |connection: (RoomId, RoomId)| state.unknowns.iter().position(|u| u.kind == UnknownKind::Approach(connection));
+	if depth == 0 {
+		let statements: Vec<MargenStatement> = state.statements.iter().chain(&outcome.statements).cloned().collect();
+		outcome.unknowns = leaf_unknowns(&statements, state, state.unknowns.len());
+		return outcome;
+	}
 	let base = state.unknowns.len();
 	let links = |room: RoomId| base + room;
 	let first = (0..rooms).max_by(|a, b| priorities[*a].total_cmp(&priorities[*b]).then(b.cmp(a))).unwrap_or(0);
-	for room in 0..rooms {
-		let incident: Vec<(RoomId, RoomId)> = connections.iter().map(|(c, _)| *c).filter(|(a, b)| *a == room || *b == room).collect();
-		let mut prerequisites: Vec<Vec<UnknownId>> = Vec::new();
-		if room != first {
-			prerequisites.push(incident.iter().map(|(a, b)| links(if *a == room { *b } else { *a })).collect());
-		}
-		prerequisites.extend(incident.iter().filter_map(|c| approach_unknown(*c)).map(|u| vec![u]));
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Links(room), priority: priorities[room], scope: rooms_scope(&[room]), prerequisites });
+	for (room, priority) in priorities.iter().enumerate() {
+		let neighbours: Vec<RoomId> = connections.iter().filter_map(|((a, b), _)| if *a == room { Some(*b) } else if *b == room { Some(*a) } else { None }).collect();
+		let prerequisites = if room == first { Vec::new() } else { vec![neighbours.iter().map(|n| links(*n)).collect()] };
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Links(room), priority: *priority, scope: rooms_scope(&[room]), prerequisites });
 	}
-	for (connection, _) in &connections {
-		let mut prerequisites = vec![vec![links(connection.0)], vec![links(connection.1)]];
-		prerequisites.extend(approach_unknown(*connection).map(|u| vec![u]));
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Route(*connection), priority: connection_priority(state, *connection), scope: rooms_scope(&[connection.0, connection.1]), prerequisites });
-	}
-	let space_prerequisites = (base..base + rooms + connections.len()).map(|u| vec![u]).collect();
-	outcome.unknowns.push(Unknown { kind: UnknownKind::Space, priority: 0.0, scope: Scope::World, prerequisites: space_prerequisites });
+	let top = priorities.iter().copied().fold(0.0, f32::max);
+	outcome.unknowns.push(Unknown { kind: UnknownKind::Forms(depth), priority: top, scope: Scope::World, prerequisites: Vec::new() });
 	outcome
+}
+
+/// A level's forms, and a split unknown for each of its nodes. A design room's split waits for
+/// its own and its neighbours' links, which freeze its connections' directions.
+fn forms_of(level: i32, forms: &[(NodeId, margen_rsp_generation::RspSplitForm)], priority: f32, state: &MargenState) -> MargenOutcome {
+	let statements = &state.statements;
+	let mut outcome = Outcome::default();
+	outcome.statements.push(known(Known::Forms { level, forms: forms.to_vec() }, priority, Scope::World));
+	let all = nodes(statements);
+	let parents = parents(statements);
+	let design = levels(statements, 0).remove(0).graph;
+	let links = |n: NodeId| state.unknowns.iter().position(|u| u.kind == UnknownKind::Links(n));
+	for (node, _) in forms {
+		let rsp = all.iter().find(|n| n.id.0 as usize == *node).unwrap();
+		let mut prerequisites: Vec<Vec<UnknownId>> = Vec::new();
+		if rsp.parent.is_none() {
+			prerequisites.extend(links(*node).map(|u| vec![u]));
+			for c in &design.constraints {
+				let (a, b) = (c.reference.0 as usize, c.subject.0 as usize);
+				let other = if a == *node { b } else if b == *node { a } else { continue };
+				prerequisites.extend(links(other).map(|u| vec![u]));
+			}
+		}
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Split(*node), priority: rsp.priority, scope: Scope::Nodes(ancestry(&parents, *node)), prerequisites });
+	}
+	outcome
+}
+
+/// A split's children (RSP's priority rule: a child carrying one of the parent's connections
+/// keeps its priority, the others take the off-route share) and the split. The split that
+/// completes its level posts what follows: the next level's forms, or, below the last level,
+/// the leaves' unknowns.
+fn split_of(parent: NodeId, split: &margen_rsp_generation::RspGraphSplit, priority: f32, state: &MargenState, context: &Context) -> MargenOutcome {
+	let statements = &state.statements;
+	let all = nodes(statements);
+	let node = *all.iter().find(|n| n.id.0 as usize == parent).unwrap();
+	let off_route = clamp_off_route_priority(context.config.subdivision.off_route_priority);
+	let carriers: Vec<RspNodeId> = split.exit_children.values().copied().collect();
+	let mut outcome = Outcome::default();
+	for (k, child) in split.children.iter().enumerate() {
+		let on_route = carriers.contains(child) || (carriers.is_empty() && k == 0);
+		let child_priority = if on_route { node.priority } else { node.priority * off_route };
+		let rsp = RspNode { id: *child, level: node.level - 1, parent: Some(node.id), priority: child_priority };
+		outcome.statements.push(known(Known::Node(rsp), child_priority, Scope::Nodes(vec![child.0 as usize, parent])));
+	}
+	outcome.statements.push(known(Known::Split { parent, split: split.clone() }, priority, Scope::Nodes(vec![parent])));
+	let split_done = |n: NodeId| n == parent || statements.iter().any(|s| s.status == Status::Active && matches!(&s.requirement, StatementKind::Known(Known::Split { parent: p, .. }) if *p == n));
+	let level: Vec<&RspNode> = all.iter().filter(|n| n.level == node.level).collect();
+	if !level.iter().all(|n| split_done(n.id.0 as usize)) {
+		return outcome;
+	}
+	if node.level > 1 {
+		let children: Vec<f32> = outcome.statements.iter().filter_map(|s| match &s.requirement {
+			StatementKind::Known(Known::Node(n)) => Some(n.priority),
+			_ => None,
+		}).collect();
+		let top = all.iter().filter(|n| n.level == node.level - 1).map(|n| n.priority).chain(children).fold(0.0, f32::max);
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Forms(node.level - 1), priority: top, scope: Scope::World, prerequisites: Vec::new() });
+	} else {
+		let statements: Vec<MargenStatement> = statements.iter().chain(&outcome.statements).cloned().collect();
+		outcome.unknowns = leaf_unknowns(&statements, state, state.unknowns.len());
+	}
+	outcome
+}
+
+/// A leaf edge (lower id first) and the design connection it carries, if any.
+type LeafEdge = ((NodeId, NodeId), Option<(RoomId, RoomId)>);
+
+/// The leaves' unknowns, once every level is split (`statements` includes the decision being
+/// converted; the first new unknown gets id `base`):
+/// - each leaf's links: the highest-priority leaf first, every other after a neighbour's links
+///   and the approach unknowns of the design connections its edges carry;
+/// - each leaf edge's route, after both leaves' links and the approach of the connection it
+///   carries, at that connection's priority (an edge carrying none: its leaves' lower priority);
+/// - the space, after all of them.
+///
+/// Without a depth, the leaves are the design rooms and the edges their connections.
+fn leaf_unknowns(statements: &[MargenStatement], state: &MargenState, base: UnknownId) -> Vec<Unknown<UnknownKind>> {
+	let depth = depth(statements);
+	let levels = levels(statements, depth);
+	let (design, leaf) = (&levels[0].graph, &levels[depth].graph);
+	let parents = parents(statements);
+	let leaves: Vec<&RspNode> = leaf.nodes.values().collect();
+	let index: std::collections::BTreeMap<NodeId, usize> = leaves.iter().enumerate().map(|(k, n)| (n.id.0 as usize, k)).collect();
+	let approach_unknown = |connection: (RoomId, RoomId)| state.unknowns.iter().position(|u| u.kind == UnknownKind::Approach(connection));
+	let edges: Vec<LeafEdge> = leaf
+		.constraints
+		.iter()
+		.enumerate()
+		.map(|(i, c)| (pair(c.reference.0 as usize, c.subject.0 as usize), design.constraints.get(i).map(|d| pair(d.reference.0 as usize, d.subject.0 as usize))))
+		.collect();
+	let first = leaves.iter().max_by(|a, b| a.priority.total_cmp(&b.priority).then(b.id.cmp(&a.id))).map(|n| n.id.0 as usize);
+	let mut unknowns = Vec::new();
+	for node in &leaves {
+		let id = node.id.0 as usize;
+		let incident: Vec<&LeafEdge> = edges.iter().filter(|((a, b), _)| *a == id || *b == id).collect();
+		let mut prerequisites: Vec<Vec<UnknownId>> = Vec::new();
+		if Some(id) != first {
+			prerequisites.push(incident.iter().map(|((a, b), _)| base + index[if *a == id { b } else { a }]).collect());
+		}
+		prerequisites.extend(incident.iter().filter_map(|(_, carried)| carried.and_then(approach_unknown)).map(|u| vec![u]));
+		unknowns.push(Unknown { kind: UnknownKind::Links(id), priority: node.priority, scope: Scope::Nodes(ancestry(&parents, id)), prerequisites });
+	}
+	for ((a, b), carried) in &edges {
+		let mut prerequisites = vec![vec![base + index[a]], vec![base + index[b]]];
+		prerequisites.extend(carried.and_then(approach_unknown).map(|u| vec![u]));
+		let priority = match carried {
+			Some(c) => connection_priority(state, *c),
+			None => leaf.nodes[&RspNodeId(*a as u32)].priority.min(leaf.nodes[&RspNodeId(*b as u32)].priority),
+		};
+		let mut scope = ancestry(&parents, *a);
+		scope.extend(ancestry(&parents, *b));
+		unknowns.push(Unknown { kind: UnknownKind::Route((*a, *b)), priority, scope: Scope::Nodes(scope), prerequisites });
+	}
+	let count = unknowns.len();
+	unknowns.push(Unknown { kind: UnknownKind::Space, priority: 0.0, scope: Scope::World, prerequisites: (base..base + count).map(|u| vec![u]).collect() });
+	unknowns
 }
 
 /// A route's waypoint nodes and their positions, its legs, the corridor atoms along them, the
@@ -166,10 +284,11 @@ fn space(outline: &margen_rsp::RspRegion, points: &[margen_rsp::RspPoint], state
 		outcome.statements.push(known(Known::SpaceAtom(*point), 0.0, Scope::World));
 	}
 	let nodes = nodes(&state.statements);
+	let finals = final_nodes(&state.statements);
 	let atoms = atom_sites(&state.statements).len() + points.len();
 	for atom in 0..atoms {
-		let (priority, scope) = match nodes.get(atom) {
-			Some(node) => (node.priority, Scope::Nodes(vec![atom])),
+		let (priority, scope) = match finals.get(atom) {
+			Some(node) => (nodes.iter().find(|n| n.id.0 as usize == *node).map_or(0.0, |n| n.priority), Scope::Nodes(vec![*node])),
 			None => (0.0, Scope::World),
 		};
 		outcome.unknowns.push(Unknown { kind: UnknownKind::Region(atom), priority, scope, prerequisites: Vec::new() });
