@@ -31,7 +31,7 @@ Brainstorm, design and document a target flow for RSP generation, beside the cur
 
 ## Open questions
 
-- Which intermediate models should exist? Candidates include a topology-only graph with intended directions, a coarse sidedness arrangement before exact shapes, and space allocation before footprints.
+- Which intermediate models should exist? Candidates include a topology-only graph with intended directions, a coarse sidedness arrangement before exact shapes, and room and connection kinds decided before footprints.
 - Where does the space between nodes ([task 0003](0003-rsp-modular-space-between-nodes.md)) sit?
 - Which stage introduces absolute scale, and which introduces room size?
 - Does intent live in the graph or in the geometry at each stage?

@@ -1,6 +1,6 @@
 # RSP generation flow
 
-RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Design input through articulation and a baseline realization are built, including priority and yield; space allocation, sizing and footprints are designed but not yet built.
+RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Design input through articulation and a baseline realization are built, including priority and yield; room and connection kinds, sizing and footprints are designed but not yet built.
 
 Detail on each built stage lives in [rsp.md](rsp.md). The direction for everything after distance resolution (ownership, features, junctions and output) is in [rsp-realization.md](rsp-realization.md). The flow was agreed in [task 0004](../tasks/0004-rsp-target-flow.md) and replaced the [previous flow](#previous-flow-removed).
 
@@ -35,7 +35,7 @@ Graph subdivision, separations, distance resolution and yield are **interleaved*
 | 7 | Ownership: atoms (default) or line-cut claims | **Atoms:** the world divided into convex atoms grown from the hierarchy, each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open. **Claims:** nested convex claims cut by separation lines within distance resolution's gaps. Both in the `RspClaims` shape ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | Atoms: bounded (seeding and filling, from the generation dice); claims: — | Built (`derive_atoms`, [rsp.md](rsp.md#atoms); `derive_claims`, [rsp.md](rsp.md#claims)) |
 | 8 | Junction topology | Per level: junctions where two owners (claims, or the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
 | 9 | Articulation | Per side: roles and capabilities; per junction of every level: case, owner and articulation, chosen top-down; final level: forms (walls, posts, lintels, cover forms) and contracts (floors, openings) ([rsp-realization.md](rsp-realization.md#articulation)) | What happens where owners meet | — (choices are deterministic until alternatives exist) | Built, baseline only (`articulate`, [rsp.md](rsp.md#articulation-baseline)) |
-| 10 | Space allocation | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
+| 10 | Room and connection kinds | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
 | 11 | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
 | 12 | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
 | 13 | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
@@ -94,7 +94,7 @@ Entry point: `margen_generate_rsp_graph` runs design input through yield (`gener
 
 Each is a later task.
 
-1. **Space allocation and sizing** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
+1. **Room and connection kinds, and sizing** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
 2. **Footprints:** constructive fit at a fixed scale.
 3. **Realization:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
 
@@ -118,5 +118,5 @@ Why it was replaced ([journal review](journal/2026-12-06-rsp-guideline-review.md
 | 1 seed cell | One kind of design input |
 | 2 cell subdivision | Graph subdivision, separations and distance resolution; ownership derives the polygons (atoms, or line-cut claims) |
 | 3 metric layout, 4 re-centring | Distance resolution, then absolute scale. No relaxation, clamp, clearance scale-up or re-centring |
-| 5 floor-plan fit | To become space allocation (including composites), sizing (radii no longer in subdivision) and footprints (constructive fit at a fixed scale) |
+| 5 floor-plan fit | To become room and connection kinds (including composites), sizing (radii no longer in subdivision) and footprints (constructive fit at a fixed scale) |
 | 6–8 skinning, C ABI | Graph ABI replaced (`margen_generate_rsp_graph`); skinning replaced by realization, and its crate removed (last at `9ccd9a7`) |

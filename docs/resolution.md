@@ -36,7 +36,7 @@ It is its own crate, `margen_resolution`, with no margen types, so other layers 
 **Invariants:**
 - **Add-only:** statements and unknowns are never removed or changed, except a statement's status. Dropping a statement drops its descendants with it ("its parent [p] was dropped"). There is no backing up.
 - **Solvers are independent:** they share domain functions (geometry, and requirements as their own checks), never each other. The solver table is where integration is stated, in one place.
-- **Unknowns are only questions:** whether a requirement holds is not an unknown. A conflict is the exceptional case, handled as requirements enter (and by solvers' own fallbacks, such as placement's).
+- **Unknowns are only questions:** whether a requirement holds is not an unknown. A conflict is the exceptional case, handled as requirements enter (and by solvers' own fallbacks, such as the links solver's).
 - **Bounded:** a run stops after `max_decisions`, so a conversion that keeps posting unknowns can't loop forever.
 - **Failure is reported state:** no applicable solver, a solver that fails, a stall (open unknowns but none ready) and the bound all end the run with a `Failure` and the state so far, never a panic or a hang.
 

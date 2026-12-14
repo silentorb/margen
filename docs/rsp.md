@@ -196,7 +196,9 @@ Ownership's default, in `atoms.rs`: **the world divided into small convex atoms 
 3. **Fill:** Poisson-disk sampling (Bridson) outward from the rooms. The spacing at a spot is 6 m near rooms and 35 % larger per level the spot's owner sits above the rooms' parents, so space owned high up has coarser atoms.
 4. **Relaxation:** two Lloyd rounds, enough to remove sharp corners without evening the atoms into a grid. Cells are Voronoi cells clipped to the world, each edge tagged with the neighbour it separates (`RspEdgeSource::Atom(wall)`) or the world edge it lies on, so junctions are found from provenance.
 5. **Passages,** one per final connection (`RspPassage`): the widest wall the two rooms' clusters share, if at least the door span (3.2 m: a 2.4 m opening plus wall); otherwise a **route**, the cheapest chain of unowned atoms from one cluster to the other that crosses only door-wide walls and stays near the straight line (`RspClaimOwner::Route { connection }`). No route is a reported failure (`NoPassage`).
-6. **Owned space:** every other atom belongs to the lowest common ancestor of the two nearest rooms, the split whose spacing stretched it open (`RspClaimOwner::Gap { split }`), or to the design between design nodes (`RspClaimOwner::Design`). It is mass until space allocation.
+6. **Owned space:** every other atom belongs to the lowest common ancestor of the two nearest rooms, the split whose spacing stretched it open (`RspClaimOwner::Gap { split }`), or to the design between design nodes (`RspClaimOwner::Design`). It is mass until the room and connection kinds stage.
+
+**Shared pieces:** `atom_cell(world, sites, i)` (one site's Voronoi cell, edges tagged) and `atom_walls(cells, sites)` (the walls between them, retagging each cell's edges with wall indices) are the cell and wall steps of `derive_atoms`, public so other layouts that decide atoms their own way write the same model. The [requirements prototype](requirements-prototype.md) uses them.
 
 **Model:** the claims shape, `RspClaims`, with one `RspClaim` per atom (index = atom) and `atoms: Some(RspAtomLayout { sites, edges, passages, door_span })`; `RspAtomEdge { atoms, origin, direction }` is the wall between two atoms, on their bisector. **Levels:** every level's tiling is the same atoms with owners mapped up the hierarchy (`level_tiling`, `LevelOwners`): a room's atoms belong to its ancestor on that level; owned space and routes are their own owners once their split has happened, and part of the split's ancestor before.
 
@@ -216,7 +218,7 @@ Ownership's default, in `atoms.rs`: **the world divided into small convex atoms 
 | Connections through a shared wall / a route | 1 784 / 216 | 5 060 / 715 | 14 341 / 2 134 |
 | Route length in atoms (median / p90 / max) | 4 / 7 / 9 | 4 / 19 / 33 | 5 / 24 / 105 |
 
-The articulation sweep (seeds 0–49, both designs, depths 0–5) passes every validator; every opening is the full 2.4 m (line-cut claims narrow some to 0.8 m). Owned space grows with depth, because deep layouts stretch the most: it is solid until space allocation fills it, and the gap is the lever on how much there is.
+The articulation sweep (seeds 0–49, both designs, depths 0–5) passes every validator; every opening is the full 2.4 m (line-cut claims narrow some to 0.8 m). Owned space grows with depth, because deep layouts stretch the most: it is solid until the room and connection kinds stage fills it, and the gap is the lever on how much there is.
 
 **Randomness:** bounded: ring turns for rooms without connections, and the fill, from the generation dice after subdivision.
 
@@ -280,7 +282,7 @@ After ownership, in `junctions.rs`: **where owners meet**. It is the topology ha
 In `margen_rsp_realization`, after junctions: **what happens where owners meet**. It builds the mechanism designed in [rsp-realization.md](rsp-realization.md#articulation), with baseline articulations only.
 
 **Steps** (`articulate`):
-1. **Declare** (`declare_baseline`): before space allocation, node claims present space, gap claims (poché) mass, and the outside outside. Every side accepts any wall thickness (`RspAccept::Any`) and supports only the baseline.
+1. **Declare** (`declare_baseline`): before the room and connection kinds stage, node claims present space, gap claims (poché) mass, and the outside outside. Every side accepts any wall thickness (`RspAccept::Any`) and supports only the baseline.
 2. **Choose, top-down** (`choose_articulations`), for every junction of every level:
    - its case (`junction_case`) from the two roles and whether that level's graph joins them;
    - its owner from provenance: the split whose line it lies on, or the root for design lines and world edges;

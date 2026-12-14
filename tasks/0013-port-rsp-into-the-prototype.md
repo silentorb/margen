@@ -1,0 +1,48 @@
+---
+id: 13
+title: Port RSP's flow into the requirements prototype as decisions, then back to RSP
+status: in-progress
+area: requirements-prototype
+created: 2026-12-14
+related:
+  - docs/requirements-prototype.md
+  - docs/resolution.md
+  - docs/rsp-flow.md
+  - docs/journal/2026-12-14-rsp-into-the-prototype-brainstorm.md
+  - docs/journal/2026-12-13-requirements-nodes-not-discs-brainstorm.md
+---
+
+## Goal
+
+RSP's layout runs as decisions in the [resolution system](../docs/resolution.md): graph subdivision, separations, distances, sizing and added nodes become unknowns and requirements, not fixed stages. The flow is refined in the requirements prototype, where every feature can be a decision, and then ported back to RSP.
+
+## Context
+
+Porting the prototype's prioritized unknowns into RSP's layout one stage at a time failed: a partial conversion fights the fixed stages around it ([journal](../docs/journal/2026-12-14-rsp-into-the-prototype-brainstorm.md)). The prototype had also drifted from RSP, re-solving problems RSP already solves. So RSP's features come into the prototype instead, each as decisions, taking RSP's solution wherever RSP has one, on margen's own structures.
+
+## Constraints
+
+- Reuse margen's structures and functions; don't copy them ([port RSP into the prototype](../docs/journal/2026-12-14-rsp-into-the-prototype-brainstorm.md#reusing-margen)).
+- Nodes have no size; minimum distances are requirements and final distances unknowns ([nodes, not discs](../docs/journal/2026-12-13-requirements-nodes-not-discs-brainstorm.md)).
+- Waypoints and added nodes are regular nodes; their role comes from context.
+- Constructive steps; trial and error only as inventoried provisional methods ([fallbacks.md](../docs/fallbacks.md)).
+
+## Port order
+
+1. **Nodes instead of discs** — done 2026-12-14: worlds are `RspGraphHistory`, `RspPlacement` and `RspClaims`; essential minimum distances; links decided by the forces rule; Voronoi atoms from RSP's atom code; RSP's later stages run on prototype worlds.
+2. The hierarchy: graph subdivision's patterns, frozen directions, priority inheritance.
+3. Separations, added as requirements by each split's decision.
+4. Tolerance by priority.
+5. The forces rule over the hierarchy (distance resolution's closed form, where it applies).
+6. Added nodes: angle resolution (paths that bend round what a straight leg can't pass), long connections, leftover space.
+
+Then the port back: RSP's layout stages give way to the decisions.
+
+## Done when
+
+- The prototype generates hierarchical worlds by decisions alone, through every RSP feature above, and RSP's later stages run on them.
+- RSP's layout is the decision flow, with yield gone.
+
+## Notes
+
+- 2026-12-14: One atom per node means a node can't hold legs at narrow angles (their doors and corridor atoms cut into each other), so a loop with a narrow corner can't close with straight legs. Added path nodes (step 6) are what bend them.

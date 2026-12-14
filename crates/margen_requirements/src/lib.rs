@@ -2,9 +2,10 @@
 //! [`resolution`] system: a problem of requirements and unknowns, decided by a table of
 //! independent solvers whose decisions become new knowns and unknowns in one add-only store.
 //!
-//! Rooms are discs; connections are corridors between their edges, straight or winding through
-//! waypoints. Essential requirements always hold; definition requirements give way by priority,
-//! and every drop is reported. The [`ladder`] records the design steps from one room upward,
+//! A world is margen's own structures: a graph of nodes (rooms, and the waypoint nodes winding
+//! routes pass through) kept a minimum distance apart, their placement, and atom claims RSP's
+//! later stages read. Essential requirements always hold; definition requirements give way by
+//! priority, and every drop is reported. The [`ladder`] records the design steps from one room upward,
 //! each adding one design goal. See `docs/requirements-prototype.md` and `docs/resolution.md`.
 
 pub mod atoms;
@@ -15,7 +16,6 @@ pub mod generate;
 pub mod ladder;
 pub mod model;
 pub mod placement;
-pub mod power;
 pub use margen_resolution as resolution;
 pub mod route;
 pub mod solvers;

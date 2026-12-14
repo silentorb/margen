@@ -1,9 +1,9 @@
 //! Margen's unknowns: what resolution decides, and which statements matter to each.
 
-use crate::model::{Node, NodeKind, RoomId};
-use margen_resolution::{NodeId, Statement, Unknown};
+use crate::model::{RequirementKind, RoomId, World};
 use crate::statements::{Known, StatementKind};
-use crate::model::RequirementKind;
+use margen_resolution::{Statement, Unknown};
+use margen_rsp_generation::RspClaimOwner;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnknownKind {
@@ -11,14 +11,15 @@ pub enum UnknownKind {
 	Topology,
 	/// A connection's arrival angle and winding side.
 	Approach((RoomId, RoomId)),
-	/// A room's disc: radius and centre.
-	Disc(RoomId),
-	/// A connection's route: waypoints, legs and door edges.
+	/// A room's links to its placed neighbours: the orientation and distance of each, which
+	/// place it.
+	Links(RoomId),
+	/// A connection's route: waypoint nodes, legs, corridor atoms and door edges.
 	Route((RoomId, RoomId)),
-	/// The world outline and the space between the other nodes.
+	/// The world outline and the space between the nodes and corridors.
 	Space,
-	/// An atom's region.
-	Region(NodeId),
+	/// An atom's region (by atom index: nodes, then corridor atoms, then space atoms).
+	Region(usize),
 }
 
 /// Whether a statement's kind matters to an unknown (scope and status are checked by the
@@ -28,36 +29,39 @@ pub fn relevant(unknown: &Unknown<UnknownKind>, statement: &Statement<StatementK
 	match (unknown.kind, &statement.requirement) {
 		(UnknownKind::Topology, StatementKind::Requirement(_)) => true,
 		(UnknownKind::Approach(_), StatementKind::Requirement(Approach { .. })) => true,
-		(UnknownKind::Disc(_), StatementKind::Requirement(SizeRange { .. } | Direction { .. } | DistanceRange { .. } | Approach { .. })) => true,
-		(UnknownKind::Disc(_) | UnknownKind::Route(_), StatementKind::Known(Known::Connection(_) | Known::Approach { .. })) => true,
-		(UnknownKind::Space, StatementKind::Known(Known::Site { .. } | Known::Door { .. })) => true,
+		(UnknownKind::Links(_), StatementKind::Requirement(Direction { .. } | MinimumDistance { .. } | Approach { .. })) => true,
+		(UnknownKind::Links(_) | UnknownKind::Route(_), StatementKind::Known(Known::Connection(_) | Known::Approach { .. })) => true,
+		(UnknownKind::Space, StatementKind::Known(Known::Position { .. } | Known::CorridorAtom { .. } | Known::Door { .. })) => true,
 		_ => false,
 	}
 }
 
-/// An unknown in words. Atoms are named by what they belong to, from the world's nodes.
-pub fn describe_unknown(nodes: &[Node], kind: &UnknownKind) -> String {
+/// An unknown in words. Atoms are named by their owner in the finished world.
+pub fn describe_unknown(world: &World, kind: &UnknownKind) -> String {
 	match kind {
 		UnknownKind::Topology => "topology".into(),
 		UnknownKind::Approach((a, b)) => format!("approach {a}–{b}"),
-		UnknownKind::Disc(r) => format!("disc of room {r}"),
+		UnknownKind::Links(r) => format!("links of room {r}"),
 		UnknownKind::Route((a, b)) => format!("route {a}–{b}"),
 		UnknownKind::Space => "space".into(),
-		UnknownKind::Region(n) => format!("region of {}", atom_name(nodes, *n)),
+		UnknownKind::Region(atom) => format!("region of {}", atom_name(world, *atom)),
 	}
 }
 
-fn atom_name(nodes: &[Node], node: NodeId) -> String {
-	let parent = |n: &Node| n.parent.and_then(|p| nodes.get(p)).map(|p| p.kind);
-	match nodes.get(node) {
-		Some(Node { kind: NodeKind::Room(r), .. }) => format!("room {r}"),
-		Some(Node { kind: NodeKind::Waypoint((a, b), k), .. }) => format!("waypoint {a}–{b} #{k}"),
-		Some(n @ Node { kind: NodeKind::Atom, .. }) => match parent(n) {
-			Some(NodeKind::Pathway((a, b), leg)) => format!("corridor atom {a}–{b} leg {leg}"),
-			Some(NodeKind::Space) => "space atom".into(),
-			_ => format!("atom {node}"),
+fn atom_name(world: &World, atom: usize) -> String {
+	match world.claims.claims.get(atom).map(|c| c.owner) {
+		Some(RspClaimOwner::Node(id)) if (id.0 as usize) < world.rooms => format!("room {}", id.0),
+		Some(RspClaimOwner::Node(id)) => match world.connections.iter().find(|c| c.waypoints.contains(&id)) {
+			Some(c) => format!("waypoint node {} of {}–{}", id.0, c.rooms.0, c.rooms.1),
+			None => format!("node {}", id.0),
 		},
-		_ => format!("node {node}"),
+		Some(RspClaimOwner::Route { connection: leg }) => {
+			let graph = world.graph();
+			let c = graph.constraints[leg];
+			format!("corridor atom of leg {}–{}", c.reference.0, c.subject.0)
+		}
+		Some(RspClaimOwner::Design) => "space atom".into(),
+		_ => format!("atom {atom}"),
 	}
 }
 
@@ -66,10 +70,10 @@ pub fn unknowns_key() -> Vec<(String, String)> {
 	[
 		("topology", "How many rooms are there, and which connections join them so every room is reachable? Asked first: every requirement is in force (or dropped by a conflict) by then."),
 		("approach *a*–*b*", "At what angle does the a–b path arrive at room b, and which way does it wind round b? Asked for a connection with an approach requirement."),
-		("disc of room *r*", "How large is room r, and where is it? The highest-priority room is asked first; every other room waits for a neighbour's disc and its connections' approaches."),
-		("route *a*–*b*", "Which way does the a–b connection run: through which waypoints, corridor atoms and door edges? Waits for both rooms' discs and the connection's approach."),
-		("space", "Where is the world's edge, and what fills the space between rooms and passages? Waits for every disc and route."),
-		("region of *atom*", "What shape is this atom's cell in the tiling? Asked by the space decision for every atom: a room, a waypoint, a corridor atom of a connection's leg, or a space atom."),
+		("links of room *r*", "In which direction and how far is room r from each placed neighbour? That places it. The highest-priority room is asked first (and sits at the origin); every other room waits for a neighbour's links and its connections' approaches."),
+		("route *a*–*b*", "Which way does the a–b connection run: through which waypoint nodes, and with which legs, corridor atoms and door edges? Waits for both rooms' links and the connection's approach."),
+		("space", "Where is the world's edge, and what fills the space between nodes and corridors? Waits for every room's links and every route."),
+		("region of *atom*", "What shape is this atom's cell in the tiling? Asked by the space decision for every atom: a room, a waypoint node, a corridor atom of a leg, or a space atom."),
 	]
 	.into_iter()
 	.map(|(a, b)| (a.to_string(), b.to_string()))

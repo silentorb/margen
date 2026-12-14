@@ -26,7 +26,7 @@ mod scale;
 mod separations;
 
 pub use atoms::{
-	atom_wall_lengths, derive_atoms, validate_atoms, RspAtomConfig, RspAtomEdge, RspAtomLayout, RspAtomsError,
+	atom_cell, atom_wall_lengths, atom_walls, derive_atoms, validate_atoms, RspAtomConfig, RspAtomEdge, RspAtomLayout, RspAtomsError,
 	RspPassage,
 };
 pub use claims::{

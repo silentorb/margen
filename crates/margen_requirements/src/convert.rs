@@ -1,11 +1,13 @@
 //! Conversion: turns each decision into new statements (knowns, and localized requirements),
 //! new unknowns and drops. Kept apart from the solvers, which only decide.
 
-use crate::atoms::DiscRef;
-use crate::model::{pair, requirement_connections, requirement_rooms, Node, NodeKind, RequirementKind, RoomId};
+use margen_rsp::{RspNode, RspNodeId};
+
+use crate::atoms::SiteRef;
+use crate::model::{pair, requirement_connections, requirement_rooms, RequirementKind, RoomId};
 use margen_resolution::{capped_priority, NodeId, Origin, Outcome, Scope, State, Statement, StatementId, Status, Unknown, UnknownId};
 use crate::solvers::{Context, Decision};
-use crate::statements::{nodes, room_node, sites, view, Known, StatementKind};
+use crate::statements::{atom_sites, corridor_atoms, legs, nodes, room_node, view, AtomRef, Known, StatementKind};
 use crate::unknowns::UnknownKind;
 
 type MargenState = State<StatementKind, UnknownKind>;
@@ -37,14 +39,21 @@ pub fn convert(id: UnknownId, decision: &Decision, state: &MargenState, _context
 			let approach = Known::Approach { connection: *connection, to: *to, angle: *angle, side: *side };
 			Outcome { statements: vec![statement(StatementKind::Known(approach), own_priority, source, rooms_scope(&[connection.0, connection.1]))], ..Outcome::default() }
 		}
-		Decision::Disc { room, disc, dropped } => {
+		Decision::Links { room, position, links, dropped } => {
 			let node = room_node(*room);
-			let site = crate::model::Site { center: disc.center, radius: disc.radius };
-			Outcome { statements: vec![known(Known::Site { node, site }, own_priority, Scope::Nodes(vec![node]))], dropped: dropped.clone(), ..Outcome::default() }
+			let mut statements = vec![known(Known::Position { node, point: *position }, own_priority, Scope::Nodes(vec![node]))];
+			for link in links {
+				let link = Known::Link { from: link.from, to: *room, angle: link.angle, distance: link.distance };
+				statements.push(known(link, own_priority, Scope::Nodes(vec![node])));
+			}
+			Outcome { statements, dropped: dropped.clone(), ..Outcome::default() }
 		}
 		Decision::Route { plan } => route(plan, own_priority, state),
 		Decision::Space { outline, points } => space(outline, points, state),
-		Decision::Region { node, region } => Outcome { statements: vec![known(Known::Region { node: *node, region: region.clone() }, own_priority, Scope::Nodes(vec![*node]))], ..Outcome::default() },
+		Decision::Region { atom, region, sources } => {
+			let region = Known::Region { atom: *atom, region: region.clone(), sources: sources.clone() };
+			Outcome { statements: vec![known(region, own_priority, Scope::World)], ..Outcome::default() }
+		}
 	}
 }
 
@@ -66,16 +75,16 @@ fn in_force(state: &MargenState) -> impl Iterator<Item = (StatementId, &Requirem
 	})
 }
 
-/// The world and room nodes, every connection, and the unknowns that follow: each room's disc
-/// (the highest-priority room first, others after a placed neighbour), each connection's route
-/// (after both discs), and the space (after everything else).
+/// The room nodes, every connection, and the unknowns that follow: each room's links (the
+/// highest-priority room first, others after a placed neighbour), each connection's route (after
+/// both rooms' links), and the space (after everything else).
 fn topology(rooms: usize, defaults: &[(RoomId, RoomId)], state: &MargenState) -> MargenOutcome {
 	let view = view(&state.statements, &Default::default());
 	let mut outcome = Outcome::default();
-	outcome.statements.push(known(Known::Node(Node { kind: NodeKind::World, parent: None, atomized: false, priority: 1.0 }), 1.0, Scope::World));
 	let priorities: Vec<f32> = (0..rooms).map(|r| room_priority(state, r)).collect();
 	for (room, priority) in priorities.iter().enumerate() {
-		outcome.statements.push(known(Known::Node(Node { kind: NodeKind::Room(room), parent: Some(0), atomized: false, priority: *priority }), *priority, Scope::Nodes(vec![room_node(room)])));
+		let node = RspNode { id: RspNodeId(room as u32), level: 0, parent: None, priority: *priority };
+		outcome.statements.push(known(Known::Node(node), *priority, Scope::Nodes(vec![room_node(room)])));
 	}
 	let mut connections: Vec<((RoomId, RoomId), Option<StatementId>)> = view.connections.iter().map(|(c, source)| (*c, *source)).collect();
 	connections.extend(defaults.iter().map(|c| (*c, None)));
@@ -87,19 +96,19 @@ fn topology(rooms: usize, defaults: &[(RoomId, RoomId)], state: &MargenState) ->
 	}
 	let approach_unknown = |connection: (RoomId, RoomId)| state.unknowns.iter().position(|u| u.kind == UnknownKind::Approach(connection));
 	let base = state.unknowns.len();
-	let disc = |room: RoomId| base + room;
+	let links = |room: RoomId| base + room;
 	let first = (0..rooms).max_by(|a, b| priorities[*a].total_cmp(&priorities[*b]).then(b.cmp(a))).unwrap_or(0);
 	for room in 0..rooms {
 		let incident: Vec<(RoomId, RoomId)> = connections.iter().map(|(c, _)| *c).filter(|(a, b)| *a == room || *b == room).collect();
 		let mut prerequisites: Vec<Vec<UnknownId>> = Vec::new();
 		if room != first {
-			prerequisites.push(incident.iter().map(|(a, b)| disc(if *a == room { *b } else { *a })).collect());
+			prerequisites.push(incident.iter().map(|(a, b)| links(if *a == room { *b } else { *a })).collect());
 		}
 		prerequisites.extend(incident.iter().filter_map(|c| approach_unknown(*c)).map(|u| vec![u]));
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Disc(room), priority: priorities[room], scope: rooms_scope(&[room]), prerequisites });
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Links(room), priority: priorities[room], scope: rooms_scope(&[room]), prerequisites });
 	}
 	for (connection, _) in &connections {
-		let mut prerequisites = vec![vec![disc(connection.0)], vec![disc(connection.1)]];
+		let mut prerequisites = vec![vec![links(connection.0)], vec![links(connection.1)]];
 		prerequisites.extend(approach_unknown(*connection).map(|u| vec![u]));
 		outcome.unknowns.push(Unknown { kind: UnknownKind::Route(*connection), priority: connection_priority(state, *connection), scope: rooms_scope(&[connection.0, connection.1]), prerequisites });
 	}
@@ -108,66 +117,62 @@ fn topology(rooms: usize, defaults: &[(RoomId, RoomId)], state: &MargenState) ->
 	outcome
 }
 
-/// A route's waypoint nodes, a pathway node per leg with a gap and its corridor atoms, the
+/// A route's waypoint nodes and their positions, its legs, the corridor atoms along them, the
 /// locked door edges, and the passage.
 fn route(plan: &crate::atoms::PassagePlan, priority: f32, state: &MargenState) -> MargenOutcome {
 	let (a, b) = plan.rooms;
 	let mut outcome = Outcome::default();
-	let mut next_node = nodes(&state.statements).len();
-	let mut node = |outcome: &mut MargenOutcome, kind: NodeKind, parent: NodeId, site: Option<crate::model::Site>| {
-		let id = next_node;
-		next_node += 1;
-		outcome.statements.push(known(Known::Node(Node { kind, parent: Some(parent), atomized: site.is_some(), priority }), priority, Scope::Nodes(vec![id])));
-		if let Some(site) = site {
-			outcome.statements.push(known(Known::Site { node: id, site }, priority, Scope::Nodes(vec![id])));
-		}
-		id
-	};
-	let waypoints: Vec<NodeId> = plan.waypoints.iter().enumerate().map(|(i, site)| node(&mut outcome, NodeKind::Waypoint((a, b), i), 0, Some(*site))).collect();
-	let mut pathways = Vec::new();
-	let mut legs: Vec<Vec<NodeId>> = Vec::new();
-	for (leg, corridor) in plan.legs.iter().enumerate() {
-		let mut chain = Vec::new();
-		if !corridor.is_empty() {
-			let pathway = node(&mut outcome, NodeKind::Pathway((a, b), leg), 0, None);
-			pathways.push(pathway);
-			for disc in corridor {
-				chain.push(node(&mut outcome, NodeKind::Atom, pathway, Some(*disc)));
-			}
-		}
-		legs.push(chain);
+	let first_node = nodes(&state.statements).len();
+	let waypoints: Vec<NodeId> = (first_node..first_node + plan.waypoints.len()).collect();
+	for (node, point) in waypoints.iter().zip(&plan.waypoints) {
+		let rsp = RspNode { id: RspNodeId(*node as u32), level: 0, parent: None, priority };
+		outcome.statements.push(known(Known::Node(rsp), priority, Scope::Nodes(vec![*node])));
+		outcome.statements.push(known(Known::Position { node: *node, point: *point }, priority, Scope::Nodes(vec![*node])));
 	}
-	let node_of = |disc: DiscRef| match disc {
-		DiscRef::Room(r) => room_node(r),
-		DiscRef::Waypoint(i) => waypoints[i],
-		DiscRef::Corridor(leg, i) => legs[leg][i],
+	let mut stops = vec![room_node(a)];
+	stops.extend(waypoints.iter().copied());
+	stops.push(room_node(b));
+	let first_leg = legs(&state.statements).len();
+	let mut corridor_base = Vec::new();
+	let mut next_corridor = corridor_atoms(&state.statements).len();
+	for (k, (pair, corridor)) in stops.windows(2).zip(&plan.legs).enumerate() {
+		outcome.statements.push(known(Known::Leg { connection: plan.rooms, from: pair[0], to: pair[1] }, priority, Scope::Nodes(vec![pair[0], pair[1]])));
+		corridor_base.push(next_corridor);
+		for point in corridor {
+			outcome.statements.push(known(Known::CorridorAtom { leg: first_leg + k, point: *point }, priority, Scope::Nodes(vec![pair[0], pair[1]])));
+			next_corridor += 1;
+		}
+	}
+	let atom_of = |site: SiteRef| match site {
+		SiteRef::Room(r) => AtomRef::Node(room_node(r)),
+		SiteRef::Waypoint(i) => AtomRef::Node(waypoints[i]),
+		SiteRef::Corridor(leg, i) => AtomRef::Corridor(corridor_base[leg] + i),
 	};
-	let first_door = crate::statements::doors(&state.statements).len();
 	for door in &plan.doors {
-		let nodes = (node_of(door.owners.0), node_of(door.owners.1));
-		outcome.statements.push(known(Known::Door { nodes, start: door.start, end: door.end }, priority, Scope::Nodes(vec![nodes.0, nodes.1])));
+		let atoms = (atom_of(door.owners.0), atom_of(door.owners.1));
+		outcome.statements.push(known(Known::Door { atoms, start: door.start, end: door.end }, priority, rooms_scope(&[a, b])));
 	}
-	let doors = (first_door..first_door + plan.doors.len()).collect();
-	outcome.statements.push(known(Known::Passage { rooms: (a, b), waypoints, pathways, doors }, priority, rooms_scope(&[a, b])));
+	let legs = (first_leg..first_leg + plan.legs.len()).collect();
+	outcome.statements.push(known(Known::Passage { rooms: (a, b), waypoints, legs }, priority, rooms_scope(&[a, b])));
 	outcome
 }
 
-/// The outline, the space node and its atoms, and a region unknown for every atom.
+/// The outline, the space atoms, and a region unknown for every atom: nodes, corridor atoms and
+/// space atoms.
 fn space(outline: &margen_rsp::RspRegion, points: &[margen_rsp::RspPoint], state: &MargenState) -> MargenOutcome {
 	let mut outcome = Outcome::default();
 	outcome.statements.push(known(Known::Outline(outline.clone()), 0.0, Scope::World));
-	let existing = nodes(&state.statements);
-	let space = existing.len();
-	outcome.statements.push(known(Known::Node(Node { kind: NodeKind::Space, parent: Some(0), atomized: false, priority: 0.0 }), 0.0, Scope::Nodes(vec![space])));
-	for (k, point) in points.iter().enumerate() {
-		let id = space + 1 + k;
-		outcome.statements.push(known(Known::Node(Node { kind: NodeKind::Atom, parent: Some(space), atomized: true, priority: 0.0 }), 0.0, Scope::Nodes(vec![id])));
-		outcome.statements.push(known(Known::Site { node: id, site: crate::model::Site { center: *point, radius: 0.0 } }, 0.0, Scope::Nodes(vec![id])));
+	for point in points {
+		outcome.statements.push(known(Known::SpaceAtom(*point), 0.0, Scope::World));
 	}
-	let mut atoms: Vec<(NodeId, f32)> = sites(&state.statements).keys().map(|n| (*n, existing[*n].priority)).collect();
-	atoms.extend((0..points.len()).map(|k| (space + 1 + k, 0.0)));
-	for (node, priority) in atoms {
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Region(node), priority, scope: Scope::Nodes(vec![node]), prerequisites: Vec::new() });
+	let nodes = nodes(&state.statements);
+	let atoms = atom_sites(&state.statements).len() + points.len();
+	for atom in 0..atoms {
+		let (priority, scope) = match nodes.get(atom) {
+			Some(node) => (node.priority, Scope::Nodes(vec![atom])),
+			None => (0.0, Scope::World),
+		};
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Region(atom), priority, scope, prerequisites: Vec::new() });
 	}
 	outcome
 }

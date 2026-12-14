@@ -103,6 +103,8 @@ version = "0.1.0"
 dependencies = [
  "margen_resolution",
  "margen_rsp",
+ "margen_rsp_generation",
+ "margen_rsp_realization",
  "mythic_dice",
 ]
 

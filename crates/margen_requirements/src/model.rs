@@ -1,6 +1,7 @@
 //! Requirements (the problem) and the world they produce.
 
-use margen_rsp::{RspPoint, RspRegion};
+use margen_rsp::{RspGraph, RspNodeId, RspPoint};
+use margen_rsp_generation::{RspClaimOwner, RspClaims, RspGraphHistory, RspPlacement};
 
 use margen_resolution::{Entered, LogEntry, Statement, Unknown};
 use crate::statements::StatementKind;
@@ -44,13 +45,12 @@ pub enum RequirementKind {
 	/// `to` lies in direction `angle` from `from` (radians, 0 = +X east, counter-clockwise), within
 	/// `tolerance`.
 	Direction { from: RoomId, to: RoomId, angle: f64, tolerance: f64 },
-	/// The room's radius, metres.
-	SizeRange { room: RoomId, min: f64, max: f64 },
-	/// The gap between the two discs' edges, metres.
-	DistanceRange { a: RoomId, b: RoomId, min: f64, max: f64 },
+	/// The two rooms are at least `min` metres apart (centre to centre): a long connection
+	/// states how long it must be.
+	MinimumDistance { a: RoomId, b: RoomId, min: f64 },
 	/// Refines `Connected(a, b)`: the angle between the direction of travel as the path enters `b`
 	/// and the vector from `a` to `b` (radians, 0 = straight, π/2 = a right angle, π = reversed).
-	/// The path winds through waypoints around `b` to arrive that way.
+	/// The path winds through waypoint nodes around `b` to arrive that way.
 	Approach { min_angle: f64, max_angle: f64 },
 }
 
@@ -74,105 +74,53 @@ pub fn is_child_kind(kind: &RequirementKind) -> bool {
 /// whether a design succeeds.
 #[derive(Clone, Debug)]
 pub struct RequirementsConfig {
-	/// Essential: the smallest radius a room may have (the player must fit).
-	pub min_radius: f64,
-	/// Essential: the smallest gap between rooms that aren't connected.
-	pub clearance: f64,
-	/// Default pattern: radius range of a room no requirement sizes.
-	pub default_radius: (f64, f64),
-	/// Default pattern: gap range of a connection no requirement measures.
-	pub default_gap: (f64, f64),
-	/// Provisional: directions tried around a placed room (over a full turn).
-	pub direction_candidates: usize,
-	/// Provisional: gaps tried within a gap range.
-	pub gap_candidates: usize,
+	/// Essential: the smallest distance between any two nodes (rooms and waypoints). A node is one
+	/// atom, so this is about an atom's width.
+	pub min_distance: f64,
 	/// Essential: the width of every door edge (a 2.4 m opening plus wall).
 	pub door_span: f64,
-	/// Proportion: connections with a gap at least this wide get a pathway node; narrower ones
-	/// a direct door between the two rooms' atoms.
-	pub pathway_min_gap: f64,
-	/// Proportion: the spacing of space atoms, and the most corridor length per pathway atom.
+	/// Provisional: directions tried around a placed room (over a full turn).
+	pub direction_candidates: usize,
+	/// Provisional: the step between the distances tried, from a link's lower bound upward.
+	pub distance_step: f64,
+	/// Provisional: how many distance steps are tried before a link is given up.
+	pub distance_steps: usize,
+	/// Proportion: the spacing of space atoms, and the most leg length per corridor atom.
 	pub atom_spacing: f64,
 	/// Lloyd rounds relaxing the space atoms.
 	pub relax_rounds: usize,
-	/// The world outline's margin around every room and pathway disc.
+	/// The world outline's margin around every node.
 	pub world_margin: f64,
-	/// Proportion: the radius of a waypoint's disc on a winding route.
-	pub waypoint_radius: f64,
-	/// Proportion: the gap between a room's edge and the waypoint discs winding around it.
+	/// Proportion: how much farther than the minimum distance the waypoints winding round a room
+	/// orbit it.
 	pub waypoint_orbit_gap: f64,
 }
 
 impl Default for RequirementsConfig {
 	fn default() -> Self {
 		Self {
-			min_radius: 2.0,
-			clearance: 1.0,
-			default_radius: (2.5, 8.0),
-			default_gap: (0.0, 10.0),
-			direction_candidates: 72,
-			gap_candidates: 8,
+			min_distance: 6.0,
 			door_span: 3.2,
-			pathway_min_gap: 2.0,
+			direction_candidates: 72,
+			distance_step: 0.5,
+			distance_steps: 80,
 			atom_spacing: 6.0,
 			relax_rounds: 2,
-			world_margin: 3.0,
-			waypoint_radius: 2.0,
+			world_margin: 6.0,
 			waypoint_orbit_gap: 3.0,
 		}
 	}
 }
 
-/// A room: a disc.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Room {
-	pub center: RspPoint,
-	pub radius: f64,
-}
-
-/// Index of a node in [`World::nodes`].
-pub type NodeId = usize;
-
-/// The hierarchy. The conceptual level (rooms, pathways, space) is what a player thinks in; the
-/// atom level is the precise graph. A room is one atom (it is its own endpoint); pathways and
-/// space have atom children.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum NodeKind {
-	World,
-	Room(RoomId),
-	/// A leg of a connection (its index along the route) with a gap: a corridor a player would
-	/// recognise.
-	Pathway((RoomId, RoomId), usize),
-	/// A bend of a winding connection (its index along the route): a conceptual node, one atom.
-	Waypoint((RoomId, RoomId), usize),
-	/// Space between the non-space nodes, owned by the lowest common ancestor of its two nearest
-	/// rooms (the world, while the hierarchy is flat).
-	Space,
-	Atom,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Node {
-	pub kind: NodeKind,
-	pub parent: Option<NodeId>,
-	/// Locked once the node becomes an atom: it can have no children.
-	pub atomized: bool,
-	pub priority: f32,
-}
-
-/// A weighted point of the power diagram: a disc (a point when `radius` is 0).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Site {
-	pub center: RspPoint,
-	pub radius: f64,
-}
-
-/// One convex atom: its endpoint node, its site, and its region.
+/// A connection as the world realizes it: its rooms (lower id first), the waypoint nodes its
+/// route winds through, and its legs (constraints of the graph, from the first room to the
+/// second).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Atom {
-	pub node: NodeId,
-	pub site: Site,
-	pub region: RspRegion,
+pub struct Connection {
+	pub rooms: (RoomId, RoomId),
+	pub waypoints: Vec<RspNodeId>,
+	/// Indices into the graph's constraints.
+	pub legs: Vec<usize>,
 }
 
 /// A locked door edge between two atoms, at least a door span wide.
@@ -183,27 +131,6 @@ pub struct Door {
 	pub end: RspPoint,
 }
 
-/// A bend of a winding connection: a disc on the route.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Waypoint {
-	pub connection: (RoomId, RoomId),
-	pub node: NodeId,
-	pub site: Site,
-}
-
-/// A connection's passage: its legs (room or waypoint to the next), each a direct door or a chain
-/// of doors through its pathway's atoms.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Passage {
-	pub rooms: (RoomId, RoomId),
-	/// Indices into [`World::waypoints`], from the first room to the second.
-	pub waypoints: Vec<usize>,
-	/// Pathway nodes of the legs that have a gap.
-	pub pathways: Vec<NodeId>,
-	/// Indices into [`World::doors`], from the first room to the second.
-	pub doors: Vec<usize>,
-}
-
 /// Why a requirement was dropped.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dropped {
@@ -212,19 +139,20 @@ pub struct Dropped {
 	pub reason: String,
 }
 
-/// A generated world. Connections are pairs with the lower id first, as straight corridors
-/// between the discs' edges (zero length: a door where the discs touch).
+/// A generated world, in margen's own structures: a graph of nodes (room `r` is node `r`;
+/// waypoints follow), their placement, and atom claims. Every leg of a connection is a
+/// constraint of the graph, and has a passage in the atom layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct World {
-	pub rooms: Vec<Room>,
-	pub connections: Vec<(RoomId, RoomId)>,
-	pub waypoints: Vec<Waypoint>,
-	pub outline: RspRegion,
-	pub nodes: Vec<Node>,
-	/// Room `r`'s atom is atom `r`.
-	pub atoms: Vec<Atom>,
+	/// One graph: the prototype has no hierarchy yet.
+	pub history: RspGraphHistory,
+	pub placement: RspPlacement,
+	pub claims: RspClaims,
+	/// The number of rooms.
+	pub rooms: usize,
+	pub connections: Vec<Connection>,
+	/// Every locked door edge: along each leg, from node to corridor atom to node.
 	pub doors: Vec<Door>,
-	pub passages: Vec<Passage>,
 	pub dropped: Vec<Dropped>,
 	/// The resolution store every fact above was read from: given and decided statements.
 	pub statements: Vec<Statement<StatementKind>>,
@@ -233,6 +161,31 @@ pub struct World {
 	pub entered: Vec<Entered>,
 	/// One entry per decision, in order.
 	pub log: Vec<LogEntry>,
+}
+
+impl World {
+	/// A node's position.
+	pub fn position(&self, node: RspNodeId) -> RspPoint {
+		self.placement.positions[&node]
+	}
+
+	/// Room `r`'s position.
+	pub fn room(&self, room: RoomId) -> RspPoint {
+		self.position(RspNodeId(room as u32))
+	}
+
+	pub fn graph(&self) -> &RspGraph {
+		&self.history.graphs[0]
+	}
+
+	pub fn connection(&self, a: RoomId, b: RoomId) -> Option<&Connection> {
+		self.connections.iter().find(|c| c.rooms == pair(a, b))
+	}
+
+	/// Atoms (claims) owned by this owner.
+	pub fn atoms_of(&self, owner: RspClaimOwner) -> Vec<usize> {
+		(0..self.claims.claims.len()).filter(|i| self.claims.claims[*i].owner == owner).collect()
+	}
 }
 
 /// Generation can't produce a world: the input is malformed, or essential requirements can't
@@ -273,8 +226,7 @@ pub fn requirement_rooms(kind: &RequirementKind) -> Vec<RoomId> {
 		RequirementKind::Connected(a, b) => vec![*a, *b],
 		RequirementKind::Chain(rooms) | RequirementKind::Loop(rooms) => rooms.clone(),
 		RequirementKind::Direction { from, to, .. } => vec![*from, *to],
-		RequirementKind::SizeRange { room, .. } => vec![*room],
-		RequirementKind::DistanceRange { a, b, .. } => vec![*a, *b],
+		RequirementKind::MinimumDistance { a, b, .. } => vec![*a, *b],
 		RequirementKind::Approach { .. } => Vec::new(),
 	}
 }
@@ -305,8 +257,7 @@ pub fn describe_kind(kind: &RequirementKind) -> String {
 		RequirementKind::Direction { from, to, angle, tolerance } => {
 			format!("{to} at {:.0}° from {from} ±{:.0}°", angle.to_degrees(), tolerance.to_degrees())
 		}
-		RequirementKind::SizeRange { room, min, max } => format!("room {room} radius {min}–{max} m"),
-		RequirementKind::DistanceRange { a, b, min, max } => format!("{a}–{b} gap {min}–{max} m"),
+		RequirementKind::MinimumDistance { a, b, min } => format!("{a}–{b} at least {min} m apart"),
 		RequirementKind::Approach { min_angle, max_angle } => format!("arrival {:.0}–{:.0}°", min_angle.to_degrees(), max_angle.to_degrees()),
 	}
 }

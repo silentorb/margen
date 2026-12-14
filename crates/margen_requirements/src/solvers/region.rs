@@ -1,9 +1,10 @@
-//! An atom's region: its power-diagram cell among every site, clipped to the world outline.
+//! An atom's region: its Voronoi cell among every site, clipped to the world outline (RSP's
+//! `atom_cell`).
+
+use margen_rsp_generation::atom_cell;
 
 use super::{Context, Decision, MargenTask};
-use crate::model::Site;
-use crate::power::cell;
-use crate::statements::{sites, Known, StatementKind};
+use crate::statements::{atom_sites, Known, StatementKind};
 use crate::unknowns::UnknownKind;
 
 pub fn applies(task: &MargenTask) -> bool {
@@ -11,7 +12,7 @@ pub fn applies(task: &MargenTask) -> bool {
 }
 
 pub fn solve(task: &MargenTask, _: &mut Context) -> Result<Decision, String> {
-	let UnknownKind::Region(node) = task.unknown.kind else { unreachable!() };
+	let UnknownKind::Region(atom) = task.unknown.kind else { unreachable!() };
 	let outline = task
 		.state
 		.statements
@@ -21,8 +22,10 @@ pub fn solve(task: &MargenTask, _: &mut Context) -> Result<Decision, String> {
 			_ => None,
 		})
 		.ok_or("no outline yet")?;
-	let sites = sites(&task.state.statements);
-	let index = sites.keys().position(|n| *n == node).ok_or("the node has no site")?;
-	let all: Vec<Site> = sites.values().copied().collect();
-	Ok(Decision::Region { node, region: cell(&outline, &all, index) })
+	let sites = atom_sites(&task.state.statements);
+	if atom >= sites.len() {
+		return Err("no such atom".into());
+	}
+	let (region, sources) = atom_cell(&outline, &sites, atom);
+	Ok(Decision::Region { atom, region, sources })
 }

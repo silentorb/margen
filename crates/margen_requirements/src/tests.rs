@@ -3,7 +3,6 @@ use std::path::PathBuf;
 
 use crate::ladder::step_depth;
 use crate::model::{describe, GenerationError, Requirement, RequirementKind, RequirementsConfig, World};
-use crate::placement::edge_gap;
 use crate::svg::{index_svg, ladder_svg};
 use crate::checks::arrival_angle;
 use margen_resolution::{columns_key, decisions_markdown, key_markdown, solvers_key, Origin, Scope};
@@ -38,36 +37,25 @@ fn assert_sound(name: &str, requirements: &[Requirement], worlds: &[(i32, Result
 	}
 }
 
-/// Open aspects really vary across seeds.
-fn assert_variety(name: &str, requirements: &[Requirement], worlds: &[World], config: &RequirementsConfig) {
-	let sized = |room| requirements.iter().any(|r| matches!(r.kind, RequirementKind::SizeRange { room: x, .. } if x == room));
+/// Open aspects really vary across seeds: the direction between rooms 0 and 1 (distances are
+/// the shortest the requirements allow, so they don't vary), and an approach's arrival angle
+/// and winding side.
+fn assert_variety(name: &str, requirements: &[Requirement], worlds: &[World]) {
 	let between = |kind: fn(&RequirementKind) -> Option<(usize, usize)>| requirements.iter().any(|r| kind(&r.kind).is_some_and(|(a, b)| (a, b) == (0, 1) || (a, b) == (1, 0)));
 	let spread = |values: Vec<f64>| values.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - values.iter().cloned().fold(f64::INFINITY, f64::min);
-	let (radius_lo, radius_hi) = config.default_radius;
-	if !sized(0) {
-		let s = spread(worlds.iter().map(|w| w.rooms[0].radius).collect());
-		assert!(s >= 0.4 * (radius_hi - radius_lo), "{name}: room 0's radius barely varies ({s:.2} m)");
-	}
-	if worlds[0].rooms.len() < 2 {
+	if worlds[0].rooms < 2 {
 		return;
 	}
 	if !between(|k| if let RequirementKind::Direction { from, to, .. } = k { Some((*from, *to)) } else { None }) {
 		let sectors: BTreeSet<i64> = worlds
 			.iter()
 			.map(|w| {
-				let d = w.rooms[1].center - w.rooms[0].center;
+				let d = w.room(1) - w.room(0);
 				(d.y.atan2(d.x).rem_euclid(std::f64::consts::TAU) / (std::f64::consts::TAU / 8.0)) as i64
 			})
 			.collect();
 		assert!(sectors.len() >= 5, "{name}: the direction from 0 to 1 barely varies ({} of 8 sectors)", sectors.len());
 	}
-	let connected = worlds.iter().all(|w| w.connections.contains(&(0, 1)));
-	if connected && !between(|k| if let RequirementKind::DistanceRange { a, b, .. } = k { Some((*a, *b)) } else { None }) {
-		let (gap_lo, gap_hi) = config.default_gap;
-		let s = spread(worlds.iter().map(|w| edge_gap(w.rooms[0], w.rooms[1])).collect());
-		assert!(s >= 0.4 * (gap_hi - gap_lo), "{name}: the 0–1 gap barely varies ({s:.2} m)");
-	}
-	// An approach's open aspects: the arrival angle within its range, and the side it winds on.
 	for requirement in requirements {
 		let (RequirementKind::Approach { min_angle, max_angle }, Some(parent)) = (&requirement.kind, requirement.parent) else {
 			continue;
@@ -84,10 +72,10 @@ fn assert_variety(name: &str, requirements: &[Requirement], worlds: &[World], co
 /// Which way connection `a`–`b`'s route winds round `b`: the sign of the turn from the vector
 /// `b → a` to `b → its waypoint nearest a`.
 fn winding_side(world: &World, a: usize, b: usize) -> f64 {
-	let passage = world.passages.iter().find(|p| p.rooms == crate::model::pair(a, b)).unwrap();
-	let first = if a == passage.rooms.0 { passage.waypoints.first() } else { passage.waypoints.last() };
-	let w = world.waypoints[*first.unwrap()].site.center;
-	let (rb, ra) = (world.rooms[b].center, world.rooms[a].center);
+	let connection = world.connection(a, b).unwrap();
+	let first = if a == connection.rooms.0 { connection.waypoints.first() } else { connection.waypoints.last() };
+	let w = world.position(*first.unwrap());
+	let (rb, ra) = (world.room(b), world.room(a));
 	margen_rsp::cross_point(ra - rb, w - rb)
 }
 
@@ -118,7 +106,7 @@ fn write_logs(name: &str, lines: &[String], requirements: &[Requirement], worlds
 	}
 	out += &format!("\n## Decisions, seed {LOGGED_SEED}\n\n");
 	match world {
-		Some(Ok(world)) => out += &decisions_markdown(&world.statements, &world.unknowns, &world.log, |u| describe_unknown(&world.nodes, u)),
+		Some(Ok(world)) => out += &decisions_markdown(&world.statements, &world.unknowns, &world.log, |u| describe_unknown(world, u)),
 		Some(Err(error)) => out += &format!("{error:?}\n"),
 		None => out += "not generated\n",
 	}
@@ -170,7 +158,7 @@ fn ladder_steps_hold_and_vary() {
 		for world in &worlds {
 			assert!(world.dropped.is_empty(), "{}: a ladder step drops nothing: {:?}", step.name, world.dropped);
 		}
-		assert_variety(step.name, &requirements, &worlds, &config);
+		assert_variety(step.name, &requirements, &worlds);
 	}
 	let conflict_names: Vec<String> = conflicts().iter().map(|c| c.name.to_string()).collect();
 	std::fs::write(output_dir().join("index.svg"), index_svg(&index, &conflict_names)).unwrap();
@@ -199,7 +187,8 @@ fn malformed_input_is_an_error() {
 		RequirementKind::Connected(1, 1),
 		RequirementKind::Chain(vec![0]),
 		RequirementKind::Loop(vec![0, 1]),
-		RequirementKind::SizeRange { room: 0, min: 5.0, max: 4.0 },
+		RequirementKind::MinimumDistance { a: 0, b: 0, min: 8.0 },
+		RequirementKind::MinimumDistance { a: 0, b: 1, min: -1.0 },
 	];
 	for kind in bad {
 		let result = generate(0, &[Requirement::new(kind, 1.0)], &config);
@@ -253,9 +242,10 @@ fn approach_winds_round_the_second_room() {
 	for (step, min_waypoints) in [("two-rooms-right-angle", 1), ("two-rooms-reversed", 2)] {
 		for seed in SEEDS {
 			let world = generate(seed, &step_requirements(&ladder(), step), &config).unwrap();
-			assert!(world.waypoints.len() >= min_waypoints, "{step} seed {seed}: {} waypoints", world.waypoints.len());
-			let waypoints = world.nodes.iter().filter(|n| matches!(n.kind, crate::model::NodeKind::Waypoint(..))).count();
-			assert_eq!(waypoints, world.waypoints.len(), "{step} seed {seed}: every waypoint is a node");
+			let waypoints = &world.connection(0, 1).unwrap().waypoints;
+			assert!(waypoints.len() >= min_waypoints, "{step} seed {seed}: {} waypoints", waypoints.len());
+			assert!(waypoints.iter().all(|w| world.graph().nodes.contains_key(w)), "{step} seed {seed}: every waypoint is a node of the graph");
+			assert_eq!(world.graph().nodes.len(), world.rooms + waypoints.len(), "{step} seed {seed}: rooms and waypoints are the graph's nodes");
 		}
 	}
 	// Given as dot products: a right angle at most, so the path never arrives head on.
@@ -274,21 +264,58 @@ fn deterministic_per_seed() {
 }
 
 #[test]
-fn passages_follow_the_gap() {
+fn corridors_follow_the_distance() {
+	use margen_rsp_generation::RspClaimOwner;
 	let config = RequirementsConfig::default();
-	let pathways = |world: &World| world.nodes.iter().filter(|n| matches!(n.kind, crate::model::NodeKind::Pathway(..))).count();
 	for seed in SEEDS {
-		let touching = generate(seed, &step_requirements(&ladder(), "two-rooms-touching"), &config).unwrap();
-		assert_eq!(pathways(&touching), 0, "seed {seed}: a direct door");
-		assert_eq!(touching.passages[0].doors.len(), 1);
+		let adjacent = generate(seed, &step_requirements(&ladder(), "two-rooms"), &config).unwrap();
+		assert!(adjacent.atoms_of(RspClaimOwner::Route { connection: 0 }).is_empty(), "seed {seed}: a direct door");
+		assert_eq!(adjacent.doors.len(), 1);
 		let corridor = generate(seed, &step_requirements(&ladder(), "two-rooms-corridor"), &config).unwrap();
-		assert_eq!(pathways(&corridor), 1, "seed {seed}: a pathway node");
-		assert_eq!(corridor.passages[0].doors.len(), 3, "seed {seed}: two pathway atoms, three doors");
+		assert_eq!(corridor.atoms_of(RspClaimOwner::Route { connection: 0 }).len(), 2, "seed {seed}: two corridor atoms");
+		assert_eq!(corridor.doors.len(), 3, "seed {seed}: three doors");
 	}
 }
 
 #[test]
-fn route_before_lower_priority_disc() {
+fn links_take_the_shortest_distance() {
+	let config = RequirementsConfig::default();
+	for (step, distance) in [("two-rooms", config.min_distance), ("two-rooms-north", config.min_distance), ("two-rooms-corridor", 14.0), ("three-room-chain", config.min_distance)] {
+		for seed in SEEDS {
+			let world = generate(seed, &step_requirements(&ladder(), step), &config).unwrap();
+			for statement in &world.statements {
+				if let StatementKind::Known(crate::statements::Known::Link { from, to, distance: d, .. }) = statement.requirement {
+					assert!((d - distance).abs() < 1e-6, "{step} seed {seed}: link {from}–{to} is {d:.2} m, not {distance} m");
+				}
+			}
+		}
+	}
+}
+
+/// Prototype worlds are margen's model: RSP's stages after ownership run on them unchanged.
+#[test]
+fn rsp_realization_runs_on_prototype_worlds() {
+	use margen_rsp_generation::{derive_junctions, validate_junctions};
+	use margen_rsp_realization::{articulate, baseline_modules, baseline_pool, realize_scene, validate_articulation, validate_scene, RspArticulationConfig};
+	let config = RequirementsConfig::default();
+	let articulation_config = RspArticulationConfig::default();
+	for step in ladder() {
+		for seed in SEEDS {
+			let name = step.name;
+			let world = generate(seed, &step_requirements(&ladder(), name), &config).unwrap();
+			let (history, placement, claims) = (&world.history, &world.placement, &world.claims);
+			let junctions = derive_junctions(history, claims);
+			validate_junctions(history, claims, &junctions).unwrap_or_else(|e| panic!("{name} seed {seed}: junctions: {e:?}"));
+			let articulation = articulate(history, placement, claims, &junctions, &articulation_config).unwrap_or_else(|e| panic!("{name} seed {seed}: articulation: {e:?}"));
+			validate_articulation(history, placement, claims, &junctions, &articulation, &articulation_config).unwrap_or_else(|e| panic!("{name} seed {seed}: articulation: {e:?}"));
+			let scene = realize_scene(history, placement, &junctions, &articulation, seed, &articulation_config, &baseline_pool(), &baseline_modules()).unwrap_or_else(|e| panic!("{name} seed {seed}: realization: {e:?}"));
+			validate_scene(&articulation, &scene, &articulation_config).unwrap_or_else(|e| panic!("{name} seed {seed}: scene: {e:?}"));
+		}
+	}
+}
+
+#[test]
+fn route_before_lower_priority_links() {
 	let config = RequirementsConfig::default();
 	let requirements = [
 		Requirement::new(RequirementKind::Connected(0, 1), 1.0),
@@ -296,7 +323,7 @@ fn route_before_lower_priority_disc() {
 	];
 	for seed in SEEDS {
 		let world = generate(seed, &requirements, &config).unwrap();
-		assert!(at(&world, UnknownKind::Route((0, 1))) < at(&world, UnknownKind::Disc(2)), "seed {seed}: {:#?}", world.log);
+		assert!(at(&world, UnknownKind::Route((0, 1))) < at(&world, UnknownKind::Links(2)), "seed {seed}: {:#?}", world.log);
 	}
 }
 
@@ -333,14 +360,15 @@ fn every_decided_statement_traces_to_a_logged_decision() {
 }
 
 #[test]
-fn an_approach_adds_a_localized_gap() {
+fn an_approach_adds_a_localized_minimum_distance() {
 	let config = RequirementsConfig::default();
 	let world = generate(0, &step_requirements(&ladder(), "two-rooms-reversed"), &config).unwrap();
-	let gap = world
+	let minimum = world
 		.statements
 		.iter()
-		.find(|s| matches!(s.requirement, StatementKind::Requirement(RequirementKind::DistanceRange { .. })) && s.origin == Origin::Entered(1))
-		.expect("the approach's gap");
-	assert_eq!(gap.parent, Some(1), "it refines the approach");
-	assert_eq!(gap.scope, Scope::Nodes(vec![1, 2]), "localized to rooms 0 and 1");
+		.find(|s| matches!(s.requirement, StatementKind::Requirement(RequirementKind::MinimumDistance { .. })) && s.origin == Origin::Entered(1))
+		.expect("the approach's minimum distance");
+	assert_eq!(minimum.parent, Some(1), "it refines the approach");
+	assert_eq!(minimum.scope, Scope::Nodes(vec![0, 1]), "localized to rooms 0 and 1");
 }
+

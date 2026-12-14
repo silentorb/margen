@@ -1,18 +1,19 @@
 //! Generation: the requirements as a resolution problem, resolved by margen's solver table, and
 //! the world assembled from the resulting store.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use mythic_dice::Dice;
 
 use crate::conflicts::enter;
 use crate::convert::convert;
-use crate::model::{
-	is_child_kind, refines, requirement_rooms_in, Atom, Door, Dropped, GenerationError, NodeKind, Passage, Requirement, RequirementKind, RequirementsConfig, Room, Waypoint, World,
-};
-use margen_resolution::{resolve, Failure, NodeId, Origin, Problem, Rules, Scope, State, Statement, Status, Unknown};
+use margen_rsp::{RspNodeId, RspRegion};
+use margen_rsp_generation::{atom_walls, RspAtomLayout, RspClaim, RspClaimOwner, RspClaims, RspEdgeSource, RspPassage};
+
+use crate::model::{is_child_kind, refines, requirement_rooms_in, Connection, Door, Dropped, GenerationError, Requirement, RequirementKind, RequirementsConfig, World};
+use margen_resolution::{resolve, Failure, Origin, Problem, Rules, Scope, State, Statement, Status, Unknown};
 use crate::solvers::{describe_decision, solver_table, Context};
-use crate::statements::{nodes, placed_rooms, room_node, sites, Known, StatementKind};
+use crate::statements::{atom_index, atom_sites, corridor_atoms, doors, layout, legs, nodes, room_node, waypoint_nodes, Known, StatementKind};
 use crate::unknowns::{relevant, UnknownKind};
 
 /// The most decisions one world may take: far above any ladder world, so reaching it means a
@@ -25,9 +26,9 @@ pub fn generate(seed: i32, requirements: &[Requirement], config: &RequirementsCo
 	let rules = Rules { solvers: solver_table(), relevant, convert, enter, describe: describe_decision, max_decisions: MAX_DECISIONS };
 	let mut context = Context { config, dice: Dice::new(seed) };
 	match resolve(problem(requirements), &rules, &mut context) {
-		Ok(state) => Ok(assemble(state)),
-		Err((Failure::SolverFailed { unknown, .. }, state)) if matches!(state.unknowns[unknown].kind, UnknownKind::Disc(_)) => {
-			let UnknownKind::Disc(room) = state.unknowns[unknown].kind else { unreachable!() };
+		Ok(state) => Ok(assemble(state, config)),
+		Err((Failure::SolverFailed { unknown, .. }, state)) if matches!(state.unknowns[unknown].kind, UnknownKind::Links(_)) => {
+			let UnknownKind::Links(room) = state.unknowns[unknown].kind else { unreachable!() };
 			Err(GenerationError::NoPlacement { room })
 		}
 		Err((failure, _)) => Err(GenerationError::Resolution { reason: format!("{failure:?}") }),
@@ -50,56 +51,65 @@ fn problem(requirements: &[Requirement]) -> Problem<StatementKind, UnknownKind> 
 	Problem { statements, unknowns }
 }
 
-/// The world, read from the store.
-fn assemble(state: State<StatementKind, UnknownKind>) -> World {
+/// The world, read from the store: margen's graph and placement, and the atoms as claims. Every
+/// leg is a constraint of the graph with a passage: one door between its nodes' atoms, or the
+/// two end doors of its corridor atoms, which are its route.
+fn assemble(state: State<StatementKind, UnknownKind>, config: &RequirementsConfig) -> World {
 	let statements = &state.statements;
-	let sites = sites(statements);
-	let mut nodes = nodes(statements);
-	for (id, node) in nodes.iter_mut().enumerate() {
-		node.atomized = sites.contains_key(&id);
-	}
-	let mut rooms: Vec<(usize, Room)> = placed_rooms(statements);
-	rooms.sort_by_key(|(r, _)| *r);
+	let (history, placement) = layout(statements, config.min_distance);
+	let node_count = nodes(statements).len();
+	let waypoints = waypoint_nodes(statements);
+	let rooms = node_count - waypoints.len();
 	let active = || statements.iter().filter(|s| s.status == Status::Active).map(|s| &s.requirement);
-	let mut connections: Vec<(usize, usize)> = active()
+	let mut connections: Vec<Connection> = active()
 		.filter_map(|k| match k {
-			StatementKind::Known(Known::Connection(c)) => Some(*c),
+			StatementKind::Known(Known::Passage { rooms, waypoints, legs }) => {
+				Some(Connection { rooms: *rooms, waypoints: waypoints.iter().map(|n| RspNodeId(*n as u32)).collect(), legs: legs.clone() })
+			}
 			_ => None,
 		})
 		.collect();
-	connections.sort();
-	let regions: BTreeMap<NodeId, margen_rsp::RspRegion> = active()
-		.filter_map(|k| match k {
-			StatementKind::Known(Known::Region { node, region }) => Some((*node, region.clone())),
-			_ => None,
-		})
-		.collect();
+	connections.sort_by_key(|c| c.rooms);
 	let outline = active()
 		.find_map(|k| match k {
 			StatementKind::Known(Known::Outline(o)) => Some(o.clone()),
 			_ => None,
 		})
 		.unwrap_or_default();
-	let waypoints: Vec<Waypoint> = nodes
-		.iter()
+	let sites = atom_sites(statements);
+	let mut cells: Vec<(RspRegion, Vec<RspEdgeSource>)> = vec![(RspRegion::default(), Vec::new()); sites.len()];
+	for kind in active() {
+		if let StatementKind::Known(Known::Region { atom, region, sources }) = kind {
+			cells[*atom] = (region.clone(), sources.clone());
+		}
+	}
+	let (edges, _) = atom_walls(&mut cells, &sites);
+	let corridors = corridor_atoms(statements);
+	let owner = |atom: usize| {
+		if atom < node_count {
+			RspClaimOwner::Node(RspNodeId(atom as u32))
+		} else if let Some((leg, _)) = corridors.get(atom - node_count) {
+			RspClaimOwner::Route { connection: *leg }
+		} else {
+			RspClaimOwner::Design
+		}
+	};
+	let claims: Vec<RspClaim> = cells.into_iter().enumerate().map(|(atom, (region, sources))| RspClaim { owner: owner(atom), region, sources }).collect();
+	let wall = |x: usize, y: usize| edges.iter().position(|e| e.atoms == [x.min(y), x.max(y)]);
+	let passages = legs(statements)
+		.into_iter()
 		.enumerate()
-		.filter_map(|(id, node)| match node.kind {
-			NodeKind::Waypoint(connection, _) => Some(Waypoint { connection, node: id, site: sites[&id] }),
-			_ => None,
+		.map(|(leg, (_, from, to))| {
+			let route: Vec<usize> = corridors.iter().enumerate().filter(|(_, (l, _))| *l == leg).map(|(k, _)| node_count + k).collect();
+			let doors = match (route.first(), route.last()) {
+				(Some(first), Some(last)) => vec![wall(from, *first), wall(*last, to)],
+				_ => vec![wall(from, to)],
+			};
+			RspPassage { doors: doors.into_iter().map(|d| d.unwrap_or(usize::MAX)).collect(), route }
 		})
 		.collect();
-	let waypoint_index: BTreeMap<NodeId, usize> = waypoints.iter().enumerate().map(|(i, w)| (w.node, i)).collect();
-	let atom_index: BTreeMap<NodeId, usize> = sites.keys().enumerate().map(|(i, n)| (*n, i)).collect();
-	let atoms = sites.iter().map(|(node, site)| Atom { node: *node, site: *site, region: regions.get(node).cloned().unwrap_or_default() }).collect();
-	let doors = crate::statements::doors(statements).into_iter().map(|(n, start, end)| Door { atoms: (atom_index[&n.0], atom_index[&n.1]), start, end }).collect();
-	let passages = active()
-		.filter_map(|k| match k {
-			StatementKind::Known(Known::Passage { rooms, waypoints, pathways, doors }) => {
-				Some(Passage { rooms: *rooms, waypoints: waypoints.iter().map(|n| waypoint_index[n]).collect(), pathways: pathways.clone(), doors: doors.clone() })
-			}
-			_ => None,
-		})
-		.collect();
+	let claims = RspClaims { world: outline, lines: Vec::new(), claims, atoms: Some(RspAtomLayout { sites, edges, passages, door_span: config.door_span }) };
+	let doors = doors(statements).into_iter().map(|(atoms, start, end)| Door { atoms: (atom_index(atoms.0, node_count), atom_index(atoms.1, node_count)), start, end }).collect();
 	let dropped = state
 		.drops
 		.iter()
@@ -109,14 +119,12 @@ fn assemble(state: State<StatementKind, UnknownKind>) -> World {
 		})
 		.collect();
 	World {
-		rooms: rooms.into_iter().map(|(_, room)| room).collect(),
+		history,
+		placement,
+		claims,
+		rooms,
 		connections,
-		waypoints,
-		outline,
-		nodes,
-		atoms,
 		doors,
-		passages,
 		dropped,
 		statements: state.statements,
 		unknowns: state.unknowns,
@@ -155,14 +163,9 @@ fn validate_input(requirements: &[Requirement]) -> Result<(), GenerationError> {
 					return invalid("needs two rooms and a tolerance in [0, π)");
 				}
 			}
-			RequirementKind::SizeRange { min, max, .. } => {
-				if min > max {
-					return invalid("min above max");
-				}
-			}
-			RequirementKind::DistanceRange { a, b, min, max } => {
-				if a == b || min > max {
-					return invalid("needs two rooms and min ≤ max");
+			RequirementKind::MinimumDistance { a, b, min } => {
+				if a == b || !(min.is_finite() && *min >= 0.0) {
+					return invalid("needs two rooms and a minimum of at least 0");
 				}
 			}
 			RequirementKind::Approach { min_angle, max_angle } => {

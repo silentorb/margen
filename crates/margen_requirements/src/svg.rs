@@ -2,7 +2,9 @@
 
 use std::fmt::Write;
 
-use crate::model::{describe, GenerationError, NodeKind, Requirement, World};
+use margen_rsp_generation::RspClaimOwner;
+
+use crate::model::{describe, GenerationError, Requirement, World};
 
 const CELL: f64 = 200.0;
 const COLUMNS: usize = 6;
@@ -25,7 +27,7 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 		.filter_map(|(_, w)| w.as_ref().ok())
 		.flat_map(|w| {
 			let (cx, cy) = world_center(w);
-			w.outline.points.iter().map(move |p| (p.x - cx).abs().max((p.y - cy).abs()))
+			w.claims.world.points.iter().map(move |p| (p.x - cx).abs().max((p.y - cy).abs()))
 		})
 		.fold(1.0, f64::max);
 	let scale = (CELL * 0.47) / extent;
@@ -47,39 +49,36 @@ pub fn ladder_svg(title: &str, lines: &[String], requirements: &[Requirement], w
 				let (cx, cy) = world_center(world);
 				let map = |x: f64, y: f64| (ox + CELL / 2.0 + (x - cx) * scale, oy + CELL / 2.0 - (y - cy) * scale);
 				let polygon = |region: &margen_rsp::RspRegion| region.points.iter().map(|p| { let (x, y) = map(p.x, p.y); format!("{x:.1},{y:.1}") }).collect::<Vec<_>>().join(" ");
-				// Base: the atoms.
-				for atom in &world.atoms {
-					let fill = match world.nodes[atom.node].kind {
-						NodeKind::Room(0) => "#b9cde3",
-						NodeKind::Room(_) => "#d4e1ef",
-						NodeKind::Waypoint(..) => "#e8c27a",
-						NodeKind::Atom if world.nodes[atom.node].parent.is_some_and(|p| matches!(world.nodes[p].kind, NodeKind::Pathway(..))) => "#f4d3b5",
+				// Base: the atoms, coloured by owner.
+				for claim in &world.claims.claims {
+					let fill = match claim.owner {
+						RspClaimOwner::Node(id) if id.0 == 0 => "#b9cde3",
+						RspClaimOwner::Node(id) if (id.0 as usize) < world.rooms => "#d4e1ef",
+						RspClaimOwner::Node(_) => "#e8c27a",
+						RspClaimOwner::Route { .. } => "#f4d3b5",
 						_ => "#f2f2f0",
 					};
-					let _ = writeln!(svg, r##"<polygon points="{}" fill="{fill}" stroke="#9aa" stroke-width="0.7"/>"##, polygon(&atom.region));
+					let _ = writeln!(svg, r##"<polygon points="{}" fill="{fill}" stroke="#9aa" stroke-width="0.7"/>"##, polygon(&claim.region));
 				}
-				let _ = writeln!(svg, r##"<polygon points="{}" fill="none" stroke="#555" stroke-width="1.2"/>"##, polygon(&world.outline));
+				let _ = writeln!(svg, r##"<polygon points="{}" fill="none" stroke="#555" stroke-width="1.2"/>"##, polygon(&world.claims.world));
 				for door in &world.doors {
 					let (x1, y1) = map(door.start.x, door.start.y);
 					let (x2, y2) = map(door.end.x, door.end.y);
 					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#7a2e0e" stroke-width="3"/>"##);
 				}
-				// Overlay: the conceptual graph. Connections run through their waypoints.
-				for route in crate::checks::world_routes(world) {
-					let mut points = vec![world.rooms[route.rooms.0].center];
-					points.extend(route.waypoints.iter().map(|w| w.center));
-					points.push(world.rooms[route.rooms.1].center);
-					let line = points.iter().map(|p| { let (x, y) = map(p.x, p.y); format!("{x:.1},{y:.1}") }).collect::<Vec<_>>().join(" ");
-					let _ = writeln!(svg, r##"<polyline points="{line}" fill="none" stroke="#223" stroke-width="1" stroke-dasharray="3 2"/>"##);
+				// Overlay: the graph. Every leg is a constraint between two nodes.
+				for constraint in &world.graph().constraints {
+					let (p, q) = (world.position(constraint.reference), world.position(constraint.subject));
+					let ((x1, y1), (x2, y2)) = (map(p.x, p.y), map(q.x, q.y));
+					let _ = writeln!(svg, r##"<line x1="{x1:.1}" y1="{y1:.1}" x2="{x2:.1}" y2="{y2:.1}" stroke="#223" stroke-width="1" stroke-dasharray="3 2"/>"##);
 				}
-				for waypoint in &world.waypoints {
-					let (x, y) = map(waypoint.site.center.x, waypoint.site.center.y);
-					let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="none" stroke="#7a5a10" stroke-width="0.8" stroke-dasharray="2 2"/><circle cx="{x:.1}" cy="{y:.1}" r="1.5" fill="#7a5a10"/>"##, waypoint.site.radius * scale);
-				}
-				for (i, room) in world.rooms.iter().enumerate() {
-					let (x, y) = map(room.center.x, room.center.y);
-					let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="none" stroke="#345" stroke-width="0.8" stroke-dasharray="2 2"/>"##, room.radius * scale);
-					let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="2" fill="#223"/><text x="{:.1}" y="{:.1}">{i}</text>"##, x + 3.0, y - 3.0);
+				for (id, point) in &world.placement.positions {
+					let (x, y) = map(point.x, point.y);
+					if (id.0 as usize) < world.rooms {
+						let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="2.5" fill="#223"/><text x="{:.1}" y="{:.1}">{}</text>"##, x + 3.0, y - 3.0, id.0);
+					} else {
+						let _ = writeln!(svg, r##"<circle cx="{x:.1}" cy="{y:.1}" r="1.8" fill="#7a5a10"/>"##);
+					}
 				}
 				let note = if world.dropped.is_empty() {
 					String::new()
@@ -132,7 +131,7 @@ fn log_link(name: &str, y: f64) -> String {
 
 fn world_center(world: &World) -> (f64, f64) {
 	let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-	for p in &world.outline.points {
+	for p in &world.claims.world.points {
 		min_x = min_x.min(p.x);
 		max_x = max_x.max(p.x);
 		min_y = min_y.min(p.y);

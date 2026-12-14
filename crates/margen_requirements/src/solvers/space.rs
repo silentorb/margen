@@ -1,11 +1,11 @@
-//! Space: the world outline around every disc, and space atoms filling the rest (provisional
-//! Poisson fill, inventoried in `docs/fallbacks.md`).
+//! Space: the world outline around every node (RSP's `world_outline`), and space atoms filling
+//! the rest (provisional Poisson fill, inventoried in `docs/fallbacks.md`).
+
+use margen_rsp_generation::world_outline;
 
 use super::{Context, Decision, MargenTask};
 use crate::atoms::fill_space;
-use crate::model::Site;
-use crate::power::world_outline;
-use crate::statements::{doors, sites};
+use crate::statements::{atom_index, atom_sites, doors, layout, nodes};
 use crate::unknowns::UnknownKind;
 
 pub fn applies(task: &MargenTask) -> bool {
@@ -13,10 +13,12 @@ pub fn applies(task: &MargenTask) -> bool {
 }
 
 pub fn solve(task: &MargenTask, context: &mut Context) -> Result<Decision, String> {
-	let sites = sites(&task.state.statements);
-	let discs: Vec<Site> = sites.values().copied().collect();
-	let outline = world_outline(&discs, context.config.world_margin);
-	let doors: Vec<(Site, _, _)> = doors(&task.state.statements).into_iter().map(|(nodes, start, end)| (sites[&nodes.0], start, end)).collect();
-	let points = fill_space(&outline, &discs, &doors, context.config, &mut context.dice);
+	let statements = &task.state.statements;
+	let (history, placement) = layout(statements, context.config.min_distance);
+	let outline = world_outline(&history, &placement, context.config.world_margin);
+	let sites = atom_sites(statements);
+	let node_count = nodes(statements).len();
+	let doors: Vec<_> = doors(statements).into_iter().map(|(atoms, start, end)| (sites[atom_index(atoms.0, node_count)], start, end)).collect();
+	let points = fill_space(&outline, &sites, &doors, context.config, &mut context.dice);
 	Ok(Decision::Space { outline, points })
 }

@@ -273,6 +273,66 @@ fn voronoi(world: &RspRegion, sites: &[RspPoint], cell_size: f64) -> Vec<(RspReg
 		.collect()
 }
 
+/// One site's atom: its Voronoi cell among `sites`, clipped to `world`, with near-coincident
+/// corners merged. Edges are tagged with the world edge or the neighbouring site
+/// (`Atom(neighbour)`, until [`atom_walls`] remaps them to wall indices). For callers that decide
+/// atoms one at a time; [`derive_atoms`] computes all cells at once.
+pub fn atom_cell(world: &RspRegion, sites: &[RspPoint], i: usize) -> (RspRegion, Vec<RspEdgeSource>) {
+	let mut cell = (world.clone(), (0..world.points.len()).map(RspEdgeSource::World).collect::<Vec<_>>());
+	let site = sites[i];
+	for (j, other) in sites.iter().enumerate() {
+		if j == i || cell.0.is_empty() {
+			continue;
+		}
+		let d = *other - site;
+		let len = length_point(d);
+		if len < 1e-12 {
+			continue;
+		}
+		let normal = d * (1.0 / len);
+		let offset = dot_point((site + *other) * 0.5, normal);
+		cell = clip_half_plane_tagged(&cell.0, &cell.1, normal, offset, RspEdgeSource::Atom(j));
+	}
+	let (min, max) = bounds(world);
+	let scale = (max.x - min.x).max(max.y - min.y).max(1.0);
+	drop_tiny_edges(&mut cell, 1e-9 * scale);
+	cell
+}
+
+/// The walls between atoms, one per neighbouring pair (ascending), each on the pair's bisector.
+/// Retags every `RspEdgeSource::Atom(neighbour)` edge of `cells` with its wall's index, and
+/// returns the walls with each wall's length (the shorter of its two sides).
+pub fn atom_walls(cells: &mut [(RspRegion, Vec<RspEdgeSource>)], sites: &[RspPoint]) -> (Vec<RspAtomEdge>, BTreeMap<usize, f64>) {
+	let mut edges: Vec<RspAtomEdge> = Vec::new();
+	let mut by_pair: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+	let mut lengths: BTreeMap<usize, f64> = BTreeMap::new();
+	for (i, (region, tags)) in cells.iter_mut().enumerate() {
+		let m = region.points.len();
+		for (e, tag) in tags.iter_mut().enumerate() {
+			let RspEdgeSource::Atom(j) = *tag else {
+				continue;
+			};
+			let pair = (i.min(j), i.max(j));
+			let index = *by_pair.entry(pair).or_insert_with(|| {
+				let (a, b) = (sites[pair.0], sites[pair.1]);
+				let d = b - a;
+				let normal = d * (1.0 / length_point(d));
+				edges.push(RspAtomEdge {
+					atoms: [pair.0, pair.1],
+					origin: (a + b) * 0.5,
+					direction: RspPoint::new(-normal.y, normal.x),
+				});
+				edges.len() - 1
+			});
+			*tag = RspEdgeSource::Atom(index);
+			let length = length_point(region.points[(e + 1) % m] - region.points[e]);
+			let entry = lengths.entry(index).or_insert(f64::INFINITY);
+			*entry = entry.min(length);
+		}
+	}
+	(edges, lengths)
+}
+
 fn bounds(region: &RspRegion) -> (RspPoint, RspPoint) {
 	let mut min = RspPoint::new(f64::INFINITY, f64::INFINITY);
 	let mut max = RspPoint::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -448,33 +508,7 @@ pub fn derive_atoms(
 	}
 
 	// Walls between atoms, by pair.
-	let mut edges: Vec<RspAtomEdge> = Vec::new();
-	let mut by_pair: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-	let mut lengths: BTreeMap<usize, f64> = BTreeMap::new();
-	for (i, (region, tags)) in cells.iter_mut().enumerate() {
-		let m = region.points.len();
-		for (e, tag) in tags.iter_mut().enumerate() {
-			let RspEdgeSource::Atom(j) = *tag else {
-				continue;
-			};
-			let pair = (i.min(j), i.max(j));
-			let index = *by_pair.entry(pair).or_insert_with(|| {
-				let (a, b) = (sites[pair.0], sites[pair.1]);
-				let d = b - a;
-				let normal = d * (1.0 / length_point(d));
-				edges.push(RspAtomEdge {
-					atoms: [pair.0, pair.1],
-					origin: (a + b) * 0.5,
-					direction: RspPoint::new(-normal.y, normal.x),
-				});
-				edges.len() - 1
-			});
-			*tag = RspEdgeSource::Atom(index);
-			let length = length_point(region.points[(e + 1) % m] - region.points[e]);
-			let entry = lengths.entry(index).or_insert(f64::INFINITY);
-			*entry = entry.min(length);
-		}
-	}
+	let (edges, lengths) = atom_walls(&mut cells, &sites);
 	let wall = |e: usize| lengths.get(&e).copied().unwrap_or(0.0);
 	let mut neighbours: Vec<Vec<(usize, usize)>> = vec![Vec::new(); sites.len()];
 	for (e, edge) in edges.iter().enumerate() {

@@ -5,18 +5,19 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::{angle_difference, pair, requirement_rooms, RequirementKind, RequirementsConfig};
+use crate::model::{angle_difference, pair, requirement_rooms, RequirementKind};
 use margen_resolution::{capped_priority, Conflict, Outcome, Scope, State, Statement, StatementId, Status, Unknown};
 use crate::solvers::Context;
-use crate::statements::{directions_between, room_node, required_gap, required_radius, view, StatementKind, View};
+use crate::route::approach_distance;
+use crate::statements::{directions_between, room_node, view, StatementKind, View};
 use crate::unknowns::UnknownKind;
 
 type MargenState = State<StatementKind, UnknownKind>;
 type MargenOutcome = Outcome<StatementKind, UnknownKind>;
 
-/// Requirement `s` enters: in force (an approach also adds the gap its winding needs, as a
-/// requirement localized to its rooms, and posts its approach question), or dropped by a
-/// conflict.
+/// Requirement `s` enters: in force (an approach also adds the minimum distance its winding
+/// needs, as a requirement localized to its rooms, and posts its approach question), or dropped
+/// by a conflict.
 pub fn enter(s: StatementId, state: &MargenState, context: &mut Context) -> Result<MargenOutcome, Conflict> {
 	let StatementKind::Requirement(kind) = &state.statements[s].requirement else {
 		return Ok(Outcome::default());
@@ -26,9 +27,8 @@ pub fn enter(s: StatementId, state: &MargenState, context: &mut Context) -> Resu
 		RequirementKind::RoomCount(n) => conflict_count(*n, &in_force),
 		RequirementKind::Connected(..) | RequirementKind::Chain(_) | RequirementKind::Loop(_) => rooms_beyond_count(kind, &in_force),
 		RequirementKind::Direction { .. } => conflict_direction(kind, &in_force),
-		RequirementKind::SizeRange { .. } => conflict_size(kind, &in_force, context.config),
-		RequirementKind::DistanceRange { .. } => conflict_distance(kind, &in_force),
-		RequirementKind::Approach { .. } => return enter_approach(s, state, &in_force, context.config),
+		RequirementKind::MinimumDistance { .. } => rooms_beyond_count(kind, &in_force),
+		RequirementKind::Approach { .. } => return enter_approach(s, state, context),
 	};
 	match conflict {
 		Some(conflict) => Err(conflict),
@@ -64,48 +64,14 @@ fn conflict_direction(kind: &RequirementKind, view: &View) -> Option<Conflict> {
 	})
 }
 
-fn conflict_size(kind: &RequirementKind, view: &View, config: &RequirementsConfig) -> Option<Conflict> {
-	let RequirementKind::SizeRange { room, min, max } = kind else { unreachable!() };
-	rooms_beyond_count(kind, view).or_else(|| {
-		if *max < config.min_radius {
-			return Some(format!("below the minimum radius {} m (essential)", config.min_radius));
-		}
-		match required_radius(view, *room, config) {
-			Some((lo, hi)) if lo.max(*min) > hi.min(*max) => Some(format!("room {room} is already sized {lo}–{hi} m")),
-			_ => None,
-		}
-	})
-}
-
-fn conflict_distance(kind: &RequirementKind, view: &View) -> Option<Conflict> {
-	let RequirementKind::DistanceRange { a, b, min, max } = kind else { unreachable!() };
-	rooms_beyond_count(kind, view).or_else(|| {
-		if *max < 0.0 {
-			return Some("rooms may not overlap (essential)".into());
-		}
-		match required_gap(view, *a, *b) {
-			Some((lo, hi)) if lo.max(*min) > hi.min(*max) => Some(format!("the {a}–{b} gap is already {lo}–{hi} m")),
-			_ => None,
-		}
-	})
-}
-
-/// The gap an approach needs between its rooms: the winding's waypoint discs and their orbit,
-/// plus the clearance.
-pub fn approach_gap(config: &crate::model::RequirementsConfig) -> (f64, f64) {
-	let need = config.waypoint_orbit_gap + 2.0 * config.waypoint_radius + config.clearance;
-	(need, need + (config.default_gap.1 - config.default_gap.0))
-}
-
-/// An approach conflicts with another approach on its connection, or with a gap that can't fit
-/// the winding. In force, it adds that gap and posts its approach question.
-fn enter_approach(s: StatementId, state: &MargenState, view: &View, config: &RequirementsConfig) -> Result<MargenOutcome, Conflict> {
+/// An approach conflicts with another approach on its connection. In force, it adds the minimum
+/// distance its winding needs and posts its approach question.
+fn enter_approach(s: StatementId, state: &MargenState, context: &Context) -> Result<MargenOutcome, Conflict> {
 	let statements = &state.statements;
 	let Some(StatementKind::Requirement(RequirementKind::Connected(a, b))) = statements[s].parent.map(|p| &statements[p].requirement) else {
 		return Err("an approach refines a connection".into());
 	};
 	let (a, b) = (*a, *b);
-	let (min, max) = approach_gap(config);
 	let other = statements.iter().enumerate().find(|(other, statement)| {
 		*other != s
 			&& statement.status == Status::Active
@@ -115,12 +81,9 @@ fn enter_approach(s: StatementId, state: &MargenState, view: &View, config: &Req
 	if let Some((other, _)) = other {
 		return Err(format!("requirement [{other}] already sets the {a}–{b} approach"));
 	}
-	if let Some((lo, hi)) = required_gap(view, a, b).filter(|(lo, hi)| lo.max(min) > hi.min(max)) {
-		return Err(format!("the {a}–{b} gap is already {lo}–{hi} m, and winding needs {min} m"));
-	}
 	let priority = capped_priority(statements, s);
 	let gap = Statement {
-		requirement: StatementKind::Requirement(RequirementKind::DistanceRange { a, b, min, max }),
+		requirement: StatementKind::Requirement(RequirementKind::MinimumDistance { a, b, min: approach_distance(context.config) }),
 		priority,
 		origin: margen_resolution::Origin::Entered(s),
 		parent: Some(s),

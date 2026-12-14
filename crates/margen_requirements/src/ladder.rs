@@ -32,10 +32,7 @@ pub fn ladder() -> Vec<LadderStep> {
 		LadderStep { name: "one-room", parent: None, increment: None, refines: None },
 		step("two-rooms", "one-room", Connected(0, 1), 1.0),
 		step("two-rooms-north", "two-rooms", Direction { from: 0, to: 1, angle: PI / 2.0, tolerance: 15f64.to_radians() }, 0.8),
-		step("two-rooms-north-sized", "two-rooms-north", SizeRange { room: 1, min: 6.0, max: 8.0 }, 0.7),
-		step("two-rooms-north-sized-near", "two-rooms-north-sized", DistanceRange { a: 0, b: 1, min: 0.0, max: 2.0 }, 0.6),
-		step("two-rooms-touching", "two-rooms", DistanceRange { a: 0, b: 1, min: 0.0, max: 1.0 }, 0.8),
-		step("two-rooms-corridor", "two-rooms", DistanceRange { a: 0, b: 1, min: 8.0, max: 10.0 }, 0.8),
+		step("two-rooms-corridor", "two-rooms", MinimumDistance { a: 0, b: 1, min: 14.0 }, 0.8),
 		refining("two-rooms-right-angle", "two-rooms", "two-rooms", Approach { min_angle: 80f64.to_radians(), max_angle: 100f64.to_radians() }, 0.9),
 		refining("two-rooms-reversed", "two-rooms", "two-rooms", Approach { min_angle: 150f64.to_radians(), max_angle: PI }, 0.9),
 		step("three-room-chain", "two-rooms", Chain(vec![0, 1, 2]), 1.0),
@@ -150,12 +147,12 @@ pub fn conflicts() -> Vec<ConflictScenario> {
 			dropped: vec![2],
 		},
 		ConflictScenario {
-			name: "conflict-loop-too-far",
+			name: "conflict-loop-directions",
 			requirements: vec![
 				r(Loop(vec![0, 1, 2]), 1.0),
-				r(DistanceRange { a: 0, b: 1, min: 0.0, max: 1.0 }, 0.8),
-				r(DistanceRange { a: 1, b: 2, min: 0.0, max: 1.0 }, 0.8),
-				r(DistanceRange { a: 0, b: 2, min: 60.0, max: 70.0 }, 0.3),
+				r(Direction { from: 0, to: 1, angle: 0.0, tolerance: 5f64.to_radians() }, 0.9),
+				r(Direction { from: 1, to: 2, angle: 2.0 * PI / 3.0, tolerance: 5f64.to_radians() }, 0.8),
+				r(Direction { from: 0, to: 2, angle: -PI / 3.0, tolerance: 5f64.to_radians() }, 0.3),
 			],
 			dropped: vec![3],
 		},
@@ -165,15 +162,14 @@ pub fn conflicts() -> Vec<ConflictScenario> {
 			dropped: vec![1, 2],
 		},
 		ConflictScenario {
-			name: "conflict-approach-too-near",
+			name: "conflict-two-approaches",
 			requirements: vec![
 				r(Connected(0, 1), 1.0),
-				r(DistanceRange { a: 0, b: 1, min: 0.0, max: 1.0 }, 0.9),
-				Requirement::refining(0, Approach { min_angle: 2.6, max_angle: PI }, 0.8),
+				Requirement::refining(0, Approach { min_angle: 2.6, max_angle: PI }, 0.9),
+				Requirement::refining(0, Approach { min_angle: 1.4, max_angle: 1.7 }, 0.5),
 			],
 			dropped: vec![2],
 		},
-		ConflictScenario { name: "essential-minimum-size", requirements: vec![r(SizeRange { room: 0, min: 0.5, max: 1.0 }, 1.0)], dropped: vec![0] },
 		ConflictScenario { name: "essential-at-least-one-room", requirements: vec![r(RoomCount(0), 1.0)], dropped: vec![0] },
 	]
 }

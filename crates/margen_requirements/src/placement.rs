@@ -1,53 +1,47 @@
-//! Placement geometry: whether a room placed at a candidate disc keeps every requirement in force
-//! with the rooms already placed, and the shared segment helpers. The placement solver
-//! (`solvers::placement`) offers the candidates.
+//! Placement geometry: whether a room at a candidate point keeps every requirement in force with
+//! the rooms already placed, and the shared segment helpers. The links solver
+//! (`solvers::forces`) offers the candidates.
 
 use margen_rsp::{cross_point, dot_point, length_point, RspPoint};
 
 use crate::atoms::realization_fits;
-use crate::model::{angle_difference, RequirementsConfig, Room, RoomId};
+use crate::model::{angle_difference, RequirementsConfig, RoomId};
 use crate::route::{layout_violation, route_of, Route};
-use crate::statements::{directions_between, gap_range, View};
+use crate::statements::{directions_between, minimum_distance, View};
 
 const EPSILON: f64 = 1e-6;
 
 /// Placed rooms, in placement order.
-pub type Placed = Vec<(RoomId, Room)>;
+pub type Placed = Vec<(RoomId, RspPoint)>;
 
-/// Whether `room` placed as `candidate` keeps every requirement in force with the rooms already placed.
-pub fn is_valid(room: RoomId, candidate: Room, placed: &Placed, view: &View, config: &RequirementsConfig) -> bool {
-	for (other, placed_room) in placed {
-		let (lo, hi) = gap_range(view, room, *other, config);
-		let gap = edge_gap(candidate, *placed_room);
-		if gap < lo - EPSILON || gap > hi + EPSILON {
+/// Whether `room` at `candidate` keeps every requirement in force with the rooms already placed:
+/// minimum distances, directions, the layout rules of every route among them, and door fit.
+pub fn is_valid(room: RoomId, candidate: RspPoint, placed: &Placed, view: &View, config: &RequirementsConfig) -> bool {
+	for (other, point) in placed {
+		if length_point(candidate - *point) < minimum_distance(view, room, *other, config) - EPSILON {
 			return false;
 		}
 		for (angle, tolerance, _) in directions_between(view, *other, room) {
-			let delta = candidate.center - placed_room.center;
+			let delta = candidate - *point;
 			if angle_difference(delta.y.atan2(delta.x), angle).abs() > tolerance + EPSILON {
 				return false;
 			}
 		}
 	}
-	let mut rooms: Vec<(RoomId, Room)> = placed.clone();
+	let mut rooms: Placed = placed.clone();
 	rooms.push((room, candidate));
 	let routes = routes_among(&rooms, view, config);
 	layout_violation(&rooms, &routes, config).is_none() && realization_fits(&rooms, view, config)
 }
 
 /// The routes of every connection whose two rooms are both among `rooms`.
-pub fn routes_among(rooms: &[(RoomId, Room)], view: &View, config: &RequirementsConfig) -> Vec<Route> {
-	let room = |id: RoomId| rooms.iter().find(|(r, _)| *r == id).map(|(_, room)| *room);
+pub fn routes_among(rooms: &[(RoomId, RspPoint)], view: &View, config: &RequirementsConfig) -> Vec<Route> {
+	let point = |id: RoomId| rooms.iter().find(|(r, _)| *r == id).map(|(_, p)| *p);
 	view
 		.connections
 		.keys()
-		.filter_map(|(a, b)| Some(route_of(*a, room(*a)?, *b, room(*b)?, view, config)))
+		.filter_map(|(a, b)| Some(route_of(*a, point(*a)?, *b, point(*b)?, view, config)))
 		.collect()
-}
-
-/// Gap between two discs' edges (negative: they overlap).
-pub fn edge_gap(a: Room, b: Room) -> f64 {
-	length_point(a.center - b.center) - a.radius - b.radius
 }
 
 pub fn point_segment_distance(p: RspPoint, a: RspPoint, b: RspPoint) -> f64 {

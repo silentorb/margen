@@ -52,7 +52,7 @@ Agreed 2026-12-11 ([round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-b
 **Atoms are the default** (built 2026-12-11, [rsp.md](rsp.md#atoms)). The world is divided into small convex atoms grown from the hierarchy, and every atom has one owner:
 - **a room:** a cluster of atoms around the room's point (dead ends get more, so they end in larger rooms);
 - **a route:** the atoms joining two connected rooms whose clusters don't share a wall wide enough for a door, owned by the connection under the rooms' lowest common ancestor;
-- **owned space:** the rest, owned by the split whose spacing stretched it open (the lowest common ancestor of the two nearest rooms), or by the design between design nodes. It is mass until space allocation fills it.
+- **owned space:** the rest, owned by the split whose spacing stretched it open (the lowest common ancestor of the two nearest rooms), or by the design between design nodes. It is mass until the room and connection kinds stage fills it.
 
 Every level's tiling is the same atoms with their owners mapped up the hierarchy: a room's atoms belong to its parent one level up, and a split's owned space and routes appear as their own owners once the split has happened (`LevelOwners`). Rooms are concave, made of convex parts, as [above](#convex-atoms-composite-shapes). Line-cut claims, described below, remain selectable (`MARGEN_RSP_REALIZATION_CLAIMS`); where this section's "claims stay convex" conflicts with atoms, atoms win.
 
@@ -259,7 +259,7 @@ A single mesh is its simplest case: one chunk and no instances. The C ABI takes 
 - **Cover forms:** the baseline cover is the whole band at the thickest side's value; a richer vocabulary (trim, reveal) is still to design.
 - **Acute corners:** claim corners too sharp to hold floor become long solid wedges. Baseline modules or allocation may want to treat them.
 - **Choosing among alternatives:** how owners weigh context, patterns and variation.
-- **Space allocation** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)): what each node and edge becomes, now framed as which features and junction kinds they emit.
+- **Room and connection kinds** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)): what each node and edge becomes, now framed as which features and junction kinds they emit.
 - **A predefined world shape** driving the graph from the design level.
 - **Build order:**
   1. convex world and nested claims (ownership) — built;
