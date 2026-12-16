@@ -59,21 +59,19 @@ pub(crate) fn design_separation(design: &RspGraph) -> Result<Option<RspSeparatio
 /// (all of them, including the side a Ternary Open split leaves unconnected), in the same
 /// orientation as its sibling edges, so a separation and its edge share the exact angle.
 pub fn separations_of_split(split: &RspGraphSplit) -> Vec<RspSeparation> {
-	let children: Vec<(RspNodeId, usize)> = split.children.iter().copied().zip(split.slots.iter().copied()).collect();
-	pattern_separations(split.form, split.rotation, &children)
+	pattern_separations(split.form, split.rotation, &split.children)
 }
 
-/// [`separations_of_split`], from the pattern, its rotation, and each child with its slot.
-pub(crate) fn pattern_separations(form: RspSplitForm, rotation: f64, children: &[(RspNodeId, usize)]) -> Vec<RspSeparation> {
+/// [`separations_of_split`], from the pattern, its rotation and its children.
+pub(crate) fn pattern_separations(form: RspSplitForm, rotation: f64, children: &[RspNodeId]) -> Vec<RspSeparation> {
 	let pattern = pattern_for(form);
-	let child_in = |slot: usize| children.iter().find(|(_, s)| *s == slot).map(|(child, _)| *child);
 	pattern
 		.sibling_edges
 		.iter()
-		.filter_map(|&(i, j)| {
-			// A side whose child yield dropped has nothing left to separate.
-			let (reference, subject) = (child_in(i)?, child_in(j)?);
-			Some(RspSeparation { reference, subject, angle: sibling_angle(&pattern, rotation, i, j) as RspAngle })
+		.map(|&(i, j)| RspSeparation {
+			reference: children[i],
+			subject: children[j],
+			angle: sibling_angle(&pattern, rotation, i, j) as RspAngle,
 		})
 		.collect()
 }
@@ -294,7 +292,6 @@ mod tests {
 	#[test]
 	fn design_inputs_must_be_separable() {
 		let empty = |graph: RspGraph| RspGraphHistory {
-			dropped: Vec::new(),
 			graphs: vec![graph],
 			splits: Vec::new(),
 		};

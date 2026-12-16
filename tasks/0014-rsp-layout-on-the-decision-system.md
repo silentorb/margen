@@ -9,6 +9,7 @@ related:
   - docs/rsp.md
   - docs/resolution.md
   - docs/journal/2026-12-16-rsp-layout-merge-brainstorm.md
+  - docs/journal/2026-12-16-rsp-drops-yield.md
   - tasks/0013-port-rsp-into-the-prototype.md
 ---
 
@@ -24,7 +25,7 @@ Porting the prototype's decisions into RSP failed when it replaced distance reso
 
 - RSP works fully after every step, and each step changes one concern.
 - **Layout only adds.** No layout decision removes a node.
-- **Yield stays out of the merge.** Adding and removing nodes in one decision loop could go on forever. Yield may be dropped altogether.
+- **Nothing removes nodes outside layout either.** Adding and removing nodes in one decision loop could go on forever, so yield stayed out of the merge, and step 3 dropped it.
 - Room and connection kinds stay a separate stage.
 - Reuse RSP's methods as solvers; constructive steps, with trial and error only as inventoried provisional methods ([fallbacks.md](../docs/fallbacks.md)).
 
@@ -36,12 +37,12 @@ One plan each.
 |---|---|---|---|
 | 1 | Distance resolution runs on the resolution system: each split's spacing is an unknown | No | Done 2026-12-16 |
 | 2 | **Separations** join: each split is a requirement that adds its separations when it enters. The merged stage is named **layout** | No | Done 2026-12-16 |
-| 3 | **Yield is settled**, outside the merge: compare worlds with and without it, then drop it or keep it as its own pass wholly before or after layout | If dropped or moved | |
+| 3 | **Yield is settled**, outside the merge: worlds with and without it were compared, and it was **dropped** | Yes | Done 2026-12-16 |
 | 4 | **Added nodes** for paths that can't run straight, long connections and leftover space, with a fixed limit on how many | Yes | |
 | 5 | **Graph subdivision** joins: forms and splits are unknowns beside spacings, the first real mix of kinds | Yes | |
 | 6 | **Sizing** joins, as minimum extents only | Yes | |
 
-Yield is settled before step 4 because it removes nodes between levels: layout has to run once per level for it, it would work against added nodes, and subdivision can't join while something outside edits the graph between levels.
+Yield was settled before step 4 because it removed nodes between levels: layout had to run once per level for it, it would have worked against added nodes, and subdivision couldn't join while something outside edited the graph between levels.
 
 ## Open questions
 
@@ -65,3 +66,4 @@ Yield is settled before step 4 because it removes nodes between levels: layout h
   Yield multiplies it: one layout resolves every distance about 120 times at depth 4 and 320 at depth 5, once per node it tests. Dropping yield (step 3) would remove nearly all of it.
 - 2026-12-16: step 2 done. Output is bit-identical again (the same fingerprints, and the separations match the old derivation in content and order), and so is the cost: 2.3, 20 and 155 ms at depths 3, 4 and 5. A missing separation is no longer possible, so its error is gone.
 - 2026-12-16: for step 5. Spacing unknowns are posted up front rather than as their split enters: splits enter highest priority first, so a parent enters before its children, and its spacing would have to wait on unknowns without ids yet. Once splits are decisions, a spacing can't name its children's spacings beforehand either, so this is part of the open question above.
+- 2026-12-16: step 3 done: yield is dropped ([comparison](../docs/journal/2026-12-16-rsp-drops-yield.md)). Graph subdivision runs through every level and layout runs once. Each room takes 16%, 23% and 36% more area at depths 3, 4 and 5, with about half as many rooms again. The output is exactly what the old code gave without yield (same fingerprints at depths 1–5, with and without priority). Subdivision and layout together now take 0.1, 0.3 and 0.9 ms at depths 3, 4 and 5. The atom sweep has no failed maps and no longer accepts any.

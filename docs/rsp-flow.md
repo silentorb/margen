@@ -1,6 +1,6 @@
 # RSP generation flow
 
-RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Design input through articulation and a baseline realization are built, including priority and yield; room and connection kinds, sizing and footprints are designed but not yet built.
+RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Design input through articulation and a baseline realization are built, including priority; room and connection kinds, sizing and footprints are designed but not yet built.
 
 Detail on each built stage lives in [rsp.md](rsp.md). The direction for everything after layout (ownership, features, junctions and output) is in [rsp-realization.md](rsp-realization.md). The flow was agreed in [task 0004](../tasks/0004-rsp-target-flow.md) and replaced the [previous flow](#previous-flow-removed).
 
@@ -15,7 +15,7 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 - **Forces are a rule, not a solver.** The 2026-11-14 journal's force idea: connected nodes sit as close as they can be, and stretch only as far as needed. It is the bridge from orientation to distance and gets its own stage. Whatever solves it must be well-posed: deterministic, and always succeeding.
 - Hierarchical uniform passes: coarse levels decide first, and finer levels refine within them.
 - **Requirements and constraints.** Requirements always hold and are built into the algorithms (separations with their gap, connectivity). Constraints are weighed forces defined in data, and weights only combine constraints of the same type.
-- **Priority comes only from design.** Each node has a priority from 0 to 1: the design input sets it, and each pattern gives its children a priority never above the parent's. Priority decides what gives way when constraints compete: weak connections bend further, and weak nodes may yield. There are no default priorities outside design.
+- **Priority comes only from design.** Each node has a priority from 0 to 1: the design input sets it, and each pattern gives its children a priority never above the parent's. Priority decides what gives way when constraints compete: weak connections bend further. There are no default priorities outside design.
 - **Density.** Space should be varied complexity, not uniform emptiness. A layout shouldn't stretch its strong routes apart to satisfy filler ([brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md)).
 
 ## Direction: one layout stage
@@ -23,36 +23,31 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 RSP's layout-related stages are becoming **one layout stage**: one set of requirements and prioritized unknowns in the [resolution system](resolution.md), so that decisions of different kinds can be weighed against each other. They merge one at a time, with RSP working after every step ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). Separations and distance resolution have merged, with the spacing of each split as the only kind of unknown. Added nodes, graph subdivision and the planned sizing are still to come.
 
 - **Layout only adds.** No layout decision removes a node.
-- **Yield stays out.** It is a separate phase around layout, and may be dropped: adding and removing nodes in one decision loop could go on forever.
+- **Nothing removes nodes between stages either.** The former yield phase dropped weak nodes after each level. It was removed before any stage starts adding nodes ([comparison](journal/2026-12-16-rsp-drops-yield.md)).
 - **Room and connection kinds** stay a separate stage.
 
 ## Data models and transitions
 
 Stages are named, never numbered or lettered in prose: the flow is meant to change as margen grows, with stages added, merged, split and moved. The **Order** column is only their current position, not an identity, so don't cite it elsewhere.
 
-Graph subdivision, layout and yield are **interleaved** (`generate_layout`): they run once per level, so each level is placed, and its weak nodes yield, before the next level is made from the survivors.
-
 | Order | Stage | Model | Introduces | Randomness | Status |
 |---|---|---|---|---|---|
 | 1 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels and priority 1; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated | Built |
-| 2 | Graph subdivision (`subdivide_graph_pass`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form, rotation and each child's pattern slot): every edge has a frozen direction, every node a priority | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge, each child's priority | Bounded pattern orientation jitter; form-pool shuffle (choosing forms by context is still to come) | Built |
+| 2 | Graph subdivision (`subdivide_graph_pass`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form, rotation and children): every edge has a frozen direction, every node a priority | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge, each child's priority | Bounded pattern orientation jitter; form-pool shuffle (choosing forms by context is still to come) | Built |
 | 3 | Layout (`resolve_layout`; secondary constraints and the forces rule, decided through the [resolution system](resolution.md)) | `RspSeparation` for the design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); `RspPlacement`: a position for every node in relative units, plus each split's spacing; each edge's direction tolerance follows its priority | Sidedness / abstract cells, then relative distance | — | Built ([rsp.md](rsp.md#layout)) |
-| 4 | Yield | The same models without the nodes that yielded (`RspGraphHistory::dropped`) | Which weak nodes give way: a node forcing a split to stretch is dropped, if the rest stays connected | — | Built, drop only ([rsp.md](rsp.md#priority-and-yield)) |
-| 5 | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 4), applied once | — | Built ([rsp.md](rsp.md#absolute-scale)) |
-| 6 | Ownership: atoms (default) or line-cut claims | **Atoms:** the world divided into convex atoms grown from the hierarchy, each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open. **Claims:** nested convex claims cut by separation lines within layout's gaps. Both in the `RspClaims` shape ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | Atoms: bounded (seeding and filling, from the generation dice); claims: — | Built (`derive_atoms`, [rsp.md](rsp.md#atoms); `derive_claims`, [rsp.md](rsp.md#claims)) |
-| 7 | Junction topology | Per level: junctions where two owners (claims, or the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
-| 8 | Articulation | Per side: roles and capabilities; per junction of every level: case, owner and articulation, chosen top-down; final level: forms (walls, posts, lintels, cover forms) and contracts (floors, openings) ([rsp-realization.md](rsp-realization.md#articulation)) | What happens where owners meet | — (choices are deterministic until alternatives exist) | Built, baseline only (`articulate`, [rsp.md](rsp.md#articulation-baseline)) |
-| 9 | Room and connection kinds | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
-| 10 | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
-| 11 | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
-| 12 | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
+| 4 | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 4), applied once | — | Built ([rsp.md](rsp.md#absolute-scale)) |
+| 5 | Ownership: atoms (default) or line-cut claims | **Atoms:** the world divided into convex atoms grown from the hierarchy, each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open. **Claims:** nested convex claims cut by separation lines within layout's gaps. Both in the `RspClaims` shape ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | Atoms: bounded (seeding and filling, from the generation dice); claims: — | Built (`derive_atoms`, [rsp.md](rsp.md#atoms); `derive_claims`, [rsp.md](rsp.md#claims)) |
+| 6 | Junction topology | Per level: junctions where two owners (claims, or the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
+| 7 | Articulation | Per side: roles and capabilities; per junction of every level: case, owner and articulation, chosen top-down; final level: forms (walls, posts, lintels, cover forms) and contracts (floors, openings) ([rsp-realization.md](rsp-realization.md#articulation)) | What happens where owners meet | — (choices are deterministic until alternatives exist) | Built, baseline only (`articulate`, [rsp.md](rsp.md#articulation-baseline)) |
+| 8 | Room and connection kinds | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
+| 9 | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
+| 10 | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
+| 11 | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
 
 ```text
 design input
-  ┌ per level (generate_layout):
-  │ ─graph subdivision (one pass)→ RspGraphHistory
-  │ ─layout→ RspSeparation[], RspPlacement
-  └ ─yield (drop weak nodes forcing a stretch)→ RspGraphHistory
+  ─graph subdivision (every level)→ RspGraphHistory
+  ─layout→ RspSeparation[], RspPlacement
   ─absolute scale→ RspPlacement (metres)
   ─ownership (atoms or claims)→ RspClaims
   ─junctions→ RspJunctions
@@ -83,14 +78,12 @@ Layout resolves the forces rule by hierarchical compaction:
 
 This mirrors compaction in graph drawing's topology → shape → metrics pipeline.
 
-Yield lets weak nodes give way instead of stretching the layout. After each level is placed, the node that binds a split's spacing and is weakest (priority below 1, not the last child of its split) is dropped, if every other room stays connected and the split shrinks by at least 10%. Dropping removes the node and its connections; its subtree never exists. Merging a node into a neighbour may come later where a case supports it.
-
-Entry point: `margen_generate_rsp_graph` runs design input through yield (`generate_layout`) and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (CompuQuest's `scenes/rsp_graph_debug.tscn`) draws any level, sizes each node by its priority and colours each edge by how far its drawn direction is from its intended one, relative to its own tolerance.
+Entry point: `margen_generate_rsp_graph` runs the whole flow (graph subdivision and layout through `generate_layout`) and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (CompuQuest's `scenes/rsp_graph_debug.tscn`) draws any level, sizes each node by its priority and colours each edge by how far its drawn direction is from its intended one, relative to its own tolerance.
 
 ## Open questions
 
 - Priorities come from two built-in rules for now (design nodes 1; the off-route fraction in patterns). How should designs author them, and how should priority weigh constraints of different kinds against each other?
-- Yield only drops. When, and how, should a weak node merge into a neighbour instead?
+- How does the density that yield gave come back? Added nodes are to fill long connections and leftover space ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
 - Interlocking: packing each level loosely and only the last level precisely, so subtrees can nest into each other's gaps ([brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md#prototype-results)). It needs leaf spacing that suits atoms first.
 - How should designs of more than two nodes be resolved? Layout supports one or two design nodes for now.
 - Each split's spacing is minimal, but children sit only at their pattern directions: the closest layout per pattern, not a global optimum. A global convex solve remains a possible refinement.

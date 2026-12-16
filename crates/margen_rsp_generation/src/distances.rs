@@ -54,7 +54,7 @@ impl RspDistanceConfig {
 
 	/// This config with no bending: every edge keeps `angle_tolerance`, whatever its
 	/// priority. Line-cut claims need it, since they only join rooms whose edges keep close
-	/// to their directions; priority still decides what yields.
+	/// to their directions.
 	pub fn without_bending(self) -> Self {
 		Self {
 			weak_angle_tolerance: self.angle_tolerance,
@@ -355,7 +355,7 @@ mod tests {
 		single_node_design, start_end_design, subdivide_graph_fully, RspGraphSubdivisionConfig,
 	};
 	use crate::layout::RspLayoutError;
-	use crate::layout_decisions::{layout_decisions_markdown, resolve_layout, RspLayoutStatement, RspLayoutUnknown};
+	use crate::layout_decisions::{layout_decisions_markdown, resolve_layout, RspLayoutState, RspLayoutStatement, RspLayoutUnknown};
 	use crate::separations::{derive_separations, design_separation};
 	use crate::DEFAULT_LOOP_WEIGHT;
 	use margen_resolution::{Origin, Status};
@@ -376,6 +376,8 @@ mod tests {
 					out.push(history(start_end_design(levels), seed, loop_weight));
 				}
 			}
+			out.push(history(single_node_design(4), seed, DEFAULT_LOOP_WEIGHT));
+			out.push(history(start_end_design(4), seed, DEFAULT_LOOP_WEIGHT));
 		}
 		out
 	}
@@ -499,43 +501,36 @@ mod tests {
 		Ok((placement, bindings))
 	}
 
-	fn yielded_cases() -> Vec<RspGraphHistory> {
-		let mut out = Vec::new();
-		for seed in 0..10 {
-			for levels in 1..=4 {
-				for design in [single_node_design(levels), start_end_design(levels)] {
-					let layout = crate::generate_layout(
-						design,
-						&mut Dice::new(seed),
-						DEFAULT_LOOP_WEIGHT,
-						&RspGraphSubdivisionConfig::default(),
-						&RspDistanceConfig::default(),
-					);
-					out.push(layout.unwrap().history);
-				}
-			}
-		}
-		assert!(out.iter().any(|h| !h.dropped.is_empty()));
-		out
+	/// What bound each spacing, by split (`None`: the design).
+	fn bindings(state: &RspLayoutState) -> BTreeMap<Option<RspNodeId>, RspBinding> {
+		state
+			.statements
+			.iter()
+			.filter_map(|s| match &s.requirement {
+				RspLayoutStatement::Spacing { split, binding, .. } => Some((*split, binding.clone())),
+				_ => None,
+			})
+			.collect()
 	}
 
 	#[test]
 	fn decisions_match_the_loop() {
-		for history in cases().into_iter().chain(yielded_cases()) {
+		for history in cases() {
 			let separations = derive_separations(&history).unwrap();
 			for tolerance in tolerances() {
 				let config = config(tolerance);
 				let layout = resolve_layout(&history, &config).unwrap();
 				// In the same order too: line-cut claims index into it.
 				assert_eq!(layout.separations, separations);
-				assert_eq!(Ok((layout.placement, layout.bindings)), resolve_by_loop(&history, &separations, &config));
+				let bindings = bindings(&layout.state);
+				assert_eq!(Ok((layout.placement, bindings)), resolve_by_loop(&history, &separations, &config));
 			}
 		}
 	}
 
 	#[test]
 	fn every_spacing_is_one_decision_after_its_children() {
-		for history in cases().into_iter().chain(yielded_cases()) {
+		for history in cases() {
 			let state = resolve_layout(&history, &RspDistanceConfig::default()).unwrap().state;
 			let order: Vec<Option<RspNodeId>> = state
 				.log
@@ -563,7 +558,7 @@ mod tests {
 
 	#[test]
 	fn separations_refine_the_split_they_come_from() {
-		for history in yielded_cases() {
+		for history in cases() {
 			let state = resolve_layout(&history, &RspDistanceConfig::default()).unwrap().state;
 			let nodes: BTreeMap<RspNodeId, RspNode> = history.graphs.iter().flat_map(|g| g.nodes.values().map(|n| (n.id, *n))).collect();
 			let mut found = 0;
@@ -578,7 +573,7 @@ mod tests {
 				assert_eq!(statement.priority, state.statements[source].priority);
 				match &state.statements[source].requirement {
 					RspLayoutStatement::Split { parent, children, .. } => {
-						assert!([s.reference, s.subject].iter().all(|side| children.iter().any(|(child, _)| child == side)));
+						assert!([s.reference, s.subject].iter().all(|side| children.contains(side)));
 						assert_eq!(statement.priority, nodes[parent].priority);
 					}
 					RspLayoutStatement::Design(design) => {
@@ -595,15 +590,8 @@ mod tests {
 	/// Writes `target/rsp-layout/start-end-depth-2.decisions.md`.
 	#[test]
 	fn writes_a_decision_log() {
-		let layout = crate::generate_layout(
-			start_end_design(2),
-			&mut Dice::new(0),
-			DEFAULT_LOOP_WEIGHT,
-			&RspGraphSubdivisionConfig::default(),
-			&RspDistanceConfig::default(),
-		)
-		.unwrap();
-		let decisions = resolve_layout(&layout.history, &RspDistanceConfig::default()).unwrap();
+		let history = history(start_end_design(2), 0, DEFAULT_LOOP_WEIGHT);
+		let decisions = resolve_layout(&history, &RspDistanceConfig::default()).unwrap();
 		let log = layout_decisions_markdown(&decisions.state);
 		assert!(log.contains("spacing of the design") && log.contains("split 0: ") && log.contains("refines"));
 		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/rsp-layout");

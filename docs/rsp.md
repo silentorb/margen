@@ -9,7 +9,7 @@ The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow
 | Crate | Role |
 |-------|------|
 | `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points, convex regions (hull, half-plane clip with optional per-edge tags, area, depth, disjointness) |
-| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision, layout and yield (interleaved by `generate_layout`), absolute scale, atoms or claims and junctions, with their validators |
+| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision and layout (run in turn by `generate_layout`), absolute scale, atoms or claims and junctions, with their validators |
 | `margen_rsp_realization` | Realization ([rsp-realization.md](rsp-realization.md)): roles and capabilities, junction cases, articulation pools and the top-down choice, the baseline articulations; room features, module pools and the baseline room; the scene description; and their validators |
 
 None of these crates depends on `margen_generation*`. Hosts consume results through `margen_ffi` / `include/margen.h`.
@@ -20,7 +20,7 @@ Each node has an integer `level`: remaining subdivisions until the bottom (**0**
 
 Each node also stores an optional immediate `parent` id: the node it replaced during a split (`None` for design nodes). Parents are removed from the active graph after a pass but remain in the history (`RspGraphHistory`), which keeps one graph per pass.
 
-Each node has a `priority` from 0 to 1, set only by design and never above its parent's ([priority and yield](#priority-and-yield)).
+Each node has a `priority` from 0 to 1, set only by design and never above its parent's ([priority](#priority)).
 
 ## Angle model (2D)
 
@@ -36,10 +36,9 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 ## C ABI
 
 Design input through ownership, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)). Every output is in metres:
-- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, layout (at gap 1) and yield, one level at a time (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°; line-cut claims ignore the second and keep every edge at `angle_tolerance`), and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then ownership by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, layout at gap 1 (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°; line-cut claims ignore the second and keep every edge at `angle_tolerance`), and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then ownership by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in metres).
 - `margen_rsp_graph_node_priorities`: each node's priority, parallel to `margen_rsp_graph_nodes`.
-- `margen_rsp_graph_dropped_count`: how many nodes yield dropped (they appear nowhere in the output).
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
 - `margen_rsp_graph_claims`: the world outline, then every claim (atoms: every atom) with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, `MARGEN_RSP_CLAIM_GAP` + split id, or with atoms `MARGEN_RSP_CLAIM_ROUTE` + connection index and `MARGEN_RSP_CLAIM_DESIGN`) and its points, as offsets and counts.
 - `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source (`MARGEN_RSP_SOURCE_SEPARATION`, `_WORLD` or with atoms `_ATOM`), realized final constraint (atoms: a route has two) and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
@@ -76,9 +75,9 @@ Part of the [flow](rsp-flow.md), in `graph_subdivision.rs`. It zooms a design gr
 6. **Sibling edges:** child `j` relative to child `i` takes the direction from `i`'s pattern position to `j`'s.
 7. **Rebuild:** children get level `level − 1`, `parent` and a priority: a child that carries one of the parent's exits keeps the parent's priority, the others get `off_route_priority` × the parent's (default 0.6; with no exits, the first child keeps it). Inherited edges keep their index and their exact angle, and move to the assigned children. Sibling edges are appended.
 
-`subdivide_graph_pass` takes the first new id from the history (`RspGraphHistory::next_id`), so an id is never reused, even after a drop. `subdivide_graph_fully` repeats passes until every node is at level 0, with nothing dropped; hosts use `generate_layout`, which interleaves the passes with placement and yield. Both return an `RspGraphHistory`: one graph per pass with the design first, each pass's splits by parent, and the dropped nodes. Each split records its form, its rotation after jitter, its children with each one's pattern slot (`slots`; read directions with `child_directions`, since a drop removes a child), and where each exit went.
+`subdivide_graph_pass` takes the first new id from the history (`RspGraphHistory::next_id`), so an id is never reused. `subdivide_graph_fully` repeats passes until every node is at level 0, and hosts use `generate_layout`, which then resolves the layout. The history (`RspGraphHistory`) holds one graph per pass with the design first, and each pass's splits by parent. Each split records its form, its rotation after jitter, its children in the pattern's order (with their directions from `child_directions`), and where each exit went.
 
-**Edge ancestry:** every inherited edge keeps its index and sibling edges are appended after it. Without drops, edge `i` of one pass therefore descends from edge `i` of the pass before; a drop removes the newest graph's edges that touch the dropped node.
+**Edge ancestry:** every inherited edge keeps its index and sibling edges are appended after it. Edge `i` of one pass therefore descends from edge `i` of the pass before.
 
 **Drift measure:** `inherited_direction_drift` is the largest change of an inherited edge's angle from one pass to the next. Graph subdivision has zero drift by construction (tested). The previous flow's cell subdivision reached about 90° over seeds 0–19 at depth 3: an edge's direction could turn a quarter circle while detail was added.
 
@@ -101,7 +100,7 @@ Part of the [flow](rsp-flow.md), in `layout_decisions.rs` (`resolve_layout`). La
 | Known added by a decision | the spacing, what bound it, and where it puts the subtree's leaves around the anchor |
 
 - **Order:** every spacing waits for the ones under it and lends them its priority, so the order is always bottom-up. Priority decides nothing here until other kinds of unknown join.
-- **Output** (`RspLayoutDecisions`): the separations (the design's, then each split's in pass order, which line-cut claims index into), the placement, what bound each spacing, and the resolution itself. `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
+- **Output** (`RspLayoutDecisions`): the separations (the design's, then each split's in pass order, which line-cut claims index into), the placement, and the resolution itself. `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
 - **Errors** (`RspLayoutError`): a design layout can't place, or an invalid config.
 - **Randomness:** none.
 
@@ -162,39 +161,36 @@ How `compaction` decides distances (`distances.rs`).
 
 **Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within its own tolerance).
 
-**What bound it:** each spacing comes with its `RspBinding` (the spacing, the kind of bound, and the two leaves of the binding bound), which yield reads.
+**What bound it:** each spacing comes with its `RspBinding` (the spacing, the kind of bound, and the two leaves of the binding bound). The decision log shows it.
 
-## Priority and yield
+<a id="priority-and-yield"></a>
 
-Part of the [flow](rsp-flow.md), in `layout.rs` (`generate_layout`), from the [priority and density brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md). Layouts used to stretch: every connection had to keep within 20° of its direction, so two connected leaves deep inside two big subtrees pushed those subtrees apart, and most of the world was empty rock. Priority lets weak parts give way instead.
+## Priority
+
+Part of the [flow](rsp-flow.md): set in graph subdivision, used by layout, from the [priority and density brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md). Layouts used to stretch: every connection had to keep within 20° of its direction, so two connected leaves deep inside two big subtrees pushed those subtrees apart, and most of the world was empty rock. Priority lets weak connections bend instead.
 
 **Priority:** every node has one, from 0 to 1, and it comes only from design.
 - Design nodes have 1.
 - Graph subdivision gives each child one, never above its parent's: children carrying the parent's connections keep its priority (the **red routes**), the others get `off_route_priority` × it (0.6 by default).
-- `off_route_priority = 1` gives every node priority 1: no bending and no drops, exactly the layout before priority (tested).
+- `off_route_priority = 1` gives every node priority 1: no bending, exactly the layout before priority.
 
 **Orientation priority:** each edge's tolerance follows its priority, from 20° at 1 to 60° at 0 (see [spacings](#spacings)). Red routes keep strict directions; filler bends.
 
-**Yield** (drop only): after each level is subdivided and placed, the newest level's nodes may yield.
-1. Candidates are the two leaves that bind some split's spacing, created by the newest pass, with priority below 1 and not the last child left in their split.
-2. The weakest goes first (then the most stretched split, then the lowest id); each node is tried once.
-3. It is dropped if every other room stays connected without it and the split's spacing shrinks to at most 90% (`YIELD_SHRINK`). Its connections go, and its subtree never exists.
+**Nothing is dropped.** A yield phase used to drop weak nodes that stretched the layout, after each level. It was removed ([comparison](journal/2026-12-16-rsp-drops-yield.md)): it cost about a third of the rooms, its drops left some connections without a passage, and it kept graph subdivision and layout from merging.
 
-Whether a drop shrinks the spacing is found by resolving again without the node: a [provisional method](fallbacks.md).
+**Check:** `validate_priorities` independently verifies that every priority lies in `[0, 1]` and never exceeds the parent's, that no id names two nodes, that each split has one child per direction of its pattern, and that the final graph is connected.
 
-**Check:** `validate_priorities` independently verifies that every priority lies in `[0, 1]` and never exceeds the parent's, that no id names two nodes, that dropped nodes appear nowhere, that each split's slots are distinct, and that the final graph is connected.
+**Measured** (`report_density`; atoms at a 10 m gap, 50 seeds × both designs, medians):
 
-**Measured** (`report_density`; atoms at a 10 m gap, 25 seeds × both designs, medians):
-
-| Depth | Before (off-route 1): m² per room / unowned space | Priority (0.6): m² per room / unowned space | Rooms dropped | Worst bend | Failed maps |
+| Depth | Every priority 1 (off-route 1): m² per room / unowned space | Priority (0.6): m² per room / unowned space | Rooms | Worst bend | Failed maps |
 |---|---|---|---|---|---|
-| 3 | 419 / 59% | 215 / 32% | 3.2 of 30.5 | 36° | 0 of 50 |
-| 4 | 1 136 / 81% | 401 / 59% | 6.6 of 86 | 46° | 0 of 50 |
-| 5 | 3 512 / 93% | 883 / 78% | 13.6 of 243 | 51° | 1 of 50 |
+| 3 | 419 / 59% | 248 / 42% | 30.5 | 36° | 0 of 100 |
+| 4 | 1 188 / 82% | 497 / 67% | 86 | 46° | 0 of 100 |
+| 5 | 3 473 / 93% | 1 080 / 83% | 243 | 51° | 0 of 100 |
 
-Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design). The failures are atoms finding no door-wide route for a connection (`NoPassage`) after drops at depth 5 (2 of 100 maps in the realization sweep, which accepts at most 2 there); depths 0–4 have none. Generation reports them as failures, and [task 0010](../tasks/0010-rsp-passages-by-construction.md) is the fix.
+Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design). A failed map is one where atoms find no door-wide route for a connection (`NoPassage`). None do on the sweeps, which accept no failures, but nothing guarantees it until passages are built by construction ([task 0010](../tasks/0010-rsp-passages-by-construction.md)).
 
-**Line-cut claims** keep every edge strict (`without_bending`): bent edges can leave connected rooms whose claims don't touch. Drops still apply.
+**Line-cut claims** keep every edge strict (`without_bending`): bent edges can leave connected rooms whose claims don't touch.
 
 **Randomness:** none.
 

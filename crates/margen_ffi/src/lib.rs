@@ -933,7 +933,7 @@ pub struct MargenRspMeetingPoint {
 ///   from the hierarchy) or `MARGEN_RSP_REALIZATION_CLAIMS` (1: line-cut claims).
 /// - `off_route_priority`: priority of a child that carries none of its parent's connections,
 ///   as a fraction of the parent's (default 0.6, in `(0, 1]`). 1 gives every node priority 1:
-///   no bending and no drops, the layout before priority.
+///   no bending, the layout before priority.
 /// - `weak_angle_tolerance`: largest deviation of a priority-0 edge, radians (default 60°, in
 ///   `[angle_tolerance, π/2)`; below `angle_tolerance` it is raised to it). Line-cut claims
 ///   ignore it: every edge keeps `angle_tolerance` there.
@@ -960,8 +960,6 @@ pub struct MargenRspGraph {
 	positions: Vec<MargenVec2>,
 	/// Parallel to `node_ids`: each node's priority (0–1).
 	priorities: Vec<f32>,
-	/// Nodes yield dropped.
-	dropped_count: usize,
 	/// Per level (design first, leaves last): ranges into `layer_node_ids`.
 	layer_node_offsets: Vec<u32>,
 	layer_node_counts: Vec<u32>,
@@ -1170,7 +1168,6 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		levels: Vec::with_capacity(nodes.len()),
 		positions: Vec::with_capacity(nodes.len()),
 		priorities: Vec::with_capacity(nodes.len()),
-		dropped_count: history.dropped.len(),
 		layer_node_offsets: Vec::new(),
 		layer_node_counts: Vec::new(),
 		layer_node_ids: Vec::new(),
@@ -1412,21 +1409,6 @@ pub unsafe extern "C" fn margen_rsp_graph_node_priorities(
 	MARGEN_OK
 }
 
-/// How many nodes yield dropped (they appear nowhere in the output).
-#[no_mangle]
-pub unsafe extern "C" fn margen_rsp_graph_dropped_count(
-	handle: *const MargenRspGraph,
-	out_count: *mut usize,
-) -> MargenStatus {
-	clear_last_error();
-	if handle.is_null() || out_count.is_null() {
-		set_last_error("null pointer in margen_rsp_graph_dropped_count");
-		return MARGEN_ERR_INVALID_ARGUMENT;
-	}
-	*out_count = (*handle).dropped_count;
-	MARGEN_OK
-}
-
 /// Each level's graph (design first, leaves last): node ids at
 /// `layer_node_ids[node_offsets[k] .. + node_counts[k]]` and constraints (intended angles) at
 /// `layer_constraints[constraint_offsets[k] .. + constraint_counts[k]]`.
@@ -1657,7 +1639,6 @@ mod tests {
 				let mut handle: *mut MargenRspGraph = ptr::null_mut();
 				assert_eq!(margen_generate_rsp_graph(4, &config, &mut handle), MARGEN_OK);
 				let target = &*handle;
-				assert_eq!(target.dropped_count, 0);
 				assert!(target.priorities.iter().all(|p| *p == 1.0));
 
 				let graph_design = if design == 0 { single_node_design(3) } else { start_end_design(3) };
@@ -1724,9 +1705,6 @@ mod tests {
 				assert!(priorities.iter().all(|p| (0.0..=1.0).contains(p)));
 				assert!(parents.iter().zip(priorities).filter(|(p, _)| **p == RSP_NO_PARENT).all(|(_, q)| *q == 1.0));
 				assert!(priorities.iter().any(|p| *p < 1.0), "default off-route priority is 0.6");
-				let mut dropped = usize::MAX;
-				assert_eq!(margen_rsp_graph_dropped_count(handle, &mut dropped), MARGEN_OK);
-				assert!(dropped < count);
 
 				let mut layer_count = 0usize;
 				let mut node_offsets: *const u32 = ptr::null();

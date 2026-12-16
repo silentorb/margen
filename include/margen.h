@@ -237,10 +237,9 @@ typedef struct MargenRspConstraint {
 	float angle;
 } MargenRspConstraint;
 
-/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision and layout
- * one level at a time, with yield (weak nodes dropped) after each level -> absolute scale ->
- * atoms (or line-cut claims) -> junctions -> articulation -> scene. Every output is in
- * metres. */
+/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision -> layout ->
+ * absolute scale -> atoms (or line-cut claims) -> junctions -> articulation -> scene. Every
+ * output is in metres. */
 
 /* MargenRspGraphConfig.realization: how ownership divides the world. */
 #define MARGEN_RSP_REALIZATION_ATOMS 0u  /* convex atoms grown from the hierarchy (default) */
@@ -256,7 +255,7 @@ typedef struct MargenRspConstraint {
  * in (0, pi/2)). realization: MARGEN_RSP_REALIZATION_ATOMS or _CLAIMS (anything else is
  * atoms). off_route_priority 0.6 (in (0, 1]): priority of a child that carries none of its
  * parent's connections, as a fraction of the parent's; 1 gives every node priority 1 (no
- * bending, no drops: the layout before priority). weak_angle_tolerance 60 degrees (largest
+ * bending: the layout before priority). weak_angle_tolerance 60 degrees (largest
  * deviation of a priority-0 edge; radians, in (0, pi/2), raised to angle_tolerance if
  * below it; line-cut claims ignore it). A zero-initialised config takes every default.
  */
@@ -300,9 +299,6 @@ MargenStatus margen_rsp_graph_node_priorities(
 	const MargenRspGraph *handle,
 	const float **out_priorities,
 	size_t *out_count);
-
-/* How many nodes yield dropped (they appear nowhere in the output). */
-MargenStatus margen_rsp_graph_dropped_count(const MargenRspGraph *handle, size_t *out_count);
 
 /*
  * Each level's graph, design first and leaves last. Level k's node ids are

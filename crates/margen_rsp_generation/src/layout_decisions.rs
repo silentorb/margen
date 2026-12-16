@@ -13,7 +13,7 @@
 //! - **Conversion:** a decided spacing becomes a known, with the positions it gives its subtree's
 //!   leaves around the split's anchor.
 //!
-//! Layout decisions only add. Yield, which removes nodes, stays outside (`layout.rs`).
+//! Layout decisions only add: none removes a node.
 
 use margen_resolution::{
 	columns_key, decisions_markdown, key_markdown, resolve, solvers_key, statements_markdown, Conflict, Origin, Outcome, Problem, Rules, Scope, Solver,
@@ -43,8 +43,8 @@ pub enum RspLayoutStatement {
 		parent: RspNodeId,
 		form: RspSplitForm,
 		rotation: f64,
-		/// Each child with its pattern slot.
-		children: Vec<(RspNodeId, usize)>,
+		/// One child per direction of the pattern, in its order.
+		children: Vec<RspNodeId>,
 	},
 	/// Everything under `subject` lies at least the gap beyond everything under `reference`.
 	Separation(RspSeparation),
@@ -104,8 +104,6 @@ pub struct RspLayoutDecisions {
 	/// The design's separation, then each split's, in pass order.
 	pub separations: Vec<RspSeparation>,
 	pub placement: RspPlacement,
-	/// What bound each split's spacing (by parent; `None` for the design).
-	pub bindings: BTreeMap<Option<RspNodeId>, RspBinding>,
 	/// The resolution's store and log ([`layout_decisions_markdown`]).
 	pub state: RspLayoutState,
 }
@@ -120,16 +118,16 @@ pub fn resolve_layout(history: &RspGraphHistory, config: &RspDistanceConfig) -> 
 	let problem = layout_problem(history, design, config);
 	let rules = layout_rules(problem.unknowns.len());
 	let state = resolve(problem, &rules, &mut LayoutContext { gap: config.gap }).map_err(|_| RspLayoutError::Unresolved)?;
-	let bindings = decided_bindings(&state);
-	let spacings: BTreeMap<RspNodeId, f64> = bindings.iter().filter_map(|(split, b)| split.map(|id| (id, b.spacing))).collect();
-	let design_spacing = bindings.get(&None).map_or(0.0, |b| b.spacing);
+	let decided = decided_spacings(&state);
+	let spacings: BTreeMap<RspNodeId, f64> = decided.iter().filter_map(|(split, spacing)| split.map(|id| (id, *spacing))).collect();
+	let design_spacing = decided.get(&None).copied().unwrap_or(0.0);
 	let placement = RspPlacement {
 		positions: place_from_spacings(history, &design_directions(history, design.as_ref()), design_spacing, &spacings),
 		spacings,
 		design_spacing,
 		gap: config.gap,
 	};
-	Ok(RspLayoutDecisions { separations: separations_in_order(&state), placement, bindings, state })
+	Ok(RspLayoutDecisions { separations: separations_in_order(&state), placement, state })
 }
 
 /// The requirements (the design, then splits in pass order, then edges in order: the first of two
@@ -143,8 +141,8 @@ fn layout_problem(history: &RspGraphHistory, design: Option<RspSeparation>, conf
 	let mut requirements: Vec<(RspLayoutStatement, f32, Scope)> =
 		design.iter().map(|s| (RspLayoutStatement::Design(*s), 1.0, node_scope([s.reference, s.subject]))).collect();
 	requirements.extend(history.splits.iter().flatten().map(|(parent, split)| {
-		let children = split.children.iter().copied().zip(split.slots.iter().copied()).collect();
-		let statement = RspLayoutStatement::Split { parent: *parent, form: split.form, rotation: split.rotation, children };
+		let statement =
+			RspLayoutStatement::Split { parent: *parent, form: split.form, rotation: split.rotation, children: split.children.clone() };
 		(statement, priority_of(*parent), node_scope(split.children.iter().copied()))
 	}));
 	if let Some(last) = history.graphs.last() {
@@ -279,7 +277,7 @@ fn arrangement_of(statement: &RspLayoutStatement) -> Option<Arrangement> {
 		RspLayoutStatement::Design(s) => Some(design_pair_directions(s)),
 		RspLayoutStatement::Split { form, rotation, children, .. } => {
 			let offsets = pattern_for(*form).offsets;
-			Some(children.iter().map(|(child, slot)| (*child, unit(rotation + offsets[*slot]))).collect())
+			Some(children.iter().zip(offsets).map(|(child, offset)| (*child, unit(rotation + offset))).collect())
 		}
 		_ => None,
 	}
@@ -329,13 +327,13 @@ fn separations_in_order(state: &RspLayoutState) -> Vec<RspSeparation> {
 	out.into_iter().map(|(_, separation)| separation).collect()
 }
 
-/// Every decided spacing and what bound it, by split (`None`: the design).
-fn decided_bindings(state: &RspLayoutState) -> BTreeMap<Option<RspNodeId>, RspBinding> {
+/// Every decided spacing, by split (`None`: the design).
+fn decided_spacings(state: &RspLayoutState) -> BTreeMap<Option<RspNodeId>, f64> {
 	state
 		.statements
 		.iter()
 		.filter_map(|s| match &s.requirement {
-			RspLayoutStatement::Spacing { split, binding, .. } => Some((*split, binding.clone())),
+			RspLayoutStatement::Spacing { split, binding, .. } => Some((*split, binding.spacing)),
 			_ => None,
 		})
 		.collect()
@@ -352,7 +350,7 @@ fn describe_statement(statement: &RspLayoutStatement) -> String {
 	match statement {
 		RspLayoutStatement::Design(s) => format!("design: {} from {} at {:.0}°", s.subject.0, s.reference.0, s.angle.to_degrees()),
 		RspLayoutStatement::Split { parent, form, rotation, children } => {
-			let children: Vec<String> = children.iter().map(|(child, _)| child.0.to_string()).collect();
+			let children: Vec<String> = children.iter().map(|child| child.0.to_string()).collect();
 			format!("split {}: {form:?} at {:.0}°, children {}", parent.0, rotation.to_degrees(), children.join(", "))
 		}
 		RspLayoutStatement::Separation(s) => format!("{} separated from {} at {:.0}°", s.subject.0, s.reference.0, s.angle.to_degrees()),

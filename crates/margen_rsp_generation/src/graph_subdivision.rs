@@ -239,13 +239,10 @@ pub fn sibling_angle(pattern: &RspPattern, rotation: f64, i: usize, j: usize) ->
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspGraphSplit {
 	pub form: RspSplitForm,
-	/// Pattern rotation after jitter (radians): child `k` faces `rotation + offsets[slots[k]]`.
+	/// Pattern rotation after jitter (radians): child `k` faces `rotation + offsets[k]`.
 	pub rotation: f64,
-	/// The children that exist. Yield may drop some of the pattern's children, so read each
-	/// child's pattern slot from `slots`, never from its index here.
+	/// One child per direction of the pattern, in its order.
 	pub children: Vec<RspNodeId>,
-	/// Pattern slot (index into the pattern's offsets) of each child, parallel to `children`.
-	pub slots: Vec<usize>,
 	/// Child id for each inherited edge index of the parent.
 	pub exit_children: BTreeMap<usize, RspNodeId>,
 	pub sibling_edges: Vec<RspConstraint>,
@@ -304,7 +301,6 @@ pub fn split_graph_node(
 	RspGraphSplit {
 		form,
 		rotation,
-		slots: (0..children.len()).collect(),
 		children,
 		exit_children,
 		sibling_edges,
@@ -317,13 +313,8 @@ impl RspGraphSplit {
 		let pattern = pattern_for(self.form);
 		self.children
 			.iter()
-			.zip(&self.slots)
-			.map(move |(child, slot)| (*child, self.rotation + pattern.offsets[*slot]))
-	}
-
-	/// The child in pattern slot `slot`, if it exists.
-	pub fn child_in_slot(&self, slot: usize) -> Option<RspNodeId> {
-		self.slots.iter().position(|s| *s == slot).map(|k| self.children[k])
+			.zip(pattern.offsets)
+			.map(|(child, offset)| (*child, self.rotation + offset))
 	}
 }
 
@@ -333,9 +324,6 @@ impl RspGraphSplit {
 pub struct RspGraphHistory {
 	pub graphs: Vec<RspGraph>,
 	pub splits: Vec<BTreeMap<RspNodeId, RspGraphSplit>>,
-	/// Nodes yield dropped, in the order they went. A dropped node appears in no graph and no
-	/// split; its id is never reused.
-	pub dropped: Vec<RspNodeId>,
 }
 
 impl RspGraphHistory {
@@ -344,16 +332,14 @@ impl RspGraphHistory {
 		Self {
 			graphs: vec![design],
 			splits: Vec::new(),
-			dropped: Vec::new(),
 		}
 	}
 
-	/// One more than the largest id ever used (in any graph, or dropped).
+	/// One more than the largest id used in any graph.
 	pub fn next_id(&self) -> u32 {
 		self.graphs
 			.iter()
 			.flat_map(|g| g.nodes.keys())
-			.chain(&self.dropped)
 			.map(|id| id.0.saturating_add(1))
 			.max()
 			.unwrap_or(0)
@@ -451,8 +437,7 @@ pub fn clamp_off_route_priority(value: f32) -> f32 {
 }
 
 /// Repeat [`subdivide_graph_pass`] until every node has `level == 0`. The first graph is
-/// `design`; each later one is the result of one pass. Nothing is dropped (generation with
-/// yield is [`crate::generate_layout`]).
+/// `design`; each later one is the result of one pass.
 pub fn subdivide_graph_fully(
 	design: RspGraph,
 	dice: &mut Dice,
@@ -777,16 +762,15 @@ mod tests {
 	}
 
 	#[test]
-	fn slots_match_the_pattern() {
+	fn children_match_the_pattern() {
 		for seed in 0..20 {
 			let history = subdivide_graph_fully(start_end_design(3), &mut Dice::new(seed), DEFAULT_LOOP_WEIGHT, &config());
 			for split in history.splits.iter().flat_map(|p| p.values()) {
 				let pattern = pattern_for(split.form);
-				assert_eq!(split.slots, (0..pattern.offsets.len()).collect::<Vec<_>>());
+				assert_eq!(split.children.len(), pattern.offsets.len());
 				for (k, (child, direction)) in split.child_directions().enumerate() {
 					assert_eq!(child, split.children[k]);
 					assert_eq!(direction, split.rotation + pattern.offsets[k]);
-					assert_eq!(split.child_in_slot(k), Some(child));
 				}
 			}
 			assert_eq!(history.next_id(), history.graphs.last().unwrap().nodes.keys().last().unwrap().0 + 1);

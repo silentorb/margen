@@ -957,9 +957,9 @@ mod tests {
 		use crate::graph_subdivision::wrap_angle;
 		for depth in [3, 4, 5] {
 			for off_route in [1.0f32, 0.6] {
-				let (mut per_room, mut owned, mut dropped, mut rooms) = (Vec::new(), Vec::new(), 0usize, 0usize);
+				let (mut per_room, mut owned, mut rooms) = (Vec::new(), Vec::new(), 0usize);
 				let (mut worst, mut failures, mut maps) = (0.0f64, 0usize, 0usize);
-				for seed in 0..25 {
+				for seed in 0..50 {
 					for design in [single_node_design(depth), start_end_design(depth)] {
 						maps += 1;
 						let mut dice = Dice::new(seed);
@@ -990,7 +990,6 @@ mod tests {
 						}
 						per_room.push(total / last.nodes.len() as f64);
 						owned.push(100.0 * space / total);
-						dropped += layout.history.dropped.len();
 						rooms += last.nodes.len();
 					}
 				}
@@ -999,11 +998,10 @@ mod tests {
 					if v.is_empty() { f64::NAN } else { v[v.len() / 2] }
 				};
 				println!(
-					"depth {depth} off-route {off_route}: m2/room {:.0} owned {:.0}% rooms {:.1} dropped {:.1} worst bend {worst:.0} failures {failures}/{maps}",
+					"depth {depth} off-route {off_route}: m2/room {:.0} owned {:.0}% rooms {:.1} worst bend {worst:.0} failures {failures}/{maps}",
 					median(&mut per_room),
 					median(&mut owned),
 					rooms as f64 / (maps - failures) as f64,
-					dropped as f64 / maps as f64,
 				);
 			}
 		}

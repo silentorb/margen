@@ -128,11 +128,6 @@ fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
 	run_mode(design, seed, false).expect("atoms")
 }
 
-/// Maps the atom sweep may lose at depth 5, where atoms sometimes find no door-wide route for
-/// a connection after yield's drops (`NoPassage`; margen task 0009). Any other failure, or
-/// more of these, still fails the sweep.
-const ACCEPTED_DEPTH_5_NO_PASSAGE: usize = 2;
-
 /// The stages through junctions with line-cut claims, or with atoms.
 fn run_mode(design: margen_rsp::RspGraph, seed: i32, atoms: bool) -> Result<Run, RspAtomsError> {
 	let mut dice = Dice::new(seed);
@@ -192,7 +187,6 @@ fn sweep(atoms: bool, depths: Vec<i32>) {
 	let config = RspArticulationConfig::default();
 	let (mut narrowest, mut longest_post, mut merged, mut maps) = (f64::INFINITY, 0.0f64, 0usize, 0usize);
 	let mut failures = Vec::new();
-	let mut accepted = Vec::new();
 	let (mut widths, mut posts): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
 	let (mut triangles, mut rooms): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
 	for depth in depths {
@@ -200,10 +194,6 @@ fn sweep(atoms: bool, depths: Vec<i32>) {
 			for design in [single_node_design(depth), start_end_design(depth)] {
 				let r = match run_mode(design, seed, atoms) {
 					Ok(r) => r,
-					Err(e @ RspAtomsError::NoPassage { .. }) if depth == 5 => {
-						accepted.push(format!("depth {depth} seed {seed}: {e:?}"));
-						continue;
-					}
 					Err(e) => {
 						failures.push(format!("depth {depth} seed {seed}: {e:?}"));
 						continue;
@@ -277,8 +267,6 @@ fn sweep(atoms: bool, depths: Vec<i32>) {
 	println!("triangles per map: {}", quantiles(&mut triangles));
 	println!("rooms per map: {}", quantiles(&mut rooms));
 	assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
-	println!("accepted depth-5 failures: {accepted:?}");
-	assert!(accepted.len() <= ACCEPTED_DEPTH_5_NO_PASSAGE, "{accepted:#?}");
 }
 
 fn square_room() -> RspRoomFeature {
