@@ -113,9 +113,21 @@ Part of the [flow](rsp-flow.md), in `distances.rs`. It is the first stage that p
 
 **The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. `resolve_distances(history, separations, config)` solves it by **hierarchical compaction**: closed-form bounds, with no trial and error and no iteration.
 
+**Decisions:** the spacings are decided through the [resolution system](resolution.md) (`layout_decisions.rs`). This is the first step of merging RSP's layout stages into one ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
+
+| Resolution system | Here |
+|---|---|
+| Requirements (all essential) | every separation; every final edge's direction within its tolerance |
+| Unknowns | the spacing of each split, and of the design when it has two nodes |
+| Prerequisites | the spacings of the split's own children |
+| Solver | `compaction`: the bounds below (`compact`) |
+| Known added by a decision | the spacing, what bound it, and where it puts the subtree's leaves around the anchor |
+
+Every spacing waits for the ones under it and lends them its priority, so the order is always bottom-up: priority decides nothing here until other kinds of unknown join. The positions follow from the spacings and aren't decided. A test keeps the plain bottom-up loop this replaced and checks that the decisions match it exactly.
+
 **Steps:**
 1. **Crossing edges** (`crossing_edges`): every final edge parts at exactly one split, its endpoints' lowest common ancestor, or at the design level. That is the only place its length and direction are decided.
-2. **Bottom-up spacing:** splits are visited from the deepest pass up.
+2. **Bottom-up spacing:** each split's spacing is decided after its children's.
    - Each subtree is already laid out relative to its own anchor.
    - A split places its children's subtrees at `s · u_k`, where `u_k = unit(rotation + offset_k)` are the pattern directions. `s` is the smallest value satisfying both kinds of bound below.
    - **Separations**, for each pair of children with its separation normal `n`: `s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q`.
@@ -137,7 +149,7 @@ Part of the [flow](rsp-flow.md), in `distances.rs`. It is the first stage that p
 
 **Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within its own tolerance).
 
-`resolve_with_bindings` also reports what bound each split's spacing (`RspBinding`: the spacing and the two leaves of the binding bound), which yield reads.
+`resolve_with_bindings` also reports what bound each split's spacing (`RspBinding`: the spacing, the kind of bound, and the two leaves of the binding bound), which yield reads. `resolve_distance_decisions` also returns the resolution itself, and `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
 
 **Randomness:** none.
 

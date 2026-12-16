@@ -372,6 +372,35 @@ mod tests {
 		assert_eq!(layout(start_end_design(4), 3, 0.6), layout(start_end_design(4), 3, 0.6));
 	}
 
+	/// Times layout by depth, with a fingerprint of every layout's exact output, to compare one
+	/// build with another: `cargo test --release -p margen_rsp_generation report_layout_time --
+	/// --ignored --nocapture`.
+	#[test]
+	#[ignore = "a timing report"]
+	fn report_layout_time() {
+		use std::hash::{DefaultHasher, Hash, Hasher};
+		for depth in 1..=5 {
+			let mut fingerprint = DefaultHasher::new();
+			let mut elapsed = std::time::Duration::ZERO;
+			let mut slowest = std::time::Duration::ZERO;
+			let seeds = 10;
+			for seed in 0..seeds {
+				let start = std::time::Instant::now();
+				let out = layout(start_end_design(depth), seed, 0.6);
+				let took = start.elapsed();
+				elapsed += took;
+				slowest = slowest.max(took);
+				format!("{out:?}").hash(&mut fingerprint);
+			}
+			eprintln!(
+				"depth {depth}: mean {:.2} ms, slowest {:.2} ms, fingerprint {:016x}",
+				elapsed.as_secs_f64() * 1000.0 / f64::from(seeds),
+				slowest.as_secs_f64() * 1000.0,
+				fingerprint.finish()
+			);
+		}
+	}
+
 	#[test]
 	fn validator_catches_bad_histories() {
 		let good = layout(start_end_design(2), 1, 0.6);

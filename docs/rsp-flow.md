@@ -18,6 +18,14 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 - **Priority comes only from design.** Each node has a priority from 0 to 1: the design input sets it, and each pattern gives its children a priority never above the parent's. Priority decides what gives way when constraints compete: weak connections bend further, and weak nodes may yield. There are no default priorities outside design.
 - **Density.** Space should be varied complexity, not uniform emptiness. A layout shouldn't stretch its strong routes apart to satisfy filler ([brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md)).
 
+## Direction: one layout stage
+
+Separations, distance resolution, the planned sizing and graph subdivision are to become **one layout stage**: one set of requirements and prioritized unknowns in the [resolution system](resolution.md), so that decisions of different kinds can be weighed against each other. They merge one at a time, with RSP working after every step ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). Distance resolution runs on the system already, with the spacing of each split as its only kind of unknown.
+
+- **Layout only adds.** No layout decision removes a node.
+- **Yield stays out.** It is a separate phase around distance resolution, and may be dropped: adding and removing nodes in one decision loop could go on forever.
+- **Room and connection kinds** stay a separate stage.
+
 ## Data models and transitions
 
 Stages are named, never numbered or lettered in prose: the flow is meant to change as margen grows, with stages added, merged, split and moved. The **Order** column is only their current position, not an identity, so don't cite it elsewhere.
@@ -29,7 +37,7 @@ Graph subdivision, separations, distance resolution and yield are **interleaved*
 | 1 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels and priority 1; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated | Built |
 | 2 | Graph subdivision (`subdivide_graph_pass`; primary constraints) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per pass, plus each pass's splits with form, rotation and each child's pattern slot): every edge has a frozen direction, every node a priority | Topology one level finer per pass: children, sibling edges, loops, which child inherits each edge, each child's priority | Bounded pattern orientation jitter; form-pool shuffle (choosing forms by context is still to come) | Built |
 | 3 | Separation constraints (`derive_separations`; secondary) | `RspSeparation` per design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree); the minimum gap is set in distance resolution | Sidedness / abstract cells | — | Built |
-| 4 | Distance resolution (`resolve_distances`; forces rule) | `RspPlacement`: a position for every node in relative units, plus each split's spacing; each edge's direction tolerance follows its priority | Relative distance | — | Built |
+| 4 | Distance resolution (`resolve_distances`; forces rule, decided through the [resolution system](resolution.md)) | `RspPlacement`: a position for every node in relative units, plus each split's spacing; each edge's direction tolerance follows its priority | Relative distance | — | Built |
 | 5 | Yield | The same models without the nodes that yielded (`RspGraphHistory::dropped`) | Which weak nodes give way: a node forcing a split to stretch is dropped, if the rest stays connected | — | Built, drop only ([rsp.md](rsp.md#priority-and-yield)) |
 | 6 | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 4), applied once | — | Built ([rsp.md](rsp.md#absolute-scale)) |
 | 7 | Ownership: atoms (default) or line-cut claims | **Atoms:** the world divided into convex atoms grown from the hierarchy, each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open. **Claims:** nested convex claims cut by separation lines within distance resolution's gaps. Both in the `RspClaims` shape ([rsp-realization.md](rsp-realization.md#ownership)) | Ownership and topology (points → boundaries), not final shape | Atoms: bounded (seeding and filling, from the generation dice); claims: — | Built (`derive_atoms`, [rsp.md](rsp.md#atoms); `derive_claims`, [rsp.md](rsp.md#claims)) |

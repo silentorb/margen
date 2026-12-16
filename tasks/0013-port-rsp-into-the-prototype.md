@@ -1,12 +1,13 @@
 ---
 id: 13
 title: Port RSP's flow into the requirements prototype as decisions, then back to RSP
-status: in-progress
+status: dropped
 area: requirements-prototype
 created: 2026-12-14
 related:
   - docs/requirements-prototype.md
   - docs/resolution.md
+  - tasks/0014-rsp-layout-on-the-decision-system.md
   - docs/rsp-flow.md
   - docs/journal/2026-12-14-rsp-into-the-prototype-brainstorm.md
   - docs/journal/2026-12-13-requirements-nodes-not-discs-brainstorm.md
@@ -45,6 +46,7 @@ Then the port back: RSP's layout stages give way to the decisions.
 
 ## Notes
 
+- 2026-12-16: **Dropped** after step 4. Porting RSP into the prototype as a step toward porting it back had become busy work. The prototype → RSP direction resumes in [task 0014](0014-rsp-layout-on-the-decision-system.md), broken up differently: one RSP stage moves onto the resolution system with its method unchanged, and the others merge into it one at a time. Steps 1–4 stay in the prototype, which is kept as a reference; step 5 was planned but not built.
 - 2026-12-14: One atom per node means a node can't hold legs at narrow angles (their doors and corridor atoms cut into each other), so a loop with a narrow corner can't close with straight legs. Added path nodes (step 6) are what bend them.
 - 2026-12-14: The hierarchy alone fails where a loop closes between subtrees (a three-room loop at depth 1 holds on 11 of 24 seeds; one room at depth 2 on 13, at depth 3 on 3, at depth 4 on none). Leaves are placed one at a time and nothing reserves room for a subtree, so the loop's frozen directions no longer meet. Steps 3 and 5 are expected to lift it; `depth_report` measures each step's effect. Until separations, requirements between unconnected rooms conflict at depth ≥ 1.
 - 2026-12-14: Separations alone barely move the depth limits (three-room loop at depth 1: 11 → 15 of 24; one room at depth 2: 13 → 14; at depth 3: 3 → 2). They keep subtrees apart but nothing reserves room for one: that is step 5, whose spacing bounds read these separations.

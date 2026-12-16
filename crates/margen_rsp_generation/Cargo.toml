@@ -6,5 +6,6 @@ description = "Relative Space Partitioning (RSP) generation and metric layout"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+margen_resolution = { path = "../margen_resolution" }
 margen_rsp = { path = "../margen_rsp" }
 mythic_dice = { workspace = true }

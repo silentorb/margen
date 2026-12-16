@@ -27,7 +27,8 @@ mod log;
 
 pub use log::{columns_key, decisions_markdown, key_markdown, solvers_key, statements_markdown};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 pub type StatementId = usize;
 pub type UnknownId = usize;
@@ -97,6 +98,13 @@ pub struct State<R, U> {
 	/// Requirements as they entered, in order.
 	pub entered: Vec<Entered>,
 	pub log: Vec<LogEntry>,
+}
+
+/// Nothing given, nothing asked.
+impl<R, U> Default for State<R, U> {
+	fn default() -> Self {
+		Self { statements: Vec::new(), unknowns: Vec::new(), resolved: BTreeSet::new(), drops: Vec::new(), entered: Vec::new(), log: Vec::new() }
+	}
 }
 
 /// One requirement entering the store.
@@ -192,31 +200,31 @@ pub enum Failure {
 
 /// Resolve a problem.
 pub fn resolve<R, U, V, C>(problem: Problem<R, U>, rules: &Rules<R, U, V, C>, context: &mut C) -> Result<State<R, U>, (Failure, State<R, U>)> {
-	let mut state = State { statements: problem.statements, unknowns: problem.unknowns, resolved: BTreeSet::new(), drops: Vec::new(), entered: Vec::new(), log: Vec::new() };
+	let mut state = State { statements: problem.statements, unknowns: problem.unknowns, ..State::default() };
+	// Only given requirements wait (whatever is added later is active), so entering once is enough.
+	enter_waiting(&mut state, rules, context);
+	let mut agenda = Agenda::default();
+	let mut scopes = ScopeIndex::default();
 	loop {
-		enter_waiting(&mut state, rules, context);
-		let open: Vec<UnknownId> = (0..state.unknowns.len()).filter(|u| !state.resolved.contains(u)).collect();
-		if open.is_empty() {
+		agenda.update(&state);
+		scopes.update(&state.statements);
+		if agenda.open.is_empty() {
 			return Ok(state);
 		}
 		if state.log.len() >= rules.max_decisions {
 			let decisions = state.log.len();
 			return Err((Failure::Bound { decisions }, state));
 		}
-		let effective = effective_priorities(&state);
-		let Some(id) = open
-			.iter()
-			.copied()
-			.filter(|u| is_ready(&state.unknowns[*u], &state.resolved))
-			.max_by(|a, b| effective[a].total_cmp(&effective[b]).then(b.cmp(a)))
-		else {
-			return Err((Failure::Stalled { unknowns: open }, state));
+		let Some(id) = agenda.next() else {
+			return Err((Failure::Stalled { unknowns: agenda.open }, state));
 		};
 		let unknown = &state.unknowns[id];
-		let relevant: Vec<StatementId> = (0..state.statements.len())
+		let relevant: Vec<StatementId> = scopes
+			.overlapping(&unknown.scope)
+			.into_iter()
 			.filter(|s| {
 				let statement = &state.statements[*s];
-				statement.status == Status::Active && overlaps(&statement.scope, &unknown.scope) && (rules.relevant)(unknown, statement)
+				statement.status == Status::Active && (rules.relevant)(unknown, statement)
 			})
 			.collect();
 		let task = Task { id, unknown, relevant: &relevant, state: &state };
@@ -234,7 +242,7 @@ pub fn resolve<R, U, V, C>(problem: Problem<R, U>, rules: &Rules<R, U, V, C>, co
 			unknown: id,
 			solver: solver.name,
 			own_priority,
-			priority: effective[&id],
+			priority: agenda.effective[id],
 			relevant,
 			decision: (rules.describe)(&value),
 			added: Vec::new(),
@@ -243,20 +251,175 @@ pub fn resolve<R, U, V, C>(problem: Problem<R, U>, rules: &Rules<R, U, V, C>, co
 		};
 		(entry.added, entry.posted, entry.dropped) = apply(&mut state, outcome, Origin::Decided(decision));
 		state.resolved.insert(id);
+		agenda.resolve(id, &state.unknowns);
 		state.log.push(entry);
+	}
+}
+
+/// The open unknowns, which of them are ready, and their effective priorities, kept up to date
+/// decision by decision instead of being worked out again from the whole state.
+#[derive(Default)]
+struct Agenda {
+	/// Unresolved unknowns, by id.
+	open: Vec<UnknownId>,
+	/// How many prerequisite groups each unknown still waits on.
+	unmet: Vec<usize>,
+	/// Whether each prerequisite group of each unknown is met.
+	met: Vec<Vec<bool>>,
+	/// The prerequisite groups each unknown is in, as (the unknown waiting, its group).
+	waiting: BTreeMap<UnknownId, Vec<(UnknownId, usize)>>,
+	/// Effective priority of each unknown (kept as it was once resolved).
+	effective: Vec<f32>,
+	stale: bool,
+}
+
+impl Agenda {
+	/// Take in unknowns posted since the last update, and refresh priorities if they may have changed.
+	fn update<R, U>(&mut self, state: &State<R, U>) {
+		for id in self.unmet.len()..state.unknowns.len() {
+			let unknown = &state.unknowns[id];
+			let met: Vec<bool> = unknown.prerequisites.iter().map(|group| group.iter().any(|u| state.resolved.contains(u))).collect();
+			for (g, group) in unknown.prerequisites.iter().enumerate().filter(|(g, _)| !met[*g]) {
+				for prerequisite in group {
+					self.waiting.entry(*prerequisite).or_default().push((id, g));
+				}
+			}
+			self.unmet.push(met.iter().filter(|m| !**m).count());
+			self.met.push(met);
+			self.effective.push(unknown.priority);
+			self.open.push(id);
+			self.stale = true;
+		}
+		if self.stale {
+			self.refresh_priorities(&state.unknowns);
+			self.stale = false;
+		}
+	}
+
+	/// The ready unknown with the highest effective priority; ties go to the lowest id.
+	fn next(&self) -> Option<UnknownId> {
+		self.open
+			.iter()
+			.copied()
+			.filter(|u| self.unmet[*u] == 0)
+			.max_by(|a, b| self.effective[*a].total_cmp(&self.effective[*b]).then(b.cmp(a)))
+	}
+
+	/// `id` was decided. It was ready, so it lent its priority to nothing; others' priorities only
+	/// change when it meets a group with alternatives, which then stop inheriting from that group.
+	fn resolve<U>(&mut self, id: UnknownId, unknowns: &[Unknown<U>]) {
+		self.open.retain(|u| *u != id);
+		for (waiter, group) in self.waiting.remove(&id).unwrap_or_default() {
+			if !std::mem::replace(&mut self.met[waiter][group], true) {
+				self.unmet[waiter] -= 1;
+				self.stale |= unknowns[waiter].prerequisites[group].len() > 1;
+			}
+		}
+	}
+
+	/// Effective priorities of the open unknowns: each lends its priority to the unresolved
+	/// unknowns it waits on, transitively.
+	fn refresh_priorities<U>(&mut self, unknowns: &[Unknown<U>]) {
+		for u in &self.open {
+			self.effective[*u] = unknowns[*u].priority;
+		}
+		for _ in 0..=self.open.len() {
+			let mut changed = false;
+			for u in &self.open {
+				let lend = self.effective[*u];
+				for (group, _) in unknowns[*u].prerequisites.iter().zip(&self.met[*u]).filter(|(_, met)| !**met) {
+					for prerequisite in group {
+						// An unmet group has no resolved unknown, but it may name one not posted yet.
+						if let Some(p) = self.effective.get_mut(*prerequisite) {
+							if *p < lend {
+								*p = lend;
+								changed = true;
+							}
+						}
+					}
+				}
+			}
+			if !changed {
+				break;
+			}
+		}
+	}
+}
+
+/// Statements by what their scope covers, so an unknown finds its own without reading the store.
+#[derive(Default)]
+struct ScopeIndex {
+	indexed: usize,
+	world: Vec<StatementId>,
+	by_node: BTreeMap<NodeId, Vec<StatementId>>,
+}
+
+impl ScopeIndex {
+	/// Take in statements added since the last update.
+	fn update<R>(&mut self, statements: &[Statement<R>]) {
+		for (id, statement) in statements.iter().enumerate().skip(self.indexed) {
+			match &statement.scope {
+				Scope::World => self.world.push(id),
+				Scope::Nodes(nodes) => {
+					for node in nodes {
+						self.by_node.entry(*node).or_default().push(id);
+					}
+				}
+			}
+		}
+		self.indexed = statements.len();
+	}
+
+	/// Every statement whose scope [`overlaps`] `scope`, in store order.
+	fn overlapping(&self, scope: &Scope) -> Vec<StatementId> {
+		let Scope::Nodes(nodes) = scope else {
+			return (0..self.indexed).collect();
+		};
+		let mut out = self.world.clone();
+		out.extend(nodes.iter().filter_map(|n| self.by_node.get(n)).flatten());
+		out.sort_unstable();
+		out.dedup();
+		out
+	}
+}
+
+/// A waiting requirement whose turn it is: highest capped priority first, ties to the lower id.
+#[derive(PartialEq)]
+struct Turn {
+	priority: f32,
+	statement: StatementId,
+}
+
+impl Eq for Turn {}
+
+impl Ord for Turn {
+	fn cmp(&self, other: &Self) -> Ordering {
+		self.priority.total_cmp(&other.priority).then(other.statement.cmp(&self.statement))
+	}
+}
+
+impl PartialOrd for Turn {
+	fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+		Some(self.cmp(other))
 	}
 }
 
 /// Every waiting requirement enters, highest capped priority first, a parent before its
 /// children (ties to the lower id). A child of a dropped parent was dropped with it.
 fn enter_waiting<R, U, V, C>(state: &mut State<R, U>, rules: &Rules<R, U, V, C>, context: &mut C) {
-	loop {
-		let next = (0..state.statements.len())
-			.filter(|s| state.statements[*s].status == Status::Waiting)
-			.filter(|s| state.statements[*s].parent.is_none_or(|p| state.statements[p].status != Status::Waiting))
-			.max_by(|a, b| capped_priority(&state.statements, *a).total_cmp(&capped_priority(&state.statements, *b)).then(b.cmp(a)));
-		let Some(s) = next else { return };
-		let priority = capped_priority(&state.statements, s);
+	let turn = |statements: &[Statement<R>], statement| Turn { priority: capped_priority(statements, statement), statement };
+	let mut turns = BinaryHeap::new();
+	let mut children: BTreeMap<StatementId, Vec<StatementId>> = BTreeMap::new();
+	for s in (0..state.statements.len()).filter(|s| state.statements[*s].status == Status::Waiting) {
+		match state.statements[s].parent.filter(|p| state.statements[*p].status == Status::Waiting) {
+			Some(parent) => children.entry(parent).or_default().push(s),
+			None => turns.push(turn(&state.statements, s)),
+		}
+	}
+	while let Some(Turn { priority, statement: s }) = turns.pop() {
+		if state.statements[s].status != Status::Waiting {
+			continue;
+		}
 		let mut entered = Entered { statement: s, priority, added: Vec::new(), posted: Vec::new(), conflict: None, dropped: Vec::new() };
 		match (rules.enter)(s, state, context) {
 			Ok(outcome) => {
@@ -269,6 +432,9 @@ fn enter_waiting<R, U, V, C>(state: &mut State<R, U>, rules: &Rules<R, U, V, C>,
 			}
 		}
 		state.entered.push(entered);
+		for child in children.remove(&s).unwrap_or_default() {
+			turns.push(turn(&state.statements, child));
+		}
 	}
 }
 
@@ -342,37 +508,6 @@ pub fn overlaps(a: &Scope, b: &Scope) -> bool {
 		(Scope::World, _) | (_, Scope::World) => true,
 		(Scope::Nodes(x), Scope::Nodes(y)) => x.iter().any(|n| y.contains(n)),
 	}
-}
-
-fn is_ready<U>(unknown: &Unknown<U>, resolved: &BTreeSet<UnknownId>) -> bool {
-	unknown.prerequisites.iter().all(|group| group.iter().any(|u| resolved.contains(u)))
-}
-
-/// Effective priorities of the open unknowns: each lends its priority to the unresolved
-/// unknowns it waits on, transitively.
-fn effective_priorities<R, U>(state: &State<R, U>) -> BTreeMap<UnknownId, f32> {
-	let open: Vec<UnknownId> = (0..state.unknowns.len()).filter(|u| !state.resolved.contains(u)).collect();
-	let mut effective: BTreeMap<UnknownId, f32> = open.iter().map(|u| (*u, state.unknowns[*u].priority)).collect();
-	for _ in 0..=open.len() {
-		let mut changed = false;
-		for u in &open {
-			let lend = effective[u];
-			for group in state.unknowns[*u].prerequisites.iter().filter(|g| !g.iter().any(|p| state.resolved.contains(p))) {
-				for prerequisite in group {
-					if let Some(p) = effective.get_mut(prerequisite) {
-						if *p < lend {
-							*p = lend;
-							changed = true;
-						}
-					}
-				}
-			}
-		}
-		if !changed {
-			break;
-		}
-	}
-	effective
 }
 
 #[cfg(test)]

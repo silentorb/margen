@@ -7,6 +7,10 @@
 //! crosses the split within its angle tolerance. Each bound is closed-form; there is no
 //! search. Positions are in relative units.
 //!
+//! The spacings are decided through the resolution system (`layout_decisions.rs`), from the
+//! separations and edge directions as requirements; this module holds the bounds themselves
+//! ([`compact`]) and derives the positions.
+//!
 //! **Orientation priority:** an edge's tolerance depends on its priority, the lower of its
 //! two endpoints' priorities: `angle_tolerance` at priority 1, widening linearly to
 //! `weak_angle_tolerance` at priority 0. Red routes keep strict directions; weak edges bend.
@@ -15,6 +19,7 @@ use margen_rsp::{cross_point, dot_point, length_point, RspNodeId, RspPoint};
 use std::collections::BTreeMap;
 
 use crate::graph_subdivision::{wrap_angle, RspGraphHistory};
+use crate::layout_decisions::{decide_spacings, decided_bindings, RspLayoutState};
 use crate::separations::{node_parents, parting_sides, RspSeparation};
 
 /// Parameters for [`resolve_distances`] (relative units).
@@ -102,6 +107,8 @@ pub enum RspDistanceError {
 	InvalidConfig,
 	/// Two siblings (or the two design nodes) have no separation.
 	MissingSeparation { reference: RspNodeId, subject: RspNodeId },
+	/// The resolution system stopped before every spacing was decided.
+	Unresolved,
 }
 
 /// A placement that breaks a constraint (see [`validate_placement`]).
@@ -124,7 +131,7 @@ pub struct RspCrossingEdge {
 	pub subject_side: RspNodeId,
 }
 
-fn unit(angle: f64) -> RspPoint {
+pub(crate) fn unit(angle: f64) -> RspPoint {
 	RspPoint::new(angle.cos(), angle.sin())
 }
 
@@ -150,29 +157,40 @@ pub fn crossing_edges(history: &RspGraphHistory) -> Vec<RspCrossingEdge> {
 }
 
 /// A subtree's leaves with their positions relative to the subtree's anchor.
-type Subtree = Vec<(RspNodeId, RspPoint)>;
+pub(crate) type Subtree = Vec<(RspNodeId, RspPoint)>;
 
 /// One child of a split (or a design node) as [`compact`] sees it.
-struct Member<'a> {
-	id: RspNodeId,
+pub(crate) struct Member<'a> {
+	pub id: RspNodeId,
 	/// Direction of the child from the anchor (unit; zero for the design reference).
-	direction: RspPoint,
-	subtree: &'a Subtree,
+	pub direction: RspPoint,
+	pub subtree: &'a Subtree,
 }
 
-/// What set a split's spacing: the spacing and the two leaves of the binding bound (the
-/// farthest-reaching leaves of a separation, or the endpoints of a crossing edge). `leaves`
-/// is empty when nothing pushes the members apart.
+/// The kind of requirement a spacing is as small as.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RspBound {
+	/// A separation keeping its gap.
+	Separation,
+	/// An edge keeping within its direction's tolerance.
+	Direction,
+}
+
+/// What set a split's spacing: the spacing, the kind of bound, and the two leaves of the binding
+/// bound (the farthest-reaching leaves of a separation, or the endpoints of a crossing edge).
+/// `leaves` is empty (and `bound` is `None`) when nothing pushes the members apart.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspBinding {
 	pub spacing: f64,
+	pub bound: Option<RspBound>,
 	pub leaves: Vec<RspNodeId>,
 }
 
 impl RspBinding {
-	fn take(&mut self, value: f64, leaves: [RspNodeId; 2]) {
+	fn take(&mut self, value: f64, bound: RspBound, leaves: [RspNodeId; 2]) {
 		if value > self.spacing {
 			self.spacing = value;
+			self.bound = Some(bound);
 			self.leaves = leaves.to_vec();
 		}
 	}
@@ -180,11 +198,11 @@ impl RspBinding {
 
 /// A crossing edge as [`compact`] sees it: the sides it joins, its endpoints, the endpoint
 /// offset within the sides, its intended angle and the tangent of its tolerance.
-type CrossingInput = (RspNodeId, RspNodeId, RspNodeId, RspNodeId, RspPoint, f64, f64);
+pub(crate) type CrossingInput = (RspNodeId, RspNodeId, RspNodeId, RspNodeId, RspPoint, f64, f64);
 
 /// Smallest spacing `s` at which members placed at `s · direction` satisfy every
 /// separation between them (with `gap`) and keep every crossing edge within its tolerance.
-fn compact(
+pub(crate) fn compact(
 	members: &[Member],
 	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
 	crossings: &[CrossingInput],
@@ -216,7 +234,7 @@ fn compact(
 			let denominator = dot_point(normal, subject.direction - reference.direction);
 			let (r, r_leaf) = reach(reference.subtree, 1.0);
 			let (t, t_leaf) = reach(subject.subtree, -1.0);
-			binding.take((gap + r + t) / denominator, [r_leaf, t_leaf]);
+			binding.take((gap + r + t) / denominator, RspBound::Separation, [r_leaf, t_leaf]);
 		}
 	}
 	// Crossing edges: d = s·D + w within the tolerance of θ, as two linear bounds on s.
@@ -232,14 +250,14 @@ fn compact(
 		let d = direction_of(subject_side) - direction_of(reference_side);
 		let (a_par, a_perp) = (dot_point(d, along), cross_point(along, d));
 		let (b_par, b_perp) = (dot_point(offset, along), cross_point(along, offset));
-		binding.take((b_perp - tan * b_par) / (tan * a_par - a_perp), [reference, subject]);
-		binding.take((-b_perp - tan * b_par) / (tan * a_par + a_perp), [reference, subject]);
+		binding.take((b_perp - tan * b_par) / (tan * a_par - a_perp), RspBound::Direction, [reference, subject]);
+		binding.take((-b_perp - tan * b_par) / (tan * a_par + a_perp), RspBound::Direction, [reference, subject]);
 	}
 	Ok(binding)
 }
 
 /// Position of `leaf` within `subtree`.
-fn relative(subtree: &Subtree, leaf: RspNodeId) -> RspPoint {
+pub(crate) fn relative(subtree: &Subtree, leaf: RspNodeId) -> RspPoint {
 	subtree
 		.iter()
 		.find(|(id, _)| *id == leaf)
@@ -319,6 +337,25 @@ pub fn resolve_with_bindings(
 	separations: &[RspSeparation],
 	config: &RspDistanceConfig,
 ) -> Result<(RspPlacement, BTreeMap<Option<RspNodeId>, RspBinding>), RspDistanceError> {
+	resolve_distance_decisions(history, separations, config).map(|d| (d.placement, d.bindings))
+}
+
+/// Distance resolution with the decisions behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RspDistanceDecisions {
+	pub placement: RspPlacement,
+	/// What bound each split's spacing (by parent; `None` for the design level).
+	pub bindings: BTreeMap<Option<RspNodeId>, RspBinding>,
+	/// The resolution's store and log ([`crate::layout_decisions_markdown`]).
+	pub state: RspLayoutState,
+}
+
+/// [`resolve_distances`], keeping every decision.
+pub fn resolve_distance_decisions(
+	history: &RspGraphHistory,
+	separations: &[RspSeparation],
+	config: &RspDistanceConfig,
+) -> Result<RspDistanceDecisions, RspDistanceError> {
 	if !config.is_valid() {
 		return Err(RspDistanceError::InvalidConfig);
 	}
@@ -327,97 +364,34 @@ pub fn resolve_with_bindings(
 		.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
 		.collect();
 	let design = design_directions(history, &by_pair)?;
-	let Some(last) = history.graphs.last() else {
-		return Ok((RspPlacement::default(), BTreeMap::new()));
-	};
-
-	// Crossing edges grouped by the split (or design level) where they part, with the
-	// edge's endpoints, intended angle and the tangent of its tolerance.
-	type Crossing = (RspCrossingEdge, RspNodeId, RspNodeId, f64, f64);
-	let mut crossings: BTreeMap<Option<RspNodeId>, Vec<Crossing>> = BTreeMap::new();
-	for crossing in crossing_edges(history) {
-		let c = last.constraints[crossing.edge];
-		let tan = config.edge_tolerance(edge_priority(last, &c)).tan();
-		crossings
-			.entry(crossing.parent)
-			.or_default()
-			.push((crossing, c.reference, c.subject, f64::from(c.angle), tan));
+	if history.graphs.is_empty() {
+		return Ok(RspDistanceDecisions { placement: RspPlacement::default(), bindings: BTreeMap::new(), state: RspLayoutState::default() });
 	}
-	let crossing_inputs = |parent: Option<RspNodeId>, subtrees: &BTreeMap<RspNodeId, Subtree>| {
-		crossings
-			.get(&parent)
-			.map(|list| {
-				list.iter()
-					.map(|(crossing, reference, subject, angle, tan)| {
-						let r = relative(&subtrees[&crossing.reference_side], *reference);
-						let t = relative(&subtrees[&crossing.subject_side], *subject);
-						(crossing.reference_side, crossing.subject_side, *reference, *subject, t - r, *angle, *tan)
-					})
-					.collect::<Vec<_>>()
-			})
-			.unwrap_or_default()
-	};
-
-	// Bottom-up: leaves first, then splits from the deepest pass up.
-	let mut subtrees: BTreeMap<RspNodeId, Subtree> = last
-		.nodes
-		.keys()
-		.map(|id| (*id, vec![(*id, RspPoint::default())]))
-		.collect();
-	let mut spacings: BTreeMap<RspNodeId, f64> = BTreeMap::new();
-	let mut bindings: BTreeMap<Option<RspNodeId>, RspBinding> = BTreeMap::new();
-	for pass in history.splits.iter().rev() {
-		for (parent, split) in pass {
-			let directions: Vec<RspPoint> = split.child_directions().map(|(_, d)| unit(d)).collect();
-			let binding = {
-				let members: Vec<Member> = split
-					.children
-					.iter()
-					.zip(&directions)
-					.map(|(id, direction)| Member {
-						id: *id,
-						direction: *direction,
-						subtree: &subtrees[id],
-					})
-					.collect();
-				compact(&members, &by_pair, &crossing_inputs(Some(*parent), &subtrees), config.gap)?
-			};
-			let spacing = binding.spacing;
-			let mut merged: Subtree = Vec::new();
-			for (child, direction) in split.children.iter().zip(&directions) {
-				let shift = *direction * spacing;
-				merged.extend(subtrees[child].iter().map(|(leaf, p)| (*leaf, *p + shift)));
-			}
-			subtrees.insert(*parent, merged);
-			spacings.insert(*parent, spacing);
-			bindings.insert(Some(*parent), binding);
-		}
+	if let Some((reference, subject)) = unseparated_siblings(history, &by_pair) {
+		return Err(RspDistanceError::MissingSeparation { reference, subject });
 	}
-
-	let design_spacing = if design.len() == 2 {
-		let members: Vec<Member> = design
-			.iter()
-			.map(|(id, direction)| Member {
-				id: *id,
-				direction: *direction,
-				subtree: &subtrees[id],
-			})
-			.collect();
-		let binding = compact(&members, &by_pair, &crossing_inputs(None, &subtrees), config.gap)?;
-		let spacing = binding.spacing;
-		bindings.insert(None, binding);
-		spacing
-	} else {
-		0.0
-	};
-
+	let state = decide_spacings(history, &design, separations, config).map_err(|_| RspDistanceError::Unresolved)?;
+	let bindings = decided_bindings(&state);
+	let spacings: BTreeMap<RspNodeId, f64> = bindings.iter().filter_map(|(split, b)| split.map(|id| (id, b.spacing))).collect();
+	let design_spacing = bindings.get(&None).map_or(0.0, |b| b.spacing);
 	let placement = RspPlacement {
 		positions: place_from_spacings(history, &design, design_spacing, &spacings),
 		spacings,
 		design_spacing,
 		gap: config.gap,
 	};
-	Ok((placement, bindings))
+	Ok(RspDistanceDecisions { placement, bindings, state })
+}
+
+/// The first two siblings without a separation, deepest splits first.
+fn unseparated_siblings(
+	history: &RspGraphHistory,
+	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
+) -> Option<(RspNodeId, RspNodeId)> {
+	history.splits.iter().rev().flat_map(|pass| pass.values()).find_map(|split| {
+		let pairs = split.children.iter().enumerate().flat_map(|(i, a)| split.children[i + 1..].iter().map(move |b| (*a, *b)));
+		pairs.into_iter().find(|(a, b)| !separations.contains_key(&(*a, *b)) && !separations.contains_key(&(*b, *a)))
+	})
 }
 
 /// Independent check of a placement: every separation holds on the final nodes with
@@ -490,6 +464,7 @@ mod tests {
 		single_node_design, start_end_design, subdivide_graph_fully, RspGraphSubdivisionConfig,
 	};
 	use crate::separations::derive_separations;
+	use crate::layout_decisions::{layout_decisions_markdown, RspLayoutUnknown};
 	use crate::DEFAULT_LOOP_WEIGHT;
 	use margen_rsp::{RspGraph, RspNode};
 	use mythic_dice::Dice;
@@ -522,6 +497,206 @@ mod tests {
 			angle_tolerance,
 			..RspDistanceConfig::default()
 		}
+	}
+
+	/// Distance resolution as a plain bottom-up loop, as it was before it ran on the resolution
+	/// system: the reference the decisions must match exactly.
+	fn resolve_by_loop(
+		history: &RspGraphHistory,
+		separations: &[RspSeparation],
+		config: &RspDistanceConfig,
+	) -> Result<(RspPlacement, BTreeMap<Option<RspNodeId>, RspBinding>), RspDistanceError> {
+		let by_pair: BTreeMap<(RspNodeId, RspNodeId), f64> = separations
+			.iter()
+			.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
+			.collect();
+		let design = design_directions(history, &by_pair)?;
+		let last = history.graphs.last().expect("history has a graph");
+
+		// Crossing edges grouped by the split (or design level) where they part, with the
+		// edge's endpoints, intended angle and the tangent of its tolerance.
+		type Crossing = (RspCrossingEdge, RspNodeId, RspNodeId, f64, f64);
+		let mut crossings: BTreeMap<Option<RspNodeId>, Vec<Crossing>> = BTreeMap::new();
+		for crossing in crossing_edges(history) {
+			let c = last.constraints[crossing.edge];
+			let tan = config.edge_tolerance(edge_priority(last, &c)).tan();
+			crossings
+				.entry(crossing.parent)
+				.or_default()
+				.push((crossing, c.reference, c.subject, f64::from(c.angle), tan));
+		}
+		let crossing_inputs = |parent: Option<RspNodeId>, subtrees: &BTreeMap<RspNodeId, Subtree>| {
+			crossings
+				.get(&parent)
+				.map(|list| {
+					list.iter()
+						.map(|(crossing, reference, subject, angle, tan)| {
+							let r = relative(&subtrees[&crossing.reference_side], *reference);
+							let t = relative(&subtrees[&crossing.subject_side], *subject);
+							(crossing.reference_side, crossing.subject_side, *reference, *subject, t - r, *angle, *tan)
+						})
+						.collect::<Vec<_>>()
+				})
+				.unwrap_or_default()
+		};
+
+		// Bottom-up: leaves first, then splits from the deepest pass up.
+		let mut subtrees: BTreeMap<RspNodeId, Subtree> = last
+			.nodes
+			.keys()
+			.map(|id| (*id, vec![(*id, RspPoint::default())]))
+			.collect();
+		let mut spacings: BTreeMap<RspNodeId, f64> = BTreeMap::new();
+		let mut bindings: BTreeMap<Option<RspNodeId>, RspBinding> = BTreeMap::new();
+		for pass in history.splits.iter().rev() {
+			for (parent, split) in pass {
+				let directions: Vec<RspPoint> = split.child_directions().map(|(_, d)| unit(d)).collect();
+				let binding = {
+					let members: Vec<Member> = split
+						.children
+						.iter()
+						.zip(&directions)
+						.map(|(id, direction)| Member {
+							id: *id,
+							direction: *direction,
+							subtree: &subtrees[id],
+						})
+						.collect();
+					compact(&members, &by_pair, &crossing_inputs(Some(*parent), &subtrees), config.gap)?
+				};
+				let spacing = binding.spacing;
+				let mut merged: Subtree = Vec::new();
+				for (child, direction) in split.children.iter().zip(&directions) {
+					let shift = *direction * spacing;
+					merged.extend(subtrees[child].iter().map(|(leaf, p)| (*leaf, *p + shift)));
+				}
+				subtrees.insert(*parent, merged);
+				spacings.insert(*parent, spacing);
+				bindings.insert(Some(*parent), binding);
+			}
+		}
+
+		let design_spacing = if design.len() == 2 {
+			let members: Vec<Member> = design
+				.iter()
+				.map(|(id, direction)| Member {
+					id: *id,
+					direction: *direction,
+					subtree: &subtrees[id],
+				})
+				.collect();
+			let binding = compact(&members, &by_pair, &crossing_inputs(None, &subtrees), config.gap)?;
+			let spacing = binding.spacing;
+			bindings.insert(None, binding);
+			spacing
+		} else {
+			0.0
+		};
+
+		let placement = RspPlacement {
+			positions: place_from_spacings(history, &design, design_spacing, &spacings),
+			spacings,
+			design_spacing,
+			gap: config.gap,
+		};
+		Ok((placement, bindings))
+	}
+
+	fn yielded_cases() -> Vec<RspGraphHistory> {
+		let mut out = Vec::new();
+		for seed in 0..10 {
+			for levels in 1..=4 {
+				for design in [single_node_design(levels), start_end_design(levels)] {
+					let layout = crate::generate_layout(
+						design,
+						&mut Dice::new(seed),
+						DEFAULT_LOOP_WEIGHT,
+						&RspGraphSubdivisionConfig::default(),
+						&RspDistanceConfig::default(),
+					);
+					out.push(layout.unwrap().history);
+				}
+			}
+		}
+		assert!(out.iter().any(|h| !h.dropped.is_empty()));
+		out
+	}
+
+	#[test]
+	fn decisions_match_the_loop() {
+		for history in cases().into_iter().chain(yielded_cases()) {
+			let separations = derive_separations(&history).unwrap();
+			for tolerance in tolerances() {
+				let config = config(tolerance);
+				assert_eq!(
+					resolve_with_bindings(&history, &separations, &config),
+					resolve_by_loop(&history, &separations, &config)
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn every_spacing_is_one_decision_after_its_children() {
+		for history in cases().into_iter().chain(yielded_cases()) {
+			let separations = derive_separations(&history).unwrap();
+			let state = resolve_distance_decisions(&history, &separations, &RspDistanceConfig::default()).unwrap().state;
+			let order: Vec<Option<RspNodeId>> = state
+				.log
+				.iter()
+				.map(|entry| {
+					let RspLayoutUnknown::Spacing(split) = state.unknowns[entry.unknown].kind;
+					split
+				})
+				.collect();
+			let splits: BTreeMap<RspNodeId, _> = history.splits.iter().flatten().map(|(id, s)| (*id, s)).collect();
+			let design = usize::from(history.graphs[0].nodes.len() == 2);
+			assert_eq!(order.len(), splits.len() + design);
+			assert!(state.drops.is_empty());
+			let at = |split: Option<RspNodeId>| order.iter().position(|s| *s == split).expect("decided");
+			for (parent, split) in &splits {
+				for child in split.children.iter().filter(|c| splits.contains_key(c)) {
+					assert!(at(Some(*child)) < at(Some(*parent)));
+				}
+			}
+			if design == 1 {
+				assert_eq!(order.last(), Some(&None));
+			}
+		}
+	}
+
+	#[test]
+	fn missing_separations_are_errors() {
+		let history = history_with_two();
+		let mut separations = derive_separations(&history).unwrap();
+		let removed = separations.pop().unwrap();
+		let config = RspDistanceConfig::default();
+		let error = resolve_distances(&history, &separations, &config);
+		assert!(
+			matches!(error, Err(RspDistanceError::MissingSeparation { reference, subject })
+				if [reference, subject].contains(&removed.reference) && [reference, subject].contains(&removed.subject)),
+			"{error:?}"
+		);
+		assert_eq!(error, resolve_by_loop(&history, &separations, &config).map(|(placement, _)| placement));
+	}
+
+	/// Writes `target/rsp-layout/start-end-depth-2.decisions.md`.
+	#[test]
+	fn writes_a_decision_log() {
+		let layout = crate::generate_layout(
+			start_end_design(2),
+			&mut Dice::new(0),
+			DEFAULT_LOOP_WEIGHT,
+			&RspGraphSubdivisionConfig::default(),
+			&RspDistanceConfig::default(),
+		)
+		.unwrap();
+		let decisions = resolve_distance_decisions(&layout.history, &layout.separations, &RspDistanceConfig::default()).unwrap();
+		let log = layout_decisions_markdown(&decisions.state);
+		assert!(log.contains("spacing of the design"));
+		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/rsp-layout");
+		std::fs::create_dir_all(dir).unwrap();
+		std::fs::write(format!("{dir}/start-end-depth-2.decisions.md"), log).unwrap();
 	}
 
 	#[test]

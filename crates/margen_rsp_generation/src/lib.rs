@@ -22,6 +22,7 @@ mod distances;
 mod graph_subdivision;
 mod junctions;
 mod layout;
+mod layout_decisions;
 mod scale;
 mod separations;
 
@@ -34,8 +35,9 @@ pub use claims::{
 	RspClaimOwner, RspClaims, RspClaimsError, RspEdgeSource, RspSeparationLine,
 };
 pub use distances::{
-	crossing_edges, edge_priority, place_from_spacings, resolve_distances, resolve_with_bindings,
-	validate_placement, RspBinding, RspCrossingEdge, RspDistanceConfig, RspDistanceError, RspPlacement,
+	crossing_edges, edge_priority, place_from_spacings, resolve_distance_decisions, resolve_distances,
+	resolve_with_bindings, validate_placement, RspBinding, RspBound, RspCrossingEdge, RspDistanceConfig,
+	RspDistanceDecisions, RspDistanceError, RspPlacement,
 	RspPlacementError, DEFAULT_WEAK_ANGLE_TOLERANCE,
 };
 pub use graph_subdivision::{
@@ -52,6 +54,7 @@ pub use junctions::{
 pub use layout::{
 	generate_layout, validate_priorities, RspLayout, RspLayoutError, RspPriorityError, YIELD_SHRINK,
 };
+pub use layout_decisions::{layout_decisions_markdown, RspLayoutState, RspLayoutStatement, RspLayoutUnknown};
 pub use scale::apply_absolute_scale;
 pub use separations::{
 	derive_separations, design_separations, index_separations, separating_direction,

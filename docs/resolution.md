@@ -2,7 +2,7 @@
 
 The resolution system resolves a **problem**: a set of **requirements** and **unknowns**. Every requirement is meant to be fulfilled; the unknowns are the questions generation answers, and once all are answered the world is generated. A configured table of **solvers** takes each unknown in turn, with its relevant requirements and what is already known, and returns a **decision**. A separate **conversion** turns each decision into new knowns and unknowns. The whole process is gradual definition: every known is a requirement narrowed further, down to an exact value.
 
-It is its own crate, `margen_resolution`, with no margen types, so other layers can use it. The [requirements prototype](requirements-prototype.md) is its first domain. RSP's features are being ported into the prototype as decisions before the flow goes back to RSP ([journal](journal/2026-12-14-rsp-into-the-prototype-brainstorm.md)). See the [brainstorm](journal/2026-12-12-resolution-system-brainstorm.md) and [task 0012](../tasks/0012-resolution-system.md).
+It is its own crate, `margen_resolution`, with no margen types, so other layers can use it. It has two domains: the [requirements prototype](requirements-prototype.md), and RSP's [distance resolution](rsp.md#distance-resolution), which RSP's other layout stages will merge into ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). See the [brainstorm](journal/2026-12-12-resolution-system-brainstorm.md) and [task 0012](../tasks/0012-resolution-system.md).
 
 ## Vocabulary
 
@@ -23,8 +23,7 @@ It is its own crate, `margen_resolution`, with no margen types, so other layers 
 
 ## The loop
 
-`resolve(problem, rules, context)` repeats until no unknown is open:
-0. **Enter** every waiting requirement: highest capped priority first, a parent before its children. Today only given requirements wait, so they all enter before the first question; a requirement that arrived waiting later would enter before the next decision.
+`resolve(problem, rules, context)` first **enters** every given requirement: highest capped priority first, a parent before its children. Statements added later are in force at once. It then repeats until no unknown is open:
 1. **Pick** the highest-priority **ready** unknown (every prerequisite group met). Ties go to the earlier unknown.
 2. **Select** the first solver in the table that applies. Table order is preference.
 3. **Solve**, then **convert**, then apply the outcome to the store and **log** it.
@@ -55,4 +54,6 @@ Each solver also carries a one-line description. `decisions_markdown` writes the
 ## Watch items
 
 - **Dynamic priority.** Priority is predefined now. Some of it may need to come from what is immediately solvable: a high-priority unknown may depend in practice on a lower-priority one. Inherited priority covers the declared prerequisites. Watch for cases it misses.
-- **One domain so far.** The seams (relevance, conversion, the solver table) are shaped by one domain. A second user may reshape them. One limit already seen: `applies` sees only the task, so whatever a solver needs to decide whether it applies has to be in the store.
+- **Two domains so far, the second with one kind of unknown.** RSP's distance resolution needed no change to the seams (relevance, conversion, the solver table). Scopes alone select its requirements: an edge is scoped to the two siblings its ends lie under, not to the ends themselves, because relevance sees only the unknown and the statement. Merging RSP's other layout stages will test the seams harder. One limit already seen: `applies` sees only the task, so whatever a solver needs to decide whether it applies has to be in the store.
+- **Inherited priority flattens a deep chain.** When everything waits, directly or not, on one high-priority unknown, everything goes at its priority and the order is only the prerequisites'. RSP's spacings are such a chain ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
+- **Cost.** Scopes are indexed and priorities recomputed only when they can change, which leaves about a microsecond of bookkeeping per decision. It matters where a problem is resolved many times over, as yield does.

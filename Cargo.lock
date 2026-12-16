@@ -120,6 +120,7 @@ version = "0.1.0"
 name = "margen_rsp_generation"
 version = "0.1.0"
 dependencies = [
+ "margen_resolution",
  "margen_rsp",
  "mythic_dice",
 ]

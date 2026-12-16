@@ -1,5 +1,4 @@
-//! Decision logs as Markdown: the decisions table, its keys, and (unused by the prototype for
-//! now) the statements table.
+//! Decision logs as Markdown: the decisions table, its keys, and (unused so far) the statements table.
 
 use std::fmt::Write;
 
@@ -33,14 +32,14 @@ pub fn decisions_markdown<R, U>(statements: &[Statement<R>], unknowns: &[Unknown
 pub fn columns_key() -> Vec<(String, String)> {
 	[
 		("#", "The order decisions were made in. Each decision resolves one unknown."),
-		("unknown", "The question the decision answers. Once every question is answered, the world is generated."),
+		("unknown", "The question the decision answers. Once every question is answered, the problem is resolved."),
 		("solver", "The solver that made the decision: the first in the solver table that applies to the unknown and its relevant requirements."),
 		("priority", "The unknown's priority (0 to 1). `a → b` means its own priority was a, and it went at b, the highest priority among the unknowns waiting on it. The highest-priority unknown that is ready goes next."),
-		("relevant", "The requirements in force that the solver was given: `[i]` is your requirement i, listed at the top; `+n decided` counts requirements decided earlier in the run (such as a room's chosen disc or the gap an approach needs)."),
+		("relevant", "The requirements in force that the solver was given: `[i]` is your requirement i, listed at the top; `+n decided` counts requirements decided earlier in the run."),
 		("decision", "What the solver decided, in short."),
 		("added", "How many requirements the decision added to the store (facts are requirements narrowed to exact values)."),
 		("posted", "New unknowns the decision opened, to be decided later."),
-		("dropped", "Requirements dropped by a conflict the decision met (exceptional: placement drops one only when a room has no position otherwise), with any that refine them: `[i]` is your requirement i; `+n decided` counts decided ones."),
+		("dropped", "Requirements dropped by a conflict the decision met (exceptional), with any that refine them: `[i]` is your requirement i; `+n decided` counts decided ones."),
 	]
 	.into_iter()
 	.map(|(a, b)| (format!("`{a}`"), b.to_string()))

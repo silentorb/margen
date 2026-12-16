@@ -57,6 +57,17 @@ fn a_needed_prerequisite_inherits_priority() {
 }
 
 #[test]
+fn an_alternative_stops_inheriting_once_its_group_is_met() {
+	// "high" needs either alternative. Both inherit 0.9 until the first is decided; the other then
+	// falls back to its own priority, behind "middle".
+	let unknowns = vec![unknown("first", 0.2, vec![]), unknown("second", 0.1, vec![]), unknown("high", 0.9, vec![vec![0, 1]]), unknown("middle", 0.5, vec![])];
+	let state = resolve(Problem { statements: Vec::new(), unknowns }, &rules(vec![solver("any", |_| true)], nothing), &mut ()).unwrap();
+	assert_eq!(order(&state), vec!["first", "high", "middle", "second"]);
+	assert_eq!(state.log[0].priority, 0.9);
+	assert_eq!(state.log[3].priority, 0.1);
+}
+
+#[test]
 fn a_child_is_capped_and_dropped_with_its_parent() {
 	let statements = vec![statement("parent", 0.4, None, Scope::World), statement("child", 0.9, Some(0), Scope::World), statement("grandchild", 1.0, Some(1), Scope::World)];
 	assert_eq!(capped_priority(&statements, 2), 0.4);
