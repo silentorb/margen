@@ -193,7 +193,8 @@ impl<'a> LevelOwners<'a> {
 
 	/// An atom owner seen at `level`: a room becomes its ancestor there; a gap or route stays
 	/// itself once its node has split (after that node's level), and is part of its node's
-	/// ancestor before; the design's space stays the design's.
+	/// ancestor before; the design's space stays the design's. A room layout added behaves like a
+	/// gap: no node below the split its edge crosses holds it, so it stays itself there.
 	pub fn at(&self, owner: RspClaimOwner, level: usize) -> RspClaimOwner {
 		match owner {
 			RspClaimOwner::Design => owner,

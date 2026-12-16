@@ -255,7 +255,7 @@ typedef struct MargenRspConstraint {
  * in (0, pi/2)). realization: MARGEN_RSP_REALIZATION_ATOMS or _CLAIMS (anything else is
  * atoms). off_route_priority 0.6 (in (0, 1]): priority of a child that carries none of its
  * parent's connections, as a fraction of the parent's; 1 gives every node priority 1 (no
- * bending: the layout before priority). weak_angle_tolerance 60 degrees (largest
+ * bending). weak_angle_tolerance 60 degrees (largest
  * deviation of a priority-0 edge; radians, in (0, pi/2), raised to angle_tolerance if
  * below it; line-cut claims ignore it). A zero-initialised config takes every default.
  */
@@ -280,7 +280,9 @@ void margen_rsp_graph_free(MargenRspGraph *handle);
 /*
  * Every node of every level, sorted by id, with parallel parent ids (UINT32_MAX for
  * design nodes), levels and positions (metres, margen XY, +Y north). Split nodes
- * sit at the anchor their children are placed around. Pointers valid until
+ * sit at the anchor their children are placed around. With atoms, layout may add nodes
+ * where a connection turns: only the last layer holds them, and their parent is the split
+ * the connection crosses (UINT32_MAX for the design's connection). Pointers valid until
  * margen_rsp_graph_free.
  */
 MargenStatus margen_rsp_graph_nodes(
@@ -301,7 +303,8 @@ MargenStatus margen_rsp_graph_node_priorities(
 	size_t *out_count);
 
 /*
- * Each level's graph, design first and leaves last. Level k's node ids are
+ * Each level's graph, design first and leaves last. The last level includes the nodes layout
+ * added, and a connection that turns is three constraints there. Level k's node ids are
  * layer_node_ids[node_offsets[k] .. + node_counts[k]]; its constraints (intended angles)
  * are layer_constraints[constraint_offsets[k] .. + constraint_counts[k]].
  * Pointers valid until margen_rsp_graph_free.

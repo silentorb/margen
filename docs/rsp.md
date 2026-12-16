@@ -18,7 +18,7 @@ None of these crates depends on `margen_generation*`. Hosts consume results thro
 
 Each node has an integer `level`: remaining subdivisions until the bottom (**0**). Greater values are coarser / higher level. A design input's nodes take the level they are given (the C ABI's `subdivisions`; the debug scene uses **3**).
 
-Each node also stores an optional immediate `parent` id: the node it replaced during a split (`None` for design nodes). Parents are removed from the active graph after a pass but remain in the history (`RspGraphHistory`), which keeps one graph per pass.
+Each node also stores an optional immediate `parent` id: the node it replaced during a split (`None` for design nodes). Parents are removed from the active graph after a pass but remain in the history (`RspGraphHistory`), which keeps one graph per pass. A node layout added to a connection ([turns](#turns)) has level 0, and its parent is the split the connection crosses.
 
 Each node has a `priority` from 0 to 1, set only by design and never above its parent's ([priority](#priority)).
 
@@ -36,10 +36,10 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 ## C ABI
 
 Design input through ownership, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)). Every output is in metres:
-- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, layout at gap 1 (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°; line-cut claims ignore the second and keep every edge at `angle_tolerance`), and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then ownership by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
-- `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in metres).
+- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, layout at gap 1 (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°; line-cut claims ignore the second and keep every edge straight and within `angle_tolerance`), and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then ownership by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+- `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in metres). Nodes layout added where a connection [turns](#turns) have the split it crosses as their parent, or `UINT32_MAX` for the design's connection.
 - `margen_rsp_graph_node_priorities`: each node's priority, parallel to `margen_rsp_graph_nodes`.
-- `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts.
+- `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts. Only the last level holds added nodes.
 - `margen_rsp_graph_claims`: the world outline, then every claim (atoms: every atom) with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, `MARGEN_RSP_CLAIM_GAP` + split id, or with atoms `MARGEN_RSP_CLAIM_ROUTE` + connection index and `MARGEN_RSP_CLAIM_DESIGN`) and its points, as offsets and counts.
 - `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source (`MARGEN_RSP_SOURCE_SEPARATION`, `_WORLD` or with atoms `_ATOM`), realized final constraint (atoms: a route has two) and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
 - `margen_rsp_graph_articulation`: the final level's forms (`MargenRspForm`: `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL`, `_COVER` or `_THRESHOLD`; owned by a junction or a corner; heights; footprint), floors (`MargenRspFloor`: claim and points) and openings (`MargenRspOpening`: junction, constraint, centre, width, height). Footprints and floors index one shared point array.
@@ -96,15 +96,15 @@ Part of the [flow](rsp-flow.md), in `layout_decisions.rs` (`resolve_layout`). La
 | Added on entering | the separations of each split, and of the design, refining it |
 | Unknowns | the spacing of each split, and of the design when it has two nodes |
 | Prerequisites | the spacings of the split's own children |
-| Solver | `compaction`: the [bounds below](#spacings) (`compact`) |
-| Known added by a decision | the spacing, what bound it, and where it puts the subtree's leaves around the anchor |
+| Solver | `compaction`: the [bounds below](#spacings), and which edges [turn](#turns) (`compact_with_turns`) |
+| Knowns added by a decision | the spacing, what bound it, and where it puts the subtree's leaves around the anchor; for each edge that turns, its two added nodes, which are leaves of that subtree from then on |
 
 - **Order:** every spacing waits for the ones under it and lends them its priority, so the order is always bottom-up. Priority decides nothing here until other kinds of unknown join.
-- **Output** (`RspLayoutDecisions`): the separations (the design's, then each split's in pass order, which line-cut claims index into), the placement, and the resolution itself. `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
+- **Output** (`RspLayoutDecisions`): the history with the added nodes in its final graph, the separations (the design's, then each split's in pass order, which line-cut claims index into), the placement, and the resolution itself. `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
 - **Errors** (`RspLayoutError`): a design layout can't place, or an invalid config.
 - **Randomness:** none.
 
-A test keeps the plain bottom-up loop the decisions replaced, over separations derived beforehand, and checks that both outputs match exactly.
+A test keeps the plain bottom-up loop the decisions replaced, over separations derived beforehand, and checks that both outputs match exactly when no edge may turn.
 
 <a id="separation-constraints"></a>
 
@@ -145,7 +145,7 @@ How `compaction` decides distances (`distances.rs`).
    - **Separations**, for each pair of children with its separation normal `n`: `s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q`.
    - **Crossing edges**, for each edge parting at the split, with `D = u_b − u_a`, `w` = its endpoints' offset inside their subtrees, `t̂ = unit(θ)` and `T = tan(tolerance)` for the edge's own tolerance: `d = s·D + w` must lie within the tolerance of θ. That is two linear bounds, `s ≥ (b⊥ − T·b∥) / (T·a∥ − a⊥)` and `s ≥ (−b⊥ − T·b∥) / (T·a∥ + a⊥)`, where `a∥ = D·t̂`, `a⊥ = t̂ × D`, `b∥ = w·t̂` and `b⊥ = t̂ × w`.
 3. **Design level:** one design node sits at the origin. Two design nodes are compacted the same way, with the reference at the anchor and the subject along the design edge.
-4. **Top-down positions** (`place_from_spacings`): design nodes first, then each child at its parent's anchor plus `s · u_k`. Every node gets a position: leaves are their point, and split nodes are their pattern centre. Coarse layers can therefore be drawn too.
+4. **Top-down positions** (`place_from_spacings`): design nodes first, then each child at its parent's anchor plus `s · u_k`. Every node gets a position: leaves are their point, and split nodes are their pattern centre. Coarse layers can therefore be drawn too. Added nodes follow, from their split's anchor.
 
 **Always succeeds:** for tolerances in `(0, π/2)` and `gap > 0`, every bound is finite.
 - The separation denominators are positive, because `n` points from `u_i` to `u_j`.
@@ -157,11 +157,27 @@ How `compaction` decides distances (`distances.rs`).
 **Config** (`RspDistanceConfig`, relative units):
 - `gap = 1`;
 - `angle_tolerance = 20°`: the tolerance of a priority-1 edge;
-- `weak_angle_tolerance = 60°`: the tolerance of a priority-0 edge. An edge's priority is the lower of its endpoints' (`edge_priority`), and its tolerance widens linearly between the two (`edge_tolerance`). `without_bending` gives every edge `angle_tolerance`; line-cut claims need it.
+- `weak_angle_tolerance = 60°`: the tolerance of a priority-0 edge. An edge's priority is the lower of its endpoints' (`edge_priority`), and its tolerance widens linearly between the two (`edge_tolerance`). `without_bending` gives every edge `angle_tolerance` and no turns; line-cut claims need it.
+- `turns = true`: whether edges may [turn](#turns). Off gives the layout from before turns exactly.
 
 **Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within its own tolerance).
 
 **What bound it:** each spacing comes with its `RspBinding` (the spacing, the kind of bound, and the two leaves of the binding bound). The decision log shows it.
+
+<a id="turns"></a>
+
+### Turns
+
+Keeping a direction can stretch a layout badly: when an edge's endpoints sit far sideways of each other inside their subtrees, everything on both sides moves apart until the angle is small enough. Such an edge may **turn** instead (`compact_with_turns`), through two added nodes that make a pathway between its endpoints.
+
+- **Path:** it leaves its reference in its intended direction until one gap beyond everything on that side (the first added node), crosses over, and arrives at its subject the same way (the second). Only the middle leg runs in another direction.
+- **Regular nodes:** an added node has level 0 and the edge's priority, and its parent is the split the edge crosses. Rooms, walls and doors treat it like any other. In the final graph the edge becomes three: the first keeps its index, and the other two are appended.
+- **Separated like its side:** the split's separations cover each added node as part of the side it sits on, and so do those of every split above. An edge's own two added nodes are exempt from each other. They are already a gap apart sideways, so an edge turns only if its endpoints sit at least that far sideways of each other.
+- **Choice:** at most three edges part at a split, so there are at most eight choices of which ones turn. Each choice's spacing has a closed form. Layout takes the smallest, and the fewest turns among equals.
+- **Clearance:** a choice counts only if every leg stays half a gap from each node it doesn't join, and the added nodes of different edges stay a gap apart. If no choice does, every edge runs straight, as without turns ([fallbacks.md](fallbacks.md)).
+- **Bounded:** an edge turns at most once, so layout adds at most two nodes per edge.
+
+The clearance is decided within each split. Across a whole layout it is measured, not guaranteed: `whole_layouts_stay_clear` finds no crossing connections, and no node within half a gap of a connection it doesn't belong to.
 
 <a id="priority-and-yield"></a>
 
@@ -172,7 +188,7 @@ Part of the [flow](rsp-flow.md): set in graph subdivision, used by layout, from 
 **Priority:** every node has one, from 0 to 1, and it comes only from design.
 - Design nodes have 1.
 - Graph subdivision gives each child one, never above its parent's: children carrying the parent's connections keep its priority (the **red routes**), the others get `off_route_priority` × it (0.6 by default).
-- `off_route_priority = 1` gives every node priority 1: no bending, exactly the layout before priority.
+- `off_route_priority = 1` gives every node priority 1: no bending.
 
 **Orientation priority:** each edge's tolerance follows its priority, from 20° at 1 to 60° at 0 (see [spacings](#spacings)). Red routes keep strict directions; filler bends.
 
@@ -180,17 +196,26 @@ Part of the [flow](rsp-flow.md): set in graph subdivision, used by layout, from 
 
 **Check:** `validate_priorities` independently verifies that every priority lies in `[0, 1]` and never exceeds the parent's, that no id names two nodes, that each split has one child per direction of its pattern, and that the final graph is connected.
 
-**Measured** (`report_density`; atoms at a 10 m gap, 50 seeds × both designs, medians):
+**Measured** (`report_density`; atoms at a 10 m gap, 50 seeds × both designs; area per room and unowned space are medians, rooms and added nodes are means):
 
-| Depth | Every priority 1 (off-route 1): m² per room / unowned space | Priority (0.6): m² per room / unowned space | Rooms | Worst bend | Failed maps |
-|---|---|---|---|---|---|
-| 3 | 419 / 59% | 248 / 42% | 30.5 | 36° | 0 of 100 |
-| 4 | 1 188 / 82% | 497 / 67% | 86 | 46° | 0 of 100 |
-| 5 | 3 473 / 93% | 1 080 / 83% | 243 | 51° | 0 of 100 |
+| Depth | Off-route priority | Turns | m² per room | Unowned space | Rooms | Added nodes | Longest connection | Worst bend | Failed maps |
+|---|---|---|---|---|---|---|---|---|---|
+| 3 | 1 | no | 419 | 59% | 30.5 | – | 76 m | 20° | 0 of 100 |
+| 3 | 0.6 | no | 248 | 42% | 30.5 | – | 60 m | 36° | 0 of 100 |
+| 3 | 1 | yes | 334 | 48% | 30.5 | 3.0 | 61 m | 20° | 0 of 100 |
+| 3 | **0.6** | **yes** | 245 | 37% | 30.5 | 1.5 | 35 m | 36° | 0 of 100 |
+| 4 | 1 | no | 1 188 | 82% | 86 | – | 239 m | 20° | 0 of 100 |
+| 4 | 0.6 | no | 497 | 67% | 86 | – | 159 m | 46° | 0 of 100 |
+| 4 | 1 | yes | 589 | 66% | 86 | 11.6 | 152 m | 20° | 0 of 100 |
+| 4 | **0.6** | **yes** | 400 | 57% | 86 | 6.0 | 77 m | 46° | 0 of 100 |
+| 5 | 1 | no | 3 473 | 93% | 243 | – | 738 m | 20° | 0 of 100 |
+| 5 | 0.6 | no | 1 080 | 83% | 243 | – | 440 m | 51° | 0 of 100 |
+| 5 | 1 | yes | 1 010 | 78% | 243 | 37.2 | 348 m | 20° | 0 of 100 |
+| 5 | **0.6** | **yes** | 632 | 71% | 243 | 19.0 | 167 m | 51° | 0 of 100 |
 
-Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design). A failed map is one where atoms find no door-wide route for a connection (`NoPassage`). None do on the sweeps, which accept no failures, but nothing guarantees it until passages are built by construction ([task 0010](../tasks/0010-rsp-passages-by-construction.md)).
+Bold is the default. Rooms, and area per room, count only the rooms subdivision made. Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design). A failed map is one where atoms find no door-wide route for a connection (`NoPassage`). None do on the sweeps, which accept no failures, but nothing guarantees it until passages are built by construction ([task 0010](../tasks/0010-rsp-passages-by-construction.md)).
 
-**Line-cut claims** keep every edge strict (`without_bending`): bent edges can leave connected rooms whose claims don't touch.
+**Line-cut claims** keep every edge strict and straight (`without_bending`): bent edges can leave connected rooms whose claims don't touch, and added nodes would get no claim.
 
 **Randomness:** none.
 

@@ -37,8 +37,9 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::f64::consts::{PI, TAU};
 
 use crate::claims::{world_outline, RspClaim, RspClaimOwner, RspClaims, RspEdgeSource};
-use crate::distances::RspPlacement;
+use crate::distances::{distance_to_segment, RspPlacement};
 use crate::graph_subdivision::RspGraphHistory;
+use crate::separations::node_parents;
 
 /// Atom sizes and counts, in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,17 +125,9 @@ pub enum RspAtomsError {
 	BadPassage(usize),
 }
 
-/// Parent of every node below the design.
+/// Parent of every node below the design. Added nodes' parents are the splits their edges cross.
 fn parents(history: &RspGraphHistory) -> BTreeMap<RspNodeId, RspNodeId> {
-	let mut out = BTreeMap::new();
-	for pass in &history.splits {
-		for (parent, split) in pass {
-			for child in &split.children {
-				out.insert(*child, *parent);
-			}
-		}
-	}
-	out
+	node_parents(history).into_iter().filter_map(|(id, parent)| Some((id, parent?))).collect()
 }
 
 /// `id`, its parent, …, its design node.
@@ -181,12 +174,6 @@ fn centroid(region: &RspRegion) -> Option<RspPoint> {
 		cy += (p.y + q.y) * c;
 	}
 	(a2.abs() > 1e-12).then(|| RspPoint::new(cx / (3.0 * a2), cy / (3.0 * a2)))
-}
-
-fn segment_distance(p: RspPoint, a: RspPoint, b: RspPoint) -> f64 {
-	let d = b - a;
-	let t = (dot_point(p - a, d) / dot_point(d, d).max(1e-12)).clamp(0.0, 1.0);
-	length_point(p - (a + d * t))
 }
 
 /// Points bucketed in square cells, iterated in a fixed order.
@@ -572,7 +559,7 @@ pub fn derive_atoms(
 				if !enterable || (at_start && room_of(owners[y]) == Some(b)) {
 					continue;
 				}
-				let step = length_point(sites[y] - sites[x]) + 2.0 * segment_distance(sites[y], pa, pb);
+				let step = length_point(sites[y] - sites[x]) + 2.0 * distance_to_segment(sites[y], pa, pb);
 				let next = cost + step;
 				if next < best[y] {
 					best[y] = next;
@@ -949,18 +936,22 @@ mod tests {
 		}
 	}
 
-	/// Density with and without priority, for `docs/rsp.md`:
+	/// Density with and without priority and turns, for `docs/rsp.md`. Area per room counts only
+	/// subdivision's rooms, so added nodes don't flatter it. World sizes are per design (single,
+	/// start–end), since the two differ too much for one median:
 	/// `cargo test --release -p margen_rsp_generation report_density -- --ignored --nocapture`.
 	#[test]
 	#[ignore]
 	fn report_density() {
 		use crate::graph_subdivision::wrap_angle;
 		for depth in [3, 4, 5] {
-			for off_route in [1.0f32, 0.6] {
+			for (off_route, turns) in [(1.0f32, false), (0.6, false), (1.0, true), (0.6, true)] {
+				let distance = RspDistanceConfig { turns, ..RspDistanceConfig::default() };
 				let (mut per_room, mut owned, mut rooms) = (Vec::new(), Vec::new(), 0usize);
+				let (mut worlds, mut added, mut longest) = ([Vec::new(), Vec::new()], 0usize, 0.0f64);
 				let (mut worst, mut failures, mut maps) = (0.0f64, 0usize, 0usize);
 				for seed in 0..50 {
-					for design in [single_node_design(depth), start_end_design(depth)] {
+					for (kind, design) in [single_node_design(depth), start_end_design(depth)].into_iter().enumerate() {
 						maps += 1;
 						let mut dice = Dice::new(seed);
 						let subdivision = RspGraphSubdivisionConfig {
@@ -968,11 +959,13 @@ mod tests {
 							..RspGraphSubdivisionConfig::default()
 						};
 						let layout =
-							generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &subdivision, &RspDistanceConfig::default())
+							generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &subdivision, &distance)
 								.expect("layout");
 						let last = layout.history.graphs.last().unwrap();
+						let made = layout.history.splits.last().unwrap().values().map(|s| s.children.len()).sum::<usize>();
 						for c in &last.constraints {
 							let d = layout.placement.positions[&c.subject] - layout.placement.positions[&c.reference];
+							longest = longest.max(length_point(d));
 							worst = worst.max(wrap_angle(d.y.atan2(d.x) - f64::from(c.angle)).abs().to_degrees());
 						}
 						let placement = apply_absolute_scale(&layout.placement, 10.0);
@@ -988,9 +981,11 @@ mod tests {
 								space += area;
 							}
 						}
-						per_room.push(total / last.nodes.len() as f64);
+						per_room.push(total / made as f64);
+						worlds[kind].push(total);
+						added += last.nodes.len() - made;
 						owned.push(100.0 * space / total);
-						rooms += last.nodes.len();
+						rooms += made;
 					}
 				}
 				let median = |v: &mut Vec<f64>| {
@@ -998,10 +993,14 @@ mod tests {
 					if v.is_empty() { f64::NAN } else { v[v.len() / 2] }
 				};
 				println!(
-					"depth {depth} off-route {off_route}: m2/room {:.0} owned {:.0}% rooms {:.1} worst bend {worst:.0} failures {failures}/{maps}",
+					"depth {depth} off-route {off_route} turns {turns}: m2/room {:.0} unowned {:.0}% world {:.0} / {:.0} rooms {:.1} added {:.1} longest {:.0} m worst bend {worst:.0} failures {failures}/{maps}",
 					median(&mut per_room),
 					median(&mut owned),
+					median(&mut worlds[0]),
+					median(&mut worlds[1]),
 					rooms as f64 / (maps - failures) as f64,
+					added as f64 / (maps - failures) as f64,
+					10.0 * longest,
 				);
 			}
 		}

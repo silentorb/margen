@@ -19,7 +19,8 @@ pub type RspAngle = f32;
 
 /// Node with subdivision level (remaining splits until 0).
 ///
-/// `parent` is the immediate node this one replaced during subdivision (`None` for roots).
+/// `parent` is the immediate node this one replaced during subdivision (`None` for roots). For a
+/// node layout added to an edge, it is the split that edge crosses (`None` for the design's edge).
 /// `priority` (0–1) is how much the design cares that the node exists and keeps its
 /// directions; it comes only from design and never exceeds the parent's.
 #[derive(Clone, Copy, Debug, PartialEq)]

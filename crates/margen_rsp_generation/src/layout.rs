@@ -13,6 +13,7 @@ use crate::separations::RspSeparation;
 /// Graph subdivision and layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspLayout {
+	/// Every level. Only the final graph holds layout's added nodes, which no split made.
 	pub history: RspGraphHistory,
 	pub separations: Vec<RspSeparation>,
 	pub placement: RspPlacement,
@@ -42,7 +43,7 @@ pub fn generate_layout(
 	distance: &RspDistanceConfig,
 ) -> Result<RspLayout, RspLayoutError> {
 	let history = subdivide_graph_fully(design, dice, loop_weight, subdivision);
-	let RspLayoutDecisions { separations, placement, .. } = resolve_layout(&history, distance)?;
+	let RspLayoutDecisions { history, separations, placement, .. } = resolve_layout(&history, distance)?;
 	Ok(RspLayout {
 		history,
 		separations,
@@ -86,7 +87,7 @@ pub enum RspPriorityError {
 
 /// Independent check of priorities and splits: every priority lies in `[0, 1]` and never
 /// exceeds the parent's; no id names two nodes; each split has one child per direction of its
-/// pattern; the final graph is connected.
+/// pattern; the final graph, with any added nodes, is connected.
 pub fn validate_priorities(history: &RspGraphHistory) -> Result<(), RspPriorityError> {
 	let mut nodes: BTreeMap<RspNodeId, RspNode> = BTreeMap::new();
 	for graph in &history.graphs {
@@ -130,16 +131,21 @@ pub fn validate_priorities(history: &RspGraphHistory) -> Result<(), RspPriorityE
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::distances::validate_placement;
+	use crate::distances::{distance_to_segment, validate_placement};
 	use crate::graph_subdivision::{single_node_design, start_end_design};
 	use crate::DEFAULT_LOOP_WEIGHT;
+	use margen_rsp::{cross_point, RspPoint};
 
 	fn layout(design: RspGraph, seed: i32, off_route: f32) -> RspLayout {
+		layout_with(design, seed, off_route, &RspDistanceConfig::default())
+	}
+
+	fn layout_with(design: RspGraph, seed: i32, off_route: f32, distance: &RspDistanceConfig) -> RspLayout {
 		let subdivision = RspGraphSubdivisionConfig {
 			off_route_priority: off_route,
 			..RspGraphSubdivisionConfig::default()
 		};
-		generate_layout(design, &mut Dice::new(seed), DEFAULT_LOOP_WEIGHT, &subdivision, &RspDistanceConfig::default())
+		generate_layout(design, &mut Dice::new(seed), DEFAULT_LOOP_WEIGHT, &subdivision, distance)
 			.expect("layout")
 	}
 
@@ -166,13 +172,14 @@ mod tests {
 	}
 
 	/// Priority changes no node and no intended direction: only how far weak edges may bend,
-	/// which lets the layout shrink.
+	/// which lets the layout shrink. Every edge straight: which edges turn depends on it too.
 	#[test]
 	fn weak_priorities_shrink_the_layout() {
+		let straight = RspDistanceConfig { turns: false, ..RspDistanceConfig::default() };
 		let mut smaller = 0usize;
 		for seed in 0..10 {
-			let strict = layout(start_end_design(3), seed, 1.0);
-			let weak = layout(start_end_design(3), seed, 0.6);
+			let strict = layout_with(start_end_design(3), seed, 1.0, &straight);
+			let weak = layout_with(start_end_design(3), seed, 0.6, &straight);
 			let (a, b) = (strict.history.graphs.last().unwrap(), weak.history.graphs.last().unwrap());
 			assert!(a.nodes.keys().eq(b.nodes.keys()));
 			assert_eq!(a.constraints, b.constraints);
@@ -191,6 +198,37 @@ mod tests {
 		assert!(smaller >= 8, "{smaller}");
 	}
 
+	/// Edges stay clear of each other and of other nodes across the whole layout, not only at the
+	/// split where each is decided: nothing guarantees that yet, so this measures it.
+	#[test]
+	fn whole_layouts_stay_clear() {
+		for (off_route, seeds) in [(0.6, 50), (1.0, 20)] {
+			for seed in 0..seeds {
+				for depth in 1..=5 {
+					for design in [single_node_design(depth), start_end_design(depth)] {
+						let out = layout(design, seed, off_route);
+						let last = out.history.graphs.last().unwrap();
+						let at = |id: RspNodeId| out.placement.positions[&id];
+						let side = |a: RspPoint, b: RspPoint, p: RspPoint| cross_point(b - a, p - a);
+						for (i, c) in last.constraints.iter().enumerate() {
+							let (a, b) = (at(c.reference), at(c.subject));
+							for id in last.nodes.keys().filter(|id| ![c.reference, c.subject].contains(id)) {
+								let distance = distance_to_segment(at(*id), a, b);
+								assert!(distance >= 0.5 - 1e-9, "off-route {off_route} seed {seed} depth {depth} edge {i} node {}: {distance}", id.0);
+							}
+							for d in &last.constraints[i + 1..] {
+								let (p, q) = (at(d.reference), at(d.subject));
+								let crossing = side(a, b, p) * side(a, b, q) < 0.0 && side(p, q, a) * side(p, q, b) < 0.0;
+								let joined = [c.reference, c.subject].iter().any(|id| [d.reference, d.subject].contains(id));
+								assert!(joined || !crossing, "off-route {off_route} seed {seed} depth {depth} edges {c:?} {d:?}");
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	#[test]
 	fn layout_is_deterministic() {
 		assert_eq!(layout(start_end_design(4), 3, 0.6), layout(start_end_design(4), 3, 0.6));
@@ -203,7 +241,8 @@ mod tests {
 	#[ignore = "a timing report"]
 	fn report_layout_time() {
 		use std::hash::{DefaultHasher, Hash, Hasher};
-		for off_route in [0.6, 1.0] {
+		for (turns, off_route) in [(true, 0.6), (true, 1.0), (false, 0.6), (false, 1.0)] {
+			let distance = RspDistanceConfig { turns, ..RspDistanceConfig::default() };
 			for depth in 1..=5 {
 				let mut fingerprint = DefaultHasher::new();
 				let mut elapsed = std::time::Duration::ZERO;
@@ -212,7 +251,7 @@ mod tests {
 				for seed in 0..seeds {
 					for design in [single_node_design(depth), start_end_design(depth)] {
 						let start = std::time::Instant::now();
-						let out = layout(design, seed, off_route);
+						let out = layout_with(design, seed, off_route, &distance);
 						let took = start.elapsed();
 						elapsed += took;
 						slowest = slowest.max(took);
@@ -220,7 +259,7 @@ mod tests {
 					}
 				}
 				eprintln!(
-					"off-route {off_route} depth {depth}: mean {:.2} ms, slowest {:.2} ms, fingerprint {:016x}",
+					"turns {turns}, off-route {off_route}, depth {depth}: mean {:.2} ms, slowest {:.2} ms, fingerprint {:016x}",
 					elapsed.as_secs_f64() * 1000.0 / f64::from(2 * seeds),
 					slowest.as_secs_f64() * 1000.0,
 					fingerprint.finish()

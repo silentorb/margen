@@ -4,8 +4,13 @@
 //! as the constraints require. Solved by **hierarchical compaction**: bottom-up, each split
 //! places its children's subtrees at the pattern's directions, spaced by the smallest
 //! distance that satisfies the split's separations (with a gap) and keeps every edge that
-//! crosses the split within its angle tolerance. Each bound is closed-form; there is no
-//! search. Positions are in relative units.
+//! crosses the split within its angle tolerance. Each bound is closed-form; nothing is found by
+//! trial and error. Positions are in relative units.
+//!
+//! **Turns:** keeping a direction can push two sides far apart when an edge's endpoints sit
+//! sideways of each other. Such an edge may turn instead, through two added nodes
+//! ([`compact_with_turns`]): it leaves and arrives in its intended direction and crosses over
+//! between them.
 //!
 //! Layout decides the spacings through the resolution system (`layout_decisions.rs`); this module
 //! holds the bounds themselves ([`compact`]), the positions that follow, and their validator.
@@ -30,6 +35,9 @@ pub struct RspDistanceConfig {
 	pub angle_tolerance: f64,
 	/// Largest deviation (radians) of a priority-0 edge; must lie in `[angle_tolerance, π/2)`.
 	pub weak_angle_tolerance: f64,
+	/// Whether an edge may turn through two added nodes where keeping its direction would push
+	/// its two sides further apart.
+	pub turns: bool,
 }
 
 /// Default [`RspDistanceConfig::weak_angle_tolerance`] (60°).
@@ -41,6 +49,7 @@ impl Default for RspDistanceConfig {
 			gap: 1.0,
 			angle_tolerance: 20.0_f64.to_radians(),
 			weak_angle_tolerance: DEFAULT_WEAK_ANGLE_TOLERANCE,
+			turns: true,
 		}
 	}
 }
@@ -52,12 +61,14 @@ impl RspDistanceConfig {
 		self.angle_tolerance + weakness * (self.weak_angle_tolerance - self.angle_tolerance)
 	}
 
-	/// This config with no bending: every edge keeps `angle_tolerance`, whatever its
-	/// priority. Line-cut claims need it, since they only join rooms whose edges keep close
-	/// to their directions.
+	/// This config with no bending and no turns: every edge runs straight and keeps
+	/// `angle_tolerance`, whatever its priority. Line-cut claims need it, since they only join
+	/// rooms whose edges keep close to their directions, and only give space to nodes a split
+	/// made.
 	pub fn without_bending(self) -> Self {
 		Self {
 			weak_angle_tolerance: self.angle_tolerance,
+			turns: false,
 			..self
 		}
 	}
@@ -84,7 +95,7 @@ pub fn edge_priority(graph: &margen_rsp::RspGraph, c: &margen_rsp::RspConstraint
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspPlacement {
 	/// Every node in the history. Leaves sit at their point; a split node is the anchor
-	/// (pattern centre) its children are placed around.
+	/// (pattern centre) its children are placed around. Layout's added nodes are leaves too.
 	pub positions: BTreeMap<RspNodeId, RspPoint>,
 	/// Spacing chosen for each split, by parent: child `k` sits at `spacing · unit(rotation +
 	/// offset_k)` from the parent's anchor.
@@ -163,7 +174,8 @@ pub enum RspBound {
 
 /// What set a split's spacing: the spacing, the kind of bound, and the two leaves of the binding
 /// bound (the farthest-reaching leaves of a separation, or the endpoints of a crossing edge).
-/// `leaves` is empty (and `bound` is `None`) when nothing pushes the members apart.
+/// `leaves` is empty (and `bound` is `None`) when nothing pushes the members apart. Where an
+/// added node reaches farthest, its leaf is the endpoint of its edge on that side.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspBinding {
 	pub spacing: f64,
@@ -185,6 +197,15 @@ impl RspBinding {
 /// offset within the sides, its intended angle and the tangent of its tolerance.
 pub(crate) type CrossingInput = (RspNodeId, RspNodeId, RspNodeId, RspNodeId, RspPoint, f64, f64);
 
+/// An edge that turns, with its two added nodes' positions: the first on its reference's side,
+/// the second on its subject's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Turn {
+	/// Index in the crossings given to [`compact_with_turns`].
+	pub crossing: usize,
+	pub points: [RspPoint; 2],
+}
+
 /// Smallest spacing `s` at which members placed at `s · direction` satisfy every
 /// separation between them (with `gap`) and keep every crossing edge within its tolerance.
 pub(crate) fn compact(
@@ -193,8 +214,148 @@ pub(crate) fn compact(
 	crossings: &[CrossingInput],
 	gap: f64,
 ) -> Result<RspBinding, String> {
+	compact_turned(members, separations, crossings, &[], gap)
+}
+
+/// [`compact`], where edges may also turn: the smallest spacing of any choice of edges to turn,
+/// and the fewest turns among equals.
+///
+/// A turning edge leaves its reference in its intended direction up to one gap beyond everything
+/// on that side, where its first added node sits, and arrives at its subject the same way. The
+/// separations cover both nodes, and its direction no longer bounds the spacing. An edge can
+/// turn when its endpoints sit at least a gap sideways of each other, so that its added nodes
+/// are a gap apart.
+///
+/// Only choices that leave every edge clear ([`is_clear`]) count. If none is, every edge runs
+/// straight, as without turns.
+pub(crate) fn compact_with_turns(
+	members: &[Member],
+	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
+	crossings: &[CrossingInput],
+	gap: f64,
+) -> Result<(RspBinding, Vec<Turn>), String> {
+	let straight = compact(members, separations, crossings, gap)?;
+	let straight_is_clear = is_clear(members, crossings, &[], straight.spacing, gap);
+	// Turns only add to what the separations must clear, so they can't beat a separation's bound.
+	if straight_is_clear && straight.bound != Some(RspBound::Direction) {
+		return Ok((straight, Vec::new()));
+	}
+	let able: Vec<Turn> = (0..crossings.len()).filter_map(|k| turn_of(members, crossings, k, gap)).collect();
+	let mut choices: Vec<Vec<Turn>> = (1..1usize << able.len())
+		.map(|chosen| able.iter().enumerate().filter(|(i, _)| (chosen >> i) & 1 == 1).map(|(_, turn)| *turn).collect())
+		.collect();
+	choices.sort_by_key(Vec::len);
+
+	let mut best = straight_is_clear.then(|| (straight.clone(), Vec::new()));
+	for turns in choices {
+		let binding = compact_turned(members, separations, crossings, &turns, gap)?;
+		let closer = best.as_ref().is_none_or(|(b, _)| binding.spacing < b.spacing - 1e-9 * gap);
+		if closer && is_clear(members, crossings, &turns, binding.spacing, gap) {
+			best = Some((binding, turns));
+		}
+	}
+	let (binding, mut turns) = best.unwrap_or((straight, Vec::new()));
+	for turn in &mut turns {
+		let (reference_side, subject_side, ..) = crossings[turn.crossing];
+		turn.points[0] = turn.points[0] + direction_of(members, reference_side) * binding.spacing;
+		turn.points[1] = turn.points[1] + direction_of(members, subject_side) * binding.spacing;
+	}
+	Ok((binding, turns))
+}
+
+/// Where crossing `k` would turn, each point relative to its own side's anchor; `None` when its
+/// endpoints sit less than a gap sideways of each other.
+fn turn_of(members: &[Member], crossings: &[CrossingInput], k: usize, gap: f64) -> Option<Turn> {
+	let (reference_side, subject_side, reference, subject, offset, angle, _) = crossings[k];
+	let along = unit(angle);
+	if cross_point(along, offset).abs() < gap {
+		return None;
+	}
+	let subtree = |side: RspNodeId| members.iter().find(|m| m.id == side).map(|m| m.subtree);
+	let beyond = |side: RspNodeId, leaf: RspNodeId, out: RspPoint| {
+		let subtree = subtree(side)?;
+		let p = relative(subtree, leaf);
+		let reach = subtree.iter().map(|(_, q)| dot_point(out, *q)).fold(f64::NEG_INFINITY, f64::max);
+		Some(p + out * (reach + gap - dot_point(out, p)))
+	};
+	Some(Turn {
+		crossing: k,
+		points: [beyond(reference_side, reference, along)?, beyond(subject_side, subject, along * -1.0)?],
+	})
+}
+
+/// Whether every edge keeps clear with the members at `spacing`: every leg (a straight edge, or
+/// each of a turning edge's three) at least half a gap from every node it doesn't join, and the
+/// added nodes of different edges at least a gap apart. Turn points are relative to their sides.
+fn is_clear(members: &[Member], crossings: &[CrossingInput], turns: &[Turn], spacing: f64, gap: f64) -> bool {
+	let slack = 1e-9 * gap;
+	let shift = |side: RspNodeId| direction_of(members, side) * spacing;
+	// A leaf is named by its id, an added node by its edge and which of its two it is.
+	#[derive(Clone, Copy, PartialEq)]
+	enum Name {
+		Leaf(RspNodeId),
+		Added(usize, usize),
+	}
+	let mut nodes: Vec<(Name, RspPoint)> = members
+		.iter()
+		.flat_map(|m| m.subtree.iter().map(move |(id, p)| (Name::Leaf(*id), *p + m.direction * spacing)))
+		.collect();
+	let leaves = nodes.len();
+	for turn in turns {
+		let (reference_side, subject_side, ..) = crossings[turn.crossing];
+		nodes.push((Name::Added(turn.crossing, 0), turn.points[0] + shift(reference_side)));
+		nodes.push((Name::Added(turn.crossing, 1), turn.points[1] + shift(subject_side)));
+	}
+	let added = &nodes[leaves..];
+	let apart = added.iter().enumerate().all(|(i, (a, p))| {
+		added[i + 1..].iter().all(|(b, q)| match (a, b) {
+			(Name::Added(k, _), Name::Added(l, _)) if k == l => true,
+			_ => length_point(*q - *p) >= gap - slack,
+		})
+	});
+	apart
+		&& crossings.iter().enumerate().all(|(k, (_, _, reference, subject, ..))| {
+			let position = |name: Name| nodes.iter().find(|(n, _)| *n == name).map(|(_, p)| *p);
+			let mut path = vec![Name::Leaf(*reference)];
+			if turns.iter().any(|t| t.crossing == k) {
+				path.extend([Name::Added(k, 0), Name::Added(k, 1)]);
+			}
+			path.push(Name::Leaf(*subject));
+			path.windows(2).all(|leg| {
+				let (Some(a), Some(b)) = (position(leg[0]), position(leg[1])) else {
+					return false;
+				};
+				nodes
+					.iter()
+					.filter(|(name, _)| !leg.contains(name))
+					.all(|(_, p)| distance_to_segment(*p, a, b) >= 0.5 * gap - slack)
+			})
+		})
+}
+
+/// Distance from `p` to the segment from `a` to `b`.
+pub(crate) fn distance_to_segment(p: RspPoint, a: RspPoint, b: RspPoint) -> f64 {
+	let d = b - a;
+	let squared = dot_point(d, d);
+	let t = if squared > 0.0 { (dot_point(p - a, d) / squared).clamp(0.0, 1.0) } else { 0.0 };
+	length_point(p - (a + d * t))
+}
+
+fn direction_of(members: &[Member], id: RspNodeId) -> RspPoint {
+	members.iter().find(|m| m.id == id).map(|m| m.direction).expect("crossing edge side is a member")
+}
+
+/// [`compact`] with the edges in `turns` turning there (points relative to their sides).
+fn compact_turned(
+	members: &[Member],
+	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
+	crossings: &[CrossingInput],
+	turns: &[Turn],
+	gap: f64,
+) -> Result<RspBinding, String> {
 	let mut binding = RspBinding::default();
-	// Separations: s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q.
+	// Separations: s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q. An edge's own two
+	// added nodes are exempt from each other: they are already a gap apart sideways.
 	for (i, a) in members.iter().enumerate() {
 		for b in &members[i + 1..] {
 			let (reference, subject, angle) = match separations.get(&(a.id, b.id)) {
@@ -207,29 +368,42 @@ pub(crate) fn compact(
 				},
 			};
 			let normal = unit(angle);
-			let reach = |subtree: &Subtree, sign: f64| {
-				subtree
+			// How far a side reaches: its leaves, then each of its added nodes, with their edge.
+			let reaches = |member: &Member, sign: f64| {
+				let leaves = member
+					.subtree
 					.iter()
 					.map(|(id, p)| (sign * dot_point(normal, *p), *id))
-					.fold((f64::NEG_INFINITY, RspNodeId(0)), |best, x| if x.0 > best.0 { x } else { best })
+					.fold((f64::NEG_INFINITY, RspNodeId(0)), |best, x| if x.0 > best.0 { x } else { best });
+				let mut out = vec![(leaves.0, leaves.1, None)];
+				for turn in turns {
+					let (reference_side, subject_side, reference, subject, ..) = crossings[turn.crossing];
+					for (side, leaf, p) in [(reference_side, reference, turn.points[0]), (subject_side, subject, turn.points[1])] {
+						if side == member.id {
+							out.push((sign * dot_point(normal, p), leaf, Some(turn.crossing)));
+						}
+					}
+				}
+				out
 			};
 			let denominator = dot_point(normal, subject.direction - reference.direction);
-			let (r, r_leaf) = reach(reference.subtree, 1.0);
-			let (t, t_leaf) = reach(subject.subtree, -1.0);
-			binding.take((gap + r + t) / denominator, RspBound::Separation, [r_leaf, t_leaf]);
+			let subject_reaches = reaches(subject, -1.0);
+			for (r, r_leaf, r_edge) in reaches(reference, 1.0) {
+				for (t, t_leaf, t_edge) in &subject_reaches {
+					if r_edge.is_none() || r_edge != *t_edge {
+						binding.take((gap + r + t) / denominator, RspBound::Separation, [r_leaf, *t_leaf]);
+					}
+				}
+			}
 		}
 	}
-	// Crossing edges: d = s·D + w within the tolerance of θ, as two linear bounds on s.
-	let direction_of = |id: RspNodeId| {
-		members
-			.iter()
-			.find(|m| m.id == id)
-			.map(|m| m.direction)
-			.expect("crossing edge side is a member")
-	};
-	for &(reference_side, subject_side, reference, subject, offset, angle, tan) in crossings {
+	// Straight crossing edges: d = s·D + w within the tolerance of θ, as two linear bounds on s.
+	for (k, &(reference_side, subject_side, reference, subject, offset, angle, tan)) in crossings.iter().enumerate() {
+		if turns.iter().any(|t| t.crossing == k) {
+			continue;
+		}
 		let along = unit(angle);
-		let d = direction_of(subject_side) - direction_of(reference_side);
+		let d = direction_of(members, subject_side) - direction_of(members, reference_side);
 		let (a_par, a_perp) = (dot_point(d, along), cross_point(along, d));
 		let (b_par, b_perp) = (dot_point(offset, along), cross_point(along, offset));
 		binding.take((b_perp - tan * b_par) / (tan * a_par - a_perp), RspBound::Direction, [reference, subject]);
@@ -355,7 +529,7 @@ mod tests {
 		single_node_design, start_end_design, subdivide_graph_fully, RspGraphSubdivisionConfig,
 	};
 	use crate::layout::RspLayoutError;
-	use crate::layout_decisions::{layout_decisions_markdown, resolve_layout, RspLayoutState, RspLayoutStatement, RspLayoutUnknown};
+	use crate::layout_decisions::{layout_decisions_markdown, resolve_layout, RspLayoutDecisions, RspLayoutState, RspLayoutStatement, RspLayoutUnknown};
 	use crate::separations::{derive_separations, design_separation};
 	use crate::DEFAULT_LOOP_WEIGHT;
 	use margen_resolution::{Origin, Status};
@@ -386,10 +560,12 @@ mod tests {
 		[5.0_f64.to_radians(), 20.0_f64.to_radians(), 45.0_f64.to_radians()]
 	}
 
+	/// Every edge straight.
 	fn config(angle_tolerance: f64) -> RspDistanceConfig {
 		RspDistanceConfig {
 			gap: 1.0,
 			angle_tolerance,
+			turns: false,
 			..RspDistanceConfig::default()
 		}
 	}
@@ -399,7 +575,8 @@ mod tests {
 	}
 
 	/// Compaction as a plain bottom-up loop over separations derived beforehand, as it was before
-	/// it ran on the resolution system: the reference the decisions must match exactly.
+	/// it ran on the resolution system: the reference the decisions must match exactly. Without
+	/// turns.
 	fn resolve_by_loop(
 		history: &RspGraphHistory,
 		separations: &[RspSeparation],
@@ -587,16 +764,19 @@ mod tests {
 		}
 	}
 
-	/// Writes `target/rsp-layout/start-end-depth-2.decisions.md`.
+	/// Writes `target/rsp-layout/start-end-depth-{2,3}.decisions.md`. The second has turns.
 	#[test]
-	fn writes_a_decision_log() {
-		let history = history(start_end_design(2), 0, DEFAULT_LOOP_WEIGHT);
-		let decisions = resolve_layout(&history, &RspDistanceConfig::default()).unwrap();
-		let log = layout_decisions_markdown(&decisions.state);
-		assert!(log.contains("spacing of the design") && log.contains("split 0: ") && log.contains("refines"));
+	fn writes_decision_logs() {
 		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/rsp-layout");
 		std::fs::create_dir_all(dir).unwrap();
-		std::fs::write(format!("{dir}/start-end-depth-2.decisions.md"), log).unwrap();
+		for (levels, seed, turns) in [(2, 0, false), (3, 1, true)] {
+			let history = history(start_end_design(levels), seed, DEFAULT_LOOP_WEIGHT);
+			let decisions = resolve_layout(&history, &RspDistanceConfig::default()).unwrap();
+			let log = layout_decisions_markdown(&decisions.state);
+			assert!(log.contains("spacing of the design") && log.contains("split 0: ") && log.contains("refines"));
+			assert_eq!(log.contains("turns at added nodes"), turns);
+			std::fs::write(format!("{dir}/start-end-depth-{levels}.decisions.md"), log).unwrap();
+		}
 	}
 
 	#[test]
@@ -604,11 +784,11 @@ mod tests {
 		for history in cases() {
 			let separations = derive_separations(&history).unwrap();
 			for tolerance in tolerances() {
-				let placement = place(&history, &config(tolerance));
-				assert_eq!(
-					validate_placement(&history, &separations, &placement, &config(tolerance)),
-					Ok(())
-				);
+				for turns in [false, true] {
+					let config = RspDistanceConfig { turns, ..config(tolerance) };
+					let layout = resolve_layout(&history, &config).unwrap();
+					assert_eq!(validate_placement(&layout.history, &separations, &layout.placement, &config), Ok(()));
+				}
 			}
 		}
 	}
@@ -732,13 +912,113 @@ mod tests {
 		let mut count = 0usize;
 		for history in cases() {
 			let placement =
-				place(&history, &RspDistanceConfig::default());
+				place(&history, &config(20.0_f64.to_radians()));
 			for c in &history.graphs.last().unwrap().constraints {
 				total += length_point(placement.positions[&c.subject] - placement.positions[&c.reference]);
 				count += 1;
 			}
 		}
-		eprintln!("hierarchical compaction: mean edge length {:.2} gaps", total / count as f64);
+		eprintln!("hierarchical compaction, every edge straight: mean edge length {:.2} gaps", total / count as f64);
+	}
+
+	fn at(x: f64, y: f64) -> RspPoint {
+		RspPoint::new(x, y)
+	}
+
+	/// Two sides along +X, and one edge from node `reference` of the first to node `subject` of the
+	/// second, east within 20°.
+	fn two_sides(a: Subtree, b: Subtree, reference: u32, subject: u32) -> Result<(RspBinding, Vec<Turn>), String> {
+		let (reference, subject) = (RspNodeId(reference), RspNodeId(subject));
+		let offset = relative(&b, subject) - relative(&a, reference);
+		let (left, right) = (RspNodeId(100), RspNodeId(200));
+		let members = [
+			Member { id: left, direction: at(-0.5, 0.0), subtree: &a },
+			Member { id: right, direction: at(0.5, 0.0), subtree: &b },
+		];
+		let crossing = (left, right, reference, subject, offset, 0.0, 20.0_f64.to_radians().tan());
+		compact_with_turns(&members, &BTreeMap::from([((left, right), 0.0)]), &[crossing], 1.0)
+	}
+
+	#[test]
+	fn an_edge_turns_where_its_direction_would_stretch() {
+		// Four gaps sideways: straight, the edge needs 4 / tan 20° ≈ 11 gaps between the sides.
+		let (binding, turns) = two_sides(vec![(RspNodeId(1), at(0.0, 0.0))], vec![(RspNodeId(2), at(0.0, 4.0))], 1, 2).unwrap();
+		assert_eq!((binding.spacing, binding.bound), (2.0, Some(RspBound::Separation)));
+		// Out one gap, across, in one gap.
+		assert_eq!(turns, vec![Turn { crossing: 0, points: [at(0.0, 0.0), at(0.0, 4.0)] }]);
+
+		// A quarter gap sideways keeps its direction at one gap, so it stays straight.
+		let (binding, turns) = two_sides(vec![(RspNodeId(1), at(0.0, 0.0))], vec![(RspNodeId(2), at(0.0, 0.25))], 1, 2).unwrap();
+		assert_eq!((binding.spacing, turns), (1.0, vec![]));
+
+		// Less than a gap sideways, its added nodes would sit too close together.
+		let (binding, turns) = two_sides(vec![(RspNodeId(1), at(0.0, 0.0))], vec![(RspNodeId(2), at(0.0, 0.9))], 1, 2).unwrap();
+		assert_eq!((binding.bound, turns), (Some(RspBound::Direction), vec![]));
+	}
+
+	#[test]
+	fn an_edge_turns_one_gap_beyond_everything_on_its_side() {
+		// Node 3 reaches two gaps further than the edge's own endpoint.
+		let left = vec![(RspNodeId(1), at(0.0, 0.0)), (RspNodeId(3), at(2.0, -3.0))];
+		let (binding, turns) = two_sides(left, vec![(RspNodeId(2), at(0.0, 6.0))], 1, 2).unwrap();
+		assert_eq!(binding.spacing, 4.0);
+		assert_eq!(turns, vec![Turn { crossing: 0, points: [at(1.0, 0.0), at(1.0, 6.0)] }]);
+	}
+
+	#[test]
+	fn an_edge_does_not_turn_through_another_node() {
+		// Node 3 sits right in the way out, so only the straight edge is clear.
+		let left = vec![(RspNodeId(1), at(0.0, 0.0)), (RspNodeId(3), at(2.0, 0.0))];
+		let (binding, turns) = two_sides(left, vec![(RspNodeId(2), at(0.0, 4.0))], 1, 2).unwrap();
+		assert_eq!((binding.bound, turns), (Some(RspBound::Direction), vec![]));
+	}
+
+	/// Every edge of the final graph turns at most once and keeps its direction where it leaves and
+	/// arrives; nothing else about the history changes.
+	#[test]
+	fn turns_add_two_nodes_and_change_nothing_else() {
+		let mut turned = 0;
+		for history in cases() {
+			let turning = RspDistanceConfig::default();
+			let with = resolve_layout(&history, &turning).unwrap();
+			let without = resolve_layout(&history, &RspDistanceConfig { turns: false, ..turning }).unwrap();
+			assert_eq!(without.history, history);
+			let (before, after) = (history.graphs.last().unwrap(), with.history.graphs.last().unwrap());
+			assert_eq!(with.history.splits, history.splits);
+			assert_eq!(with.history.graphs[..history.graphs.len() - 1], history.graphs[..history.graphs.len() - 1]);
+			assert_eq!(with.separations, without.separations);
+
+			let parts: BTreeMap<usize, Option<RspNodeId>> = crossing_edges(&history).iter().map(|c| (c.edge, c.parent)).collect();
+			let (mut added, mut edges) = (0, std::collections::BTreeSet::new());
+			for statement in &with.state.statements {
+				let RspLayoutStatement::AddedNodes { edge, split, nodes: [first, second] } = statement.requirement else {
+					continue;
+				};
+				turned += 1;
+				assert!(edges.insert(edge), "edge {edge} turns twice");
+				let original = before.constraints[edge];
+				assert_eq!(split, parts[&edge]);
+				for node in [first, second].map(|id| after.nodes[&id]) {
+					assert_eq!((node.parent, node.level, node.priority), (split, 0, edge_priority(before, &original)));
+					assert!(node.id.0 >= history.next_id());
+				}
+				assert_eq!(after.constraints[edge], margen_rsp::RspConstraint { subject: first, ..original });
+				let legs = &after.constraints[before.constraints.len() + added..][..2];
+				assert_eq!((legs[0].reference, legs[0].subject), (first, second));
+				assert_eq!(legs[1], margen_rsp::RspConstraint { reference: second, ..original });
+				for (a, b) in [(original.reference, first), (second, original.subject)] {
+					let d = with.placement.positions[&b] - with.placement.positions[&a];
+					assert!(wrap_angle(d.y.atan2(d.x) - f64::from(original.angle)).abs() < 1e-6);
+				}
+				added += 2;
+			}
+			assert_eq!(after.nodes.len(), before.nodes.len() + added);
+			assert_eq!(after.constraints.len(), before.constraints.len() + added);
+			if added == 0 {
+				assert_eq!(with.placement, without.placement);
+			}
+		}
+		assert!(turned > 100, "{turned}");
 	}
 
 	#[test]
@@ -751,7 +1031,7 @@ mod tests {
 		let mut bent = false;
 		for history in cases() {
 			let separations = derive_separations(&history).unwrap();
-			let placement = place(&history, &config);
+			let RspLayoutDecisions { history, placement, .. } = resolve_layout(&history, &config).unwrap();
 			assert_eq!(validate_placement(&history, &separations, &placement, &config), Ok(()));
 			let last = history.graphs.last().unwrap();
 			for c in &last.constraints {

@@ -1113,8 +1113,9 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		gap: distance_defaults.gap,
 		angle_tolerance,
 		weak_angle_tolerance,
+		..distance_defaults
 	};
-	// Line-cut claims only join rooms whose edges keep close to their directions.
+	// Line-cut claims only join rooms whose edges run straight and close to their directions.
 	let distance = if atoms { distance } else { distance.without_bending() };
 
 	let mut dice = Dice::new(seed);
@@ -1621,7 +1622,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn ffi_off_route_priority_one_keeps_the_layout_before_priority() {
+	fn ffi_off_route_priority_one_gives_every_node_priority_one() {
 		use margen_rsp_generation::{resolve_layout, subdivide_graph_fully};
 		unsafe {
 			for design in [0, 1] {
@@ -1693,8 +1694,6 @@ mod tests {
 				let positions = slice::from_raw_parts(positions, count);
 				assert!(ids.windows(2).all(|w| w[0] < w[1]));
 				assert!(positions.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
-				let roots = parents.iter().filter(|p| **p == RSP_NO_PARENT).count();
-				assert_eq!(roots, if design == 0 { 1 } else { 2 });
 				assert!(levels.iter().all(|l| (0..=3).contains(l)));
 
 				let mut priorities: *const f32 = ptr::null();
@@ -1727,6 +1726,7 @@ mod tests {
 					MARGEN_OK
 				);
 				assert_eq!(layer_count, 4);
+				assert_eq!(*node_counts, if design == 0 { 1 } else { 2 });
 				let node_offsets = slice::from_raw_parts(node_offsets, layer_count);
 				let node_counts = slice::from_raw_parts(node_counts, layer_count);
 				let constraint_offsets = slice::from_raw_parts(constraint_offsets, layer_count);

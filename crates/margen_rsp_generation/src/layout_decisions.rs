@@ -9,22 +9,25 @@
 //!   their separations as they enter, refining them.
 //! - **Order:** a spacing waits on the spacings of its own children's splits. Everything under the
 //!   top spacing inherits its priority, so the order is bottom-up whatever the priorities are.
-//! - **Solver:** `compaction`, the closed-form smallest spacing ([`compact`]).
+//! - **Solver:** `compaction`, the closed-form smallest spacing, deciding with it which of the
+//!   edges that part there turn ([`compact_with_turns`]).
 //! - **Conversion:** a decided spacing becomes a known, with the positions it gives its subtree's
-//!   leaves around the split's anchor.
+//!   leaves around the split's anchor. Each edge that turns adds two nodes, which are leaves of
+//!   that subtree from then on.
 //!
-//! Layout decisions only add: none removes a node.
+//! Layout decisions only add: none removes a node. An edge turns at most once, so layout adds at
+//! most two nodes per edge of the final graph.
 
 use margen_resolution::{
 	columns_key, decisions_markdown, key_markdown, resolve, solvers_key, statements_markdown, Conflict, Origin, Outcome, Problem, Rules, Scope, Solver,
 	State, Statement, StatementId, Status, Task, Unknown,
 };
-use margen_rsp::{RspNodeId, RspPoint};
+use margen_rsp::{RspConstraint, RspNode, RspNodeId, RspPoint};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::distances::{
-	compact, crossing_edges, design_directions, design_pair_directions, edge_priority, place_from_spacings, relative, unit, CrossingInput, Member,
+	compact, compact_with_turns, crossing_edges, design_directions, design_pair_directions, edge_priority, place_from_spacings, relative, unit, CrossingInput, Member,
 	RspBinding, RspBound, RspDistanceConfig, RspPlacement, Subtree,
 };
 use crate::graph_subdivision::{pattern_for, RspGraphHistory, RspGraphSplit};
@@ -48,7 +51,8 @@ pub enum RspLayoutStatement {
 	},
 	/// Everything under `subject` lies at least the gap beyond everything under `reference`.
 	Separation(RspSeparation),
-	/// A final edge keeps within `tolerance` (radians) of its intended `angle`.
+	/// A final edge keeps within `tolerance` (radians) of its intended `angle`: all of it, or
+	/// where it leaves and arrives when it turns ([`RspLayoutStatement::AddedNodes`]).
 	EdgeDirection {
 		/// Index in the final graph's constraints.
 		edge: usize,
@@ -66,6 +70,15 @@ pub enum RspLayoutStatement {
 		split: Option<RspNodeId>,
 		binding: RspBinding,
 		subtree: Vec<(RspNodeId, RspPoint)>,
+	},
+	/// Known: a final edge turns at two added nodes, its reference's side first. The spacing
+	/// decided with it places them.
+	AddedNodes {
+		/// Index in the final graph's constraints.
+		edge: usize,
+		/// The split the edge crosses (`None`: the design).
+		split: Option<RspNodeId>,
+		nodes: [RspNodeId; 2],
 	},
 }
 
@@ -85,6 +98,9 @@ type Arrangement = Vec<(RspNodeId, RspPoint)>;
 /// What the solver uses besides the store.
 struct LayoutContext {
 	gap: f64,
+	turns: bool,
+	/// The next added node's id.
+	next_id: u32,
 }
 
 /// A solver's decision.
@@ -93,6 +109,14 @@ struct SpacingDecision {
 	binding: RspBinding,
 	/// Where the spacing puts the leaves under the split, relative to its anchor.
 	subtree: Subtree,
+	turns: Vec<EdgeTurn>,
+}
+
+/// A final edge that turns, and where, relative to the split's anchor.
+struct EdgeTurn {
+	edge: usize,
+	priority: f32,
+	points: [RspPoint; 2],
 }
 
 type LayoutRules = Rules<RspLayoutStatement, RspLayoutUnknown, SpacingDecision, LayoutContext>;
@@ -101,6 +125,8 @@ type LayoutOutcome = Outcome<RspLayoutStatement, RspLayoutUnknown>;
 /// Layout's output, with the decisions behind it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspLayoutDecisions {
+	/// The history given, with layout's added nodes in its final graph ([`with_added_nodes`]).
+	pub history: RspGraphHistory,
 	/// The design's separation, then each split's, in pass order.
 	pub separations: Vec<RspSeparation>,
 	pub placement: RspPlacement,
@@ -109,7 +135,8 @@ pub struct RspLayoutDecisions {
 }
 
 /// Layout: every node of `history` as close to its neighbours as the separations (with
-/// `config.gap`) and each edge's direction tolerance allow, in relative units.
+/// `config.gap`) and each edge's direction tolerance allow, in relative units. With
+/// `config.turns`, an edge may turn through two added nodes instead of pushing its sides apart.
 pub fn resolve_layout(history: &RspGraphHistory, config: &RspDistanceConfig) -> Result<RspLayoutDecisions, RspLayoutError> {
 	let design = history.graphs.first().map_or(Ok(None), design_separation)?;
 	if !config.is_valid() {
@@ -117,17 +144,76 @@ pub fn resolve_layout(history: &RspGraphHistory, config: &RspDistanceConfig) -> 
 	}
 	let problem = layout_problem(history, design, config);
 	let rules = layout_rules(problem.unknowns.len());
-	let state = resolve(problem, &rules, &mut LayoutContext { gap: config.gap }).map_err(|_| RspLayoutError::Unresolved)?;
+	let mut context = LayoutContext { gap: config.gap, turns: config.turns, next_id: history.next_id() };
+	let state = resolve(problem, &rules, &mut context).map_err(|_| RspLayoutError::Unresolved)?;
 	let decided = decided_spacings(&state);
 	let spacings: BTreeMap<RspNodeId, f64> = decided.iter().filter_map(|(split, spacing)| split.map(|id| (id, *spacing))).collect();
 	let design_spacing = decided.get(&None).copied().unwrap_or(0.0);
-	let placement = RspPlacement {
-		positions: place_from_spacings(history, &design_directions(history, design.as_ref()), design_spacing, &spacings),
-		spacings,
-		design_spacing,
-		gap: config.gap,
-	};
-	Ok(RspLayoutDecisions { separations: separations_in_order(&state), placement, state })
+	let mut positions = place_from_spacings(history, &design_directions(history, design.as_ref()), design_spacing, &spacings);
+	let turns = decided_turns(&state);
+	for turn in &turns {
+		let anchor = turn.split.map_or_else(RspPoint::default, |split| positions[&split]);
+		positions.extend(turn.nodes.iter().zip(turn.offsets).map(|(node, offset)| (*node, anchor + offset)));
+	}
+	let history = with_added_nodes(history, &turns, &positions);
+	let placement = RspPlacement { positions, spacings, design_spacing, gap: config.gap };
+	Ok(RspLayoutDecisions { history, separations: separations_in_order(&state), placement, state })
+}
+
+/// A decided turn: its edge, the split it crosses, and its added nodes with their offsets from
+/// that split's anchor.
+struct DecidedTurn {
+	edge: usize,
+	split: Option<RspNodeId>,
+	nodes: [RspNodeId; 2],
+	offsets: [RspPoint; 2],
+}
+
+/// Every decided turn, in the order their nodes were added.
+fn decided_turns(state: &RspLayoutState) -> Vec<DecidedTurn> {
+	let subtrees: BTreeMap<Option<RspNodeId>, &Subtree> = state
+		.statements
+		.iter()
+		.filter_map(|s| match &s.requirement {
+			RspLayoutStatement::Spacing { split, subtree, .. } => Some((*split, subtree)),
+			_ => None,
+		})
+		.collect();
+	state
+		.statements
+		.iter()
+		.filter_map(|s| match s.requirement {
+			RspLayoutStatement::AddedNodes { edge, split, nodes } => {
+				Some(DecidedTurn { edge, split, nodes, offsets: nodes.map(|node| relative(subtrees[&split], node)) })
+			}
+			_ => None,
+		})
+		.collect()
+}
+
+/// `history` with each turning edge of its final graph replaced by three, through its two added
+/// nodes. The first keeps the edge's index; the other two are appended. The outer two keep the
+/// edge's intended direction, and the middle one's is the direction it runs in.
+///
+/// An added node has the edge's priority, and its parent is the split the edge crosses (none for
+/// the design's). Only the final graph holds it: no split made it, so `splits` stays as it was.
+fn with_added_nodes(history: &RspGraphHistory, turns: &[DecidedTurn], positions: &BTreeMap<RspNodeId, RspPoint>) -> RspGraphHistory {
+	let mut history = history.clone();
+	if let Some(last) = history.graphs.last_mut() {
+		for turn in turns {
+			let c = last.constraints[turn.edge];
+			let priority = edge_priority(last, &c);
+			let [first, second] = turn.nodes;
+			for id in turn.nodes {
+				last.nodes.insert(id, RspNode { id, level: 0, parent: turn.split, priority });
+			}
+			let across = positions[&second] - positions[&first];
+			last.constraints[turn.edge].subject = first;
+			last.constraints.push(RspConstraint { reference: first, subject: second, angle: across.y.atan2(across.x) as f32 });
+			last.constraints.push(RspConstraint { reference: second, subject: c.subject, angle: c.angle });
+		}
+	}
+	history
 }
 
 /// The requirements (the design, then splits in pass order, then edges in order: the first of two
@@ -232,7 +318,7 @@ fn enter(id: StatementId, state: &RspLayoutState, _: &mut LayoutContext) -> Resu
 fn solver_table() -> Vec<Solver<RspLayoutStatement, RspLayoutUnknown, SpacingDecision, LayoutContext>> {
 	vec![Solver {
 		name: "compaction",
-		description: "Spacing: the smallest at which every separation between the children keeps the gap and every edge that parts there stays within its tolerance (the forces rule, in closed form).",
+		description: "Spacing: the smallest at which every separation between the children keeps the gap and every edge that parts there stays within its tolerance (the forces rule, in closed form). Where keeping directions would push the children apart, the edges that make it smallest turn through two added nodes instead.",
 		applies: |_| true,
 		solve: solve_compaction,
 	}]
@@ -253,6 +339,15 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 			_ => None,
 		})
 		.collect();
+	let edges: Vec<(usize, f32)> = task
+		.relevant
+		.iter()
+		.map(|s| &task.state.statements[*s])
+		.filter_map(|s| match s.requirement {
+			RspLayoutStatement::EdgeDirection { edge, .. } => Some((edge, s.priority)),
+			_ => None,
+		})
+		.collect();
 	let crossings: Vec<CrossingInput> = relevant()
 		.filter_map(|s| match s {
 			RspLayoutStatement::EdgeDirection { reference, subject, reference_side, subject_side, angle, tolerance, .. } => {
@@ -262,13 +357,24 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 			_ => None,
 		})
 		.collect();
-	let binding = compact(&members, &separations, &crossings, context.gap)?;
+	let (binding, turns) = if context.turns {
+		compact_with_turns(&members, &separations, &crossings, context.gap)?
+	} else {
+		(compact(&members, &separations, &crossings, context.gap)?, Vec::new())
+	};
+	let turns = turns
+		.into_iter()
+		.map(|turn| {
+			let (edge, priority) = edges[turn.crossing];
+			EdgeTurn { edge, priority, points: turn.points }
+		})
+		.collect();
 	let mut subtree: Subtree = Vec::new();
 	for (child, direction) in &arrangement {
 		let shift = *direction * binding.spacing;
 		subtree.extend(subtrees[child].iter().map(|(leaf, p)| (*leaf, *p + shift)));
 	}
-	Ok(SpacingDecision { split, binding, subtree })
+	Ok(SpacingDecision { split, binding, subtree, turns })
 }
 
 /// The nodes a split or the design arranges, each with its unit direction from the anchor.
@@ -298,18 +404,28 @@ fn child_subtrees<'a>(arrangement: &Arrangement, statements: impl Iterator<Item 
 }
 
 /// A decided spacing becomes a known, scoped to its split's node, where the split above sees it.
-fn convert(id: usize, decision: &SpacingDecision, state: &RspLayoutState, _: &mut LayoutContext) -> LayoutOutcome {
-	Outcome {
-		statements: vec![Statement {
-			requirement: RspLayoutStatement::Spacing { split: decision.split, binding: decision.binding.clone(), subtree: decision.subtree.clone() },
-			priority: state.unknowns[id].priority,
-			origin: Origin::Decided(state.log.len()),
-			parent: None,
-			scope: decision.split.map_or(Scope::World, |split| node_scope([split])),
-			status: Status::Active,
-		}],
-		..Outcome::default()
+/// Each edge it turns adds its two nodes, as leaves of the spacing's subtree.
+fn convert(id: usize, decision: &SpacingDecision, state: &RspLayoutState, context: &mut LayoutContext) -> LayoutOutcome {
+	let known = |requirement: RspLayoutStatement, priority: f32| Statement {
+		requirement,
+		priority,
+		origin: Origin::Decided(state.log.len()),
+		parent: None,
+		scope: decision.split.map_or(Scope::World, |split| node_scope([split])),
+		status: Status::Active,
+	};
+	let mut subtree = decision.subtree.clone();
+	let mut added = Vec::new();
+	for turn in &decision.turns {
+		let nodes = [RspNodeId(context.next_id), RspNodeId(context.next_id + 1)];
+		context.next_id += 2;
+		subtree.extend(nodes.into_iter().zip(turn.points));
+		added.push(known(RspLayoutStatement::AddedNodes { edge: turn.edge, split: decision.split, nodes }, turn.priority));
 	}
+	let spacing = RspLayoutStatement::Spacing { split: decision.split, binding: decision.binding.clone(), subtree };
+	let mut statements = vec![known(spacing, state.unknowns[id].priority)];
+	statements.extend(added);
+	Outcome { statements, ..Outcome::default() }
 }
 
 /// Every separation, in the order of the design and splits they refine (they were added in the
@@ -360,15 +476,22 @@ fn describe_statement(statement: &RspLayoutStatement) -> String {
 		RspLayoutStatement::Spacing { split, binding, subtree } => {
 			format!("{}: {:.2}, {} leaves placed", describe_unknown(&RspLayoutUnknown::Spacing(*split)), binding.spacing, subtree.len())
 		}
+		RspLayoutStatement::AddedNodes { edge, nodes: [a, b], .. } => format!("edge [{edge}] turns at added nodes {} and {}", a.0, b.0),
 	}
 }
 
 fn describe_decision(decision: &SpacingDecision) -> String {
 	let spacing = format!("{:.2}", decision.binding.spacing);
-	match (decision.binding.bound, decision.binding.leaves.as_slice()) {
+	let spacing = match (decision.binding.bound, decision.binding.leaves.as_slice()) {
 		(Some(RspBound::Separation), [a, b]) => format!("{spacing}, to separate {} and {}", a.0, b.0),
 		(Some(RspBound::Direction), [a, b]) => format!("{spacing}, to keep the direction of {}–{}", a.0, b.0),
 		_ => spacing,
+	};
+	let turns: Vec<String> = decision.turns.iter().map(|turn| format!("[{}]", turn.edge)).collect();
+	match turns.as_slice() {
+		[] => spacing,
+		[edge] => format!("{spacing}; edge {edge} turns"),
+		edges => format!("{spacing}; edges {} turn", edges.join(", ")),
 	}
 }
 
@@ -377,8 +500,9 @@ fn describe_decision(decision: &SpacingDecision) -> String {
 pub fn layout_decisions_markdown(state: &RspLayoutState) -> String {
 	let unknowns = [("spacing of split *n*", "How far the children of node n sit from its anchor, along their pattern's directions."), ("spacing of the design", "How far apart the two design nodes sit.")];
 	let decisions = [
-		("*s*, to separate *a* and *b*", "Spacing s, in gaps: any closer and nodes a and b would break the separation between their sides."),
+		("*s*, to separate *a* and *b*", "Spacing s, in gaps: any closer and nodes a and b (or an added node beside one) would break the separation between their sides."),
 		("*s*, to keep the direction of *a*–*b*", "Spacing s, in gaps: any closer and the edge from a to b would leave its tolerance."),
+		("edge [*e*] turns", "Edge e (its index in the final graph) runs through two added nodes: straight, it would need a larger spacing or pass too close to another node."),
 	];
 	let key = |rows: &[(&str, &str)]| rows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
 	[
