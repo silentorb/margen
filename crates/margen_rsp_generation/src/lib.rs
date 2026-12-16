@@ -3,17 +3,15 @@
 //! The flow in `docs/rsp-flow.md`: a design input is subdivided until level 0 using
 //! per-level pools of binary / ternary-open / ternary-closed forms weighted by
 //! [`DEFAULT_LOOP_WEIGHT`] (or a caller-supplied `loop_weight`), with every intended
-//! direction frozen ([`subdivide_graph_fully`]). Separations ([`derive_separations`])
-//! then fix which side of each other any two nodes lie on, and distance resolution
-//! ([`resolve_distances`]) places every node as close as those constraints allow, in relative
-//! units, and absolute scale ([`apply_absolute_scale`]) turns that placement into metres. Claims
+//! direction frozen ([`subdivide_graph_fully`]). Layout ([`resolve_layout`]) then fixes which
+//! side of each other any two nodes lie on (their separations) and places every node as close as
+//! that and its edges' directions allow, in relative units, and absolute scale ([`apply_absolute_scale`]) turns that placement into metres. Claims
 //! ([`derive_claims`]) then give every node of every level a convex region of a convex world,
 //! so all space inside it is owned, and junctions ([`derive_junctions`]) say where those
 //! owners meet.
 //!
-//! Hosts generate with [`generate_layout`], which interleaves subdivision, separations and
-//! distance resolution one level at a time and lets weak nodes yield (be dropped) after
-//! each level. Node priority ([`margen_rsp::RspNode::priority`]) comes from design and
+//! Hosts generate with [`generate_layout`], which interleaves subdivision and layout one
+//! level at a time and lets weak nodes yield (be dropped) after each level. Node priority ([`margen_rsp::RspNode::priority`]) comes from design and
 //! widens weak edges' direction tolerance.
 
 mod atoms;
@@ -35,9 +33,8 @@ pub use claims::{
 	RspClaimOwner, RspClaims, RspClaimsError, RspEdgeSource, RspSeparationLine,
 };
 pub use distances::{
-	crossing_edges, edge_priority, place_from_spacings, resolve_distance_decisions, resolve_distances,
-	resolve_with_bindings, validate_placement, RspBinding, RspBound, RspCrossingEdge, RspDistanceConfig,
-	RspDistanceDecisions, RspDistanceError, RspPlacement,
+	crossing_edges, edge_priority, place_from_spacings, validate_placement, RspBinding, RspBound,
+	RspCrossingEdge, RspDistanceConfig, RspPlacement,
 	RspPlacementError, DEFAULT_WEAK_ANGLE_TOLERANCE,
 };
 pub use graph_subdivision::{
@@ -54,11 +51,12 @@ pub use junctions::{
 pub use layout::{
 	generate_layout, validate_priorities, RspLayout, RspLayoutError, RspPriorityError, YIELD_SHRINK,
 };
-pub use layout_decisions::{layout_decisions_markdown, RspLayoutState, RspLayoutStatement, RspLayoutUnknown};
+pub use layout_decisions::{
+	layout_decisions_markdown, resolve_layout, RspLayoutDecisions, RspLayoutState, RspLayoutStatement, RspLayoutUnknown,
+};
 pub use scale::apply_absolute_scale;
 pub use separations::{
-	derive_separations, design_separations, index_separations, separating_direction,
-	split_separations, RspSeparation, RspSeparationError, RspSeparationIndex,
+	index_separations, separating_direction, separations_of_split, RspSeparation, RspSeparationIndex,
 };
 
 use mythic_dice::Dice;

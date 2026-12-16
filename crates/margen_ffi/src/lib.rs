@@ -917,7 +917,7 @@ pub struct MargenRspMeetingPoint {
 }
 
 /// Configuration for [`margen_generate_rsp_graph`] (design input,
-/// graph subdivision, separations, distance resolution and absolute scale). Values that are not finite or
+/// graph subdivision, layout and absolute scale). Values that are not finite or
 /// are out of range fall back to their defaults.
 ///
 /// - `design`: 0 = a single node, 1 = start → end (the end east of the start); anything
@@ -1110,7 +1110,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	} else {
 		distance_defaults.weak_angle_tolerance.max(angle_tolerance)
 	};
-	// Graph subdivision through distance resolution run at gap 1; absolute scale converts to metres.
+	// Graph subdivision and layout run at gap 1; absolute scale converts to metres.
 	let distance = RspDistanceConfig {
 		gap: distance_defaults.gap,
 		angle_tolerance,
@@ -1640,7 +1640,7 @@ mod tests {
 
 	#[test]
 	fn ffi_off_route_priority_one_keeps_the_layout_before_priority() {
-		use margen_rsp_generation::{derive_separations, resolve_distances, subdivide_graph_fully};
+		use margen_rsp_generation::{resolve_layout, subdivide_graph_fully};
 		unsafe {
 			for design in [0, 1] {
 				let config = MargenRspGraphConfig {
@@ -1666,8 +1666,7 @@ mod tests {
 					..RspGraphSubdivisionConfig::default()
 				};
 				let history = subdivide_graph_fully(graph_design, &mut Dice::new(4), DEFAULT_LOOP_WEIGHT, &subdivision);
-				let separations = derive_separations(&history).unwrap();
-				let placement = resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+				let placement = resolve_layout(&history, &RspDistanceConfig::default()).unwrap().placement;
 				let placement = apply_absolute_scale(&placement, 10.0);
 				assert_eq!(target.node_ids.len(), placement.positions.len());
 				for (id, p) in target.node_ids.iter().zip(&target.positions) {

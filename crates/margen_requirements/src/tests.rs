@@ -478,10 +478,10 @@ fn forms_follow_the_pool() {
 
 /// Each decision that freezes an edge adds the separation along it, at its own priority: one
 /// per design edge (from the design room's links) and one per side of every split's pattern
-/// (RSP's `split_separations`, so a Ternary Open split's unconnected pair too).
+/// (RSP's `separations_of_split`, so a Ternary Open split's unconnected pair too).
 #[test]
 fn splits_add_their_separations() {
-	use margen_rsp_generation::{pattern_for, split_separations};
+	use margen_rsp_generation::{pattern_for, separations_of_split};
 	for world in depth_worlds() {
 		let separations: Vec<(usize, usize, f64, f32)> = world
 			.statements
@@ -496,7 +496,7 @@ fn splits_add_their_separations() {
 			.collect();
 		let sides: usize = world.history.splits[0].values().map(|s| pattern_for(s.form).sibling_edges.len()).sum();
 		assert_eq!(separations.len(), world.levels[0].constraints.len() + sides);
-		for s in split_separations(&world.history) {
+		for s in world.history.splits.iter().flatten().flat_map(|(_, split)| separations_of_split(split)) {
 			let parent = world.levels[1].nodes[&s.subject].parent.unwrap();
 			let priority = world.levels[0].nodes[&parent].priority;
 			assert!(separations.contains(&(s.reference.0 as usize, s.subject.0 as usize, f64::from(s.angle), priority)));

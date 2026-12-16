@@ -237,10 +237,10 @@ typedef struct MargenRspConstraint {
 	float angle;
 } MargenRspConstraint;
 
-/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision, separations and
- * distance resolution one level at a time, with yield (weak nodes dropped) after each
- * level -> absolute scale -> atoms (or line-cut claims) -> junctions -> articulation ->
- * scene. Every output is in metres. */
+/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision and layout
+ * one level at a time, with yield (weak nodes dropped) after each level -> absolute scale ->
+ * atoms (or line-cut claims) -> junctions -> articulation -> scene. Every output is in
+ * metres. */
 
 /* MargenRspGraphConfig.realization: how ownership divides the world. */
 #define MARGEN_RSP_REALIZATION_ATOMS 0u  /* convex atoms grown from the hierarchy (default) */

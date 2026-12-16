@@ -9,7 +9,7 @@ The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow
 | Crate | Role |
 |-------|------|
 | `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points, convex regions (hull, half-plane clip with optional per-edge tags, area, depth, disjointness) |
-| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision, separations, distance resolution and yield (interleaved by `generate_layout`), absolute scale, atoms or claims and junctions, with their validators |
+| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision, layout and yield (interleaved by `generate_layout`), absolute scale, atoms or claims and junctions, with their validators |
 | `margen_rsp_realization` | Realization ([rsp-realization.md](rsp-realization.md)): roles and capabilities, junction cases, articulation pools and the top-down choice, the baseline articulations; room features, module pools and the baseline room; the scene description; and their validators |
 
 None of these crates depends on `margen_generation*`. Hosts consume results through `margen_ffi` / `include/margen.h`.
@@ -36,7 +36,7 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 ## C ABI
 
 Design input through ownership, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)). Every output is in metres:
-- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, separations, distance resolution (at gap 1) and yield, one level at a time (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°; line-cut claims ignore the second and keep every edge at `angle_tolerance`), and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then ownership by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, layout (at gap 1) and yield, one level at a time (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°; line-cut claims ignore the second and keep every edge at `angle_tolerance`), and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then ownership by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in metres).
 - `margen_rsp_graph_node_priorities`: each node's priority, parallel to `margen_rsp_graph_nodes`.
 - `margen_rsp_graph_dropped_count`: how many nodes yield dropped (they appear nowhere in the output).
@@ -87,19 +87,42 @@ Part of the [flow](rsp-flow.md), in `graph_subdivision.rs`. It zooms a design gr
 - the per-level form-pool shuffle (deterministic proportions, random arrangement; choosing forms by context is a later step, as [randomness.md](randomness.md) asks);
 - breaking ties between hubs in an open drop.
 
-## Separation constraints
+## Layout
 
-Part of the [flow](rsp-flow.md), in `separations.rs`. These are the secondary constraints that keep nodes apart. They are derived entirely from graph subdivision, so it makes no decisions and uses no randomness.
+Part of the [flow](rsp-flow.md), in `layout_decisions.rs` (`resolve_layout`). Layout turns the subdivided graph into positions in relative units, the first geometry in the flow. It runs on the [resolution system](resolution.md), and RSP's other layout stages are merging into it one at a time ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). So far it holds what used to be two stages, separations and distance resolution.
+
+| Resolution system | Here |
+|---|---|
+| Requirements given (all essential) | the design (its two nodes along their edge); every split (its children in its pattern, turned to its rotation); every final edge's direction within its tolerance |
+| Added on entering | the separations of each split, and of the design, refining it |
+| Unknowns | the spacing of each split, and of the design when it has two nodes |
+| Prerequisites | the spacings of the split's own children |
+| Solver | `compaction`: the [bounds below](#spacings) (`compact`) |
+| Known added by a decision | the spacing, what bound it, and where it puts the subtree's leaves around the anchor |
+
+- **Order:** every spacing waits for the ones under it and lends them its priority, so the order is always bottom-up. Priority decides nothing here until other kinds of unknown join.
+- **Output** (`RspLayoutDecisions`): the separations (the design's, then each split's in pass order, which line-cut claims index into), the placement, what bound each spacing, and the resolution itself. `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
+- **Errors** (`RspLayoutError`): a design layout can't place, or an invalid config.
+- **Randomness:** none.
+
+A test keeps the plain bottom-up loop the decisions replaced, over separations derived beforehand, and checks that both outputs match exactly.
+
+<a id="separation-constraints"></a>
+
+### Separations
+
+The secondary constraints that keep nodes apart (`separations.rs`). They follow entirely from graph subdivision.
 
 **Model:** `RspSeparation { reference, subject, angle }`.
 - Everything under `subject` (the node and its descendants) lies on the `angle` side of a line, and everything under `reference` lies on the other side.
-- The minimum gap is left to distance resolution, in relative units.
+- The minimum gap is layout's `gap`, in relative units.
 
-**Where separations come from** (`derive_separations`):
-1. **Design separations** (`design_separations`): every pair of design nodes needs one, taken from the edge that joins them.
-   - A pair with no edge returns `UnseparatedDesignNodes`.
-   - A pair whose edges point different ways returns `ConflictingDesignEdges`.
-2. **Split separations** (`split_separations`): every split records one separation per pair of children. It runs along the pattern line between the two children, in the same orientation as their sibling edge. This includes the pair a Ternary Open split leaves unconnected.
+**Where separations come from:**
+1. **The design** adds one between its two nodes, taken from the edge that joins them.
+   - Nodes with no edge between them return `UnseparatedDesignNodes`.
+   - Nodes whose edges point different ways return `ConflictingDesignEdges`.
+   - Designs of more than two nodes return `UnsupportedDesign`.
+2. **Each split** adds one separation per pair of children as it enters (`separations_of_split`). It runs along the pattern line between the two children, in the same orientation as their sibling edge. This includes the pair a Ternary Open split leaves unconnected.
 
 **A relative BSP tree:** each split's separations apply to its children's whole subtrees.
 - **Complete:** any two nodes are separated by the record made where their ancestry parted, between the children of their lowest common ancestor or between their design nodes. `index_separations` and `separating_direction(index, a, b)` look this up.
@@ -107,23 +130,13 @@ Part of the [flow](rsp-flow.md), in `separations.rs`. These are the secondary co
 - **Consistent with every edge:** edges are only created between siblings and then inherited downward. The edge between two nodes is therefore always the sibling edge of the pair where their ancestry parted, and its angle equals that separation's angle exactly (tested).
 - **Trade-off:** a subtree stays line-separable from every subtree it parted from. Regions cannot interleave or wrap around each other. This is the same nesting the previous flow's convex cells gave, but abstract. Allowing interleaving would take a later, deliberately local relaxation of the rule.
 
-## Distance resolution
+<a id="distance-resolution"></a>
 
-Part of the [flow](rsp-flow.md), in `distances.rs`. It is the first stage that produces geometry: positions in relative units.
+### Spacings
 
-**The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. `resolve_distances(history, separations, config)` solves it by **hierarchical compaction**: closed-form bounds, with no trial and error and no iteration.
+How `compaction` decides distances (`distances.rs`).
 
-**Decisions:** the spacings are decided through the [resolution system](resolution.md) (`layout_decisions.rs`). This is the first step of merging RSP's layout stages into one ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
-
-| Resolution system | Here |
-|---|---|
-| Requirements (all essential) | every separation; every final edge's direction within its tolerance |
-| Unknowns | the spacing of each split, and of the design when it has two nodes |
-| Prerequisites | the spacings of the split's own children |
-| Solver | `compaction`: the bounds below (`compact`) |
-| Known added by a decision | the spacing, what bound it, and where it puts the subtree's leaves around the anchor |
-
-Every spacing waits for the ones under it and lends them its priority, so the order is always bottom-up: priority decides nothing here until other kinds of unknown join. The positions follow from the spacings and aren't decided. A test keeps the plain bottom-up loop this replaced and checks that the decisions match it exactly.
+**The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. It is solved by **hierarchical compaction**: closed-form bounds, with no trial and error and no iteration.
 
 **Steps:**
 1. **Crossing edges** (`crossing_edges`): every final edge parts at exactly one split, its endpoints' lowest common ancestor, or at the design level. That is the only place its length and direction are decided.
@@ -132,7 +145,7 @@ Every spacing waits for the ones under it and lends them its priority, so the or
    - A split places its children's subtrees at `s · u_k`, where `u_k = unit(rotation + offset_k)` are the pattern directions. `s` is the smallest value satisfying both kinds of bound below.
    - **Separations**, for each pair of children with its separation normal `n`: `s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q`.
    - **Crossing edges**, for each edge parting at the split, with `D = u_b − u_a`, `w` = its endpoints' offset inside their subtrees, `t̂ = unit(θ)` and `T = tan(tolerance)` for the edge's own tolerance: `d = s·D + w` must lie within the tolerance of θ. That is two linear bounds, `s ≥ (b⊥ − T·b∥) / (T·a∥ − a⊥)` and `s ≥ (−b⊥ − T·b∥) / (T·a∥ + a⊥)`, where `a∥ = D·t̂`, `a⊥ = t̂ × D`, `b∥ = w·t̂` and `b⊥ = t̂ × w`.
-3. **Design level:** one design node sits at the origin. Two design nodes are compacted the same way, with the reference at the anchor and the subject along the design edge. Larger designs return `UnsupportedDesign`.
+3. **Design level:** one design node sits at the origin. Two design nodes are compacted the same way, with the reference at the anchor and the subject along the design edge.
 4. **Top-down positions** (`place_from_spacings`): design nodes first, then each child at its parent's anchor plus `s · u_k`. Every node gets a position: leaves are their point, and split nodes are their pattern centre. Coarse layers can therefore be drawn too.
 
 **Always succeeds:** for tolerances in `(0, π/2)` and `gap > 0`, every bound is finite.
@@ -149,9 +162,7 @@ Every spacing waits for the ones under it and lends them its priority, so the or
 
 **Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within its own tolerance).
 
-`resolve_with_bindings` also reports what bound each split's spacing (`RspBinding`: the spacing, the kind of bound, and the two leaves of the binding bound), which yield reads. `resolve_distance_decisions` also returns the resolution itself, and `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
-
-**Randomness:** none.
+**What bound it:** each spacing comes with its `RspBinding` (the spacing, the kind of bound, and the two leaves of the binding bound), which yield reads.
 
 ## Priority and yield
 
@@ -162,7 +173,7 @@ Part of the [flow](rsp-flow.md), in `layout.rs` (`generate_layout`), from the [p
 - Graph subdivision gives each child one, never above its parent's: children carrying the parent's connections keep its priority (the **red routes**), the others get `off_route_priority` × it (0.6 by default).
 - `off_route_priority = 1` gives every node priority 1: no bending and no drops, exactly the layout before priority (tested).
 
-**Orientation priority:** each edge's tolerance follows its priority, from 20° at 1 to 60° at 0 (see [distance resolution](#distance-resolution)). Red routes keep strict directions; filler bends.
+**Orientation priority:** each edge's tolerance follows its priority, from 20° at 1 to 60° at 0 (see [spacings](#spacings)). Red routes keep strict directions; filler bends.
 
 **Yield** (drop only): after each level is subdivided and placed, the newest level's nodes may yield.
 1. Candidates are the two leaves that bind some split's spacing, created by the newest pass, with priority below 1 and not the last child left in their split.
@@ -189,10 +200,10 @@ Unowned space is space owned by neither a room nor a route (atoms owned by a spl
 
 ## Absolute scale
 
-Part of the [flow](rsp-flow.md), in `scale.rs`: **the one place relative becomes metres**. Graph subdivision through distance resolution care about directions and order, not size, and run at gap 1. `apply_absolute_scale(placement, gap)` multiplies every position, split spacing and the design spacing by the designed gap in metres (the C ABI's `gap`, default 4).
+Part of the [flow](rsp-flow.md), in `scale.rs`: **the one place relative becomes metres**. Graph subdivision and layout care about directions and order, not size, and run at gap 1. `apply_absolute_scale(placement, gap)` multiplies every position, split spacing and the design spacing by the designed gap in metres (the C ABI's `gap`, default 4).
 
-- **Linear:** distance resolution is linear in the gap, so scaling the gap-1 placement equals resolving at that gap (tested, as is that claims commute with the scale).
-- **The placement carries its gap** (`RspPlacement::gap`): 1 from distance resolution, metres after absolute scale. Claims, articulation and the scene read it from there; no later stage takes a gap or a scale parameter.
+- **Linear:** layout is linear in the gap, so scaling the gap-1 placement equals resolving at that gap (tested, as is that claims commute with the scale).
+- **The placement carries its gap** (`RspPlacement::gap`): 1 from layout, metres after absolute scale. Claims, articulation and the scene read it from there; no later stage takes a gap or a scale parameter.
 - **After absolute scale, everything is metres:** claims, junctions, articulation sizes, the scene, and the C ABI's outputs. Fixed-size elements (prefabs, headroom, stairs) can be written in metres.
 - **Sizes must fit the gap:** articulation starts with `RspArticulationConfig::check_fit`. Every size is positive, the opening is lower than the ceiling, and the wall band is thinner than the gap, so every node keeps clear floor. A violation is a reported failure (`DoesNotFit`, naming the size). The property sweep proves the default proportions (walls a fifth of the gap); other proportions that pass the check may still fail at a specific junction, and that is reported too.
 
@@ -240,7 +251,7 @@ Ownership's alternative to [atoms](#atoms) (`MARGEN_RSP_REALIZATION_CLAIMS`), in
 
 **Steps:**
 1. **World** (`world_outline`): the convex hull of every leaf, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. Every leaf lies at least `gap / 2` inside the world, and one node, two nodes or collinear nodes still give a proper region.
-2. **Lines** (`separation_lines`): every separation becomes a line with the separation's angle as its normal, placed midway between the reference subtree's farthest leaf and the subject subtree's nearest one. Distance resolution keeps at least `gap` between them, so every leaf is at least `gap / 2` from each line it is separated by.
+2. **Lines** (`separation_lines`): every separation becomes a line with the separation's angle as its normal, placed midway between the reference subtree's farthest leaf and the subject subtree's nearest one. Layout keeps at least `gap` between them, so every leaf is at least `gap / 2` from each line it is separated by.
    - **Concurrent snap:** when a ternary split's three lines miss a common point by less than `gap / 10 000`, the third is moved through the crossing of the other two. Otherwise the gap between them would be a sliver whose corners can't be told apart from rounding, so junctions couldn't weld them reliably. Every kept gap now misses by at least that much, and concurrent lines meet in exactly one point.
 3. **Claims** (`derive_claims`), top-down:
    - The design claims are the world, cut by the design line when there are two design nodes.

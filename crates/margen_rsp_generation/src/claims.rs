@@ -5,7 +5,7 @@
 //! split's children (plus, for a ternary split whose lines leave one, a central gap claim)
 //! cover their parent's claim exactly. Claims are ownership and topology, not final shape.
 //!
-//! Everything is derived from graph subdivision through distance resolution, in relative units; there are no decisions and no
+//! Everything is derived from graph subdivision and layout, in relative units; there are no decisions and no
 //! randomness. Small steps:
 //! 1. [`world_outline`]: hull of the leaves, each widened by a margin.
 //! 2. [`separation_lines`]: every separation becomes a line midway across the gap that distance
@@ -203,7 +203,7 @@ fn subtree_leaves(
 	leaves
 }
 
-/// Step 2: each separation as a line midway between its two subtrees. Distance resolution keeps at least
+/// Step 2: each separation as a line midway between its two subtrees. Layout keeps at least
 /// `gap` between them, so every leaf ends up at least `gap / 2` from each line it is
 /// separated by.
 pub fn separation_lines(

@@ -1,4 +1,4 @@
-//! Distance resolution (`docs/rsp-flow.md`).
+//! Compaction: how layout finds distances (`docs/rsp-flow.md`).
 //!
 //! The forces rule: connected nodes sit as close as they can be, and stretch only as far
 //! as the constraints require. Solved by **hierarchical compaction**: bottom-up, each split
@@ -7,9 +7,8 @@
 //! crosses the split within its angle tolerance. Each bound is closed-form; there is no
 //! search. Positions are in relative units.
 //!
-//! The spacings are decided through the resolution system (`layout_decisions.rs`), from the
-//! separations and edge directions as requirements; this module holds the bounds themselves
-//! ([`compact`]) and derives the positions.
+//! Layout decides the spacings through the resolution system (`layout_decisions.rs`); this module
+//! holds the bounds themselves ([`compact`]), the positions that follow, and their validator.
 //!
 //! **Orientation priority:** an edge's tolerance depends on its priority, the lower of its
 //! two endpoints' priorities: `angle_tolerance` at priority 1, widening linearly to
@@ -19,10 +18,9 @@ use margen_rsp::{cross_point, dot_point, length_point, RspNodeId, RspPoint};
 use std::collections::BTreeMap;
 
 use crate::graph_subdivision::{wrap_angle, RspGraphHistory};
-use crate::layout_decisions::{decide_spacings, decided_bindings, RspLayoutState};
 use crate::separations::{node_parents, parting_sides, RspSeparation};
 
-/// Parameters for [`resolve_distances`] (relative units).
+/// Distance parameters of [`crate::resolve_layout`] (relative units).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspDistanceConfig {
 	/// Minimum distance between the two sides of every separation.
@@ -64,7 +62,7 @@ impl RspDistanceConfig {
 		}
 	}
 
-	fn is_valid(&self) -> bool {
+	pub(crate) fn is_valid(&self) -> bool {
 		let positive = |v: f64| v.is_finite() && v > 0.0;
 		let half_pi = std::f64::consts::FRAC_PI_2;
 		positive(self.gap)
@@ -82,7 +80,7 @@ pub fn edge_priority(graph: &margen_rsp::RspGraph, c: &margen_rsp::RspConstraint
 	of(c.reference).min(of(c.subject))
 }
 
-/// Distance resolution output.
+/// Layout's positions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspPlacement {
 	/// Every node in the history. Leaves sit at their point; a split node is the anchor
@@ -93,22 +91,9 @@ pub struct RspPlacement {
 	pub spacings: BTreeMap<RspNodeId, f64>,
 	/// Spacing between the two design nodes (0 for a single design node).
 	pub design_spacing: f64,
-	/// The gap the placement keeps between the two sides of every separation: distance resolution's
+	/// The gap the placement keeps between the two sides of every separation: layout's
 	/// (relative, usually 1), or metres after absolute scale ([`crate::apply_absolute_scale`]).
 	pub gap: f64,
-}
-
-/// An input distance resolution cannot resolve.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RspDistanceError {
-	/// Only designs of one or two nodes are supported yet.
-	UnsupportedDesign { nodes: usize },
-	/// `gap` is not a positive finite number, or a tolerance is outside its range.
-	InvalidConfig,
-	/// Two siblings (or the two design nodes) have no separation.
-	MissingSeparation { reference: RspNodeId, subject: RspNodeId },
-	/// The resolution system stopped before every spacing was decided.
-	Unresolved,
 }
 
 /// A placement that breaks a constraint (see [`validate_placement`]).
@@ -207,7 +192,7 @@ pub(crate) fn compact(
 	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
 	crossings: &[CrossingInput],
 	gap: f64,
-) -> Result<RspBinding, RspDistanceError> {
+) -> Result<RspBinding, String> {
 	let mut binding = RspBinding::default();
 	// Separations: s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q.
 	for (i, a) in members.iter().enumerate() {
@@ -217,10 +202,7 @@ pub(crate) fn compact(
 				None => match separations.get(&(b.id, a.id)) {
 					Some(angle) => (b, a, *angle),
 					None => {
-						return Err(RspDistanceError::MissingSeparation {
-							reference: a.id,
-							subject: b.id,
-						})
+						return Err(format!("no separation between {} and {}", a.id.0, b.id.0));
 					}
 				},
 			};
@@ -265,35 +247,17 @@ pub(crate) fn relative(subtree: &Subtree, leaf: RspNodeId) -> RspPoint {
 		.expect("edge endpoint lies in its side's subtree")
 }
 
-/// Unit directions of the design nodes from the design anchor: the reference of the design
-/// edge at the anchor, the subject along the edge.
-fn design_directions(
-	history: &RspGraphHistory,
-	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
-) -> Result<Vec<(RspNodeId, RspPoint)>, RspDistanceError> {
-	let Some(design) = history.graphs.first() else {
-		return Ok(Vec::new());
-	};
-	let ids: Vec<RspNodeId> = design.nodes.keys().copied().collect();
-	match ids.as_slice() {
-		[] => Ok(Vec::new()),
-		[only] => Ok(vec![(*only, RspPoint::default())]),
-		[a, b] => {
-			let (reference, subject, angle) = match separations.get(&(*a, *b)) {
-				Some(angle) => (*a, *b, *angle),
-				None => match separations.get(&(*b, *a)) {
-					Some(angle) => (*b, *a, *angle),
-					None => {
-						return Err(RspDistanceError::MissingSeparation {
-							reference: *a,
-							subject: *b,
-						})
-					}
-				},
-			};
-			Ok(vec![(reference, RspPoint::default()), (subject, unit(angle))])
-		}
-		_ => Err(RspDistanceError::UnsupportedDesign { nodes: ids.len() }),
+/// The two design nodes' directions from the design anchor: the reference at the anchor, the
+/// subject along their separation.
+pub(crate) fn design_pair_directions(s: &RspSeparation) -> Vec<(RspNodeId, RspPoint)> {
+	vec![(s.reference, RspPoint::default()), (s.subject, unit(f64::from(s.angle)))]
+}
+
+/// Every design node's direction from the design anchor; a single one sits at it.
+pub(crate) fn design_directions(history: &RspGraphHistory, separation: Option<&RspSeparation>) -> Vec<(RspNodeId, RspPoint)> {
+	match separation {
+		Some(s) => design_pair_directions(s),
+		None => history.graphs.first().map_or_else(Vec::new, |g| g.nodes.keys().map(|id| (*id, RspPoint::default())).collect()),
 	}
 }
 
@@ -319,79 +283,6 @@ pub fn place_from_spacings(
 		}
 	}
 	positions
-}
-
-/// Distance resolution: resolve the forces rule by hierarchical compaction.
-pub fn resolve_distances(
-	history: &RspGraphHistory,
-	separations: &[RspSeparation],
-	config: &RspDistanceConfig,
-) -> Result<RspPlacement, RspDistanceError> {
-	resolve_with_bindings(history, separations, config).map(|(placement, _)| placement)
-}
-
-/// [`resolve_distances`], plus what bound each split's spacing (by parent; `None` for the
-/// design level).
-pub fn resolve_with_bindings(
-	history: &RspGraphHistory,
-	separations: &[RspSeparation],
-	config: &RspDistanceConfig,
-) -> Result<(RspPlacement, BTreeMap<Option<RspNodeId>, RspBinding>), RspDistanceError> {
-	resolve_distance_decisions(history, separations, config).map(|d| (d.placement, d.bindings))
-}
-
-/// Distance resolution with the decisions behind it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RspDistanceDecisions {
-	pub placement: RspPlacement,
-	/// What bound each split's spacing (by parent; `None` for the design level).
-	pub bindings: BTreeMap<Option<RspNodeId>, RspBinding>,
-	/// The resolution's store and log ([`crate::layout_decisions_markdown`]).
-	pub state: RspLayoutState,
-}
-
-/// [`resolve_distances`], keeping every decision.
-pub fn resolve_distance_decisions(
-	history: &RspGraphHistory,
-	separations: &[RspSeparation],
-	config: &RspDistanceConfig,
-) -> Result<RspDistanceDecisions, RspDistanceError> {
-	if !config.is_valid() {
-		return Err(RspDistanceError::InvalidConfig);
-	}
-	let by_pair: BTreeMap<(RspNodeId, RspNodeId), f64> = separations
-		.iter()
-		.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
-		.collect();
-	let design = design_directions(history, &by_pair)?;
-	if history.graphs.is_empty() {
-		return Ok(RspDistanceDecisions { placement: RspPlacement::default(), bindings: BTreeMap::new(), state: RspLayoutState::default() });
-	}
-	if let Some((reference, subject)) = unseparated_siblings(history, &by_pair) {
-		return Err(RspDistanceError::MissingSeparation { reference, subject });
-	}
-	let state = decide_spacings(history, &design, separations, config).map_err(|_| RspDistanceError::Unresolved)?;
-	let bindings = decided_bindings(&state);
-	let spacings: BTreeMap<RspNodeId, f64> = bindings.iter().filter_map(|(split, b)| split.map(|id| (id, b.spacing))).collect();
-	let design_spacing = bindings.get(&None).map_or(0.0, |b| b.spacing);
-	let placement = RspPlacement {
-		positions: place_from_spacings(history, &design, design_spacing, &spacings),
-		spacings,
-		design_spacing,
-		gap: config.gap,
-	};
-	Ok(RspDistanceDecisions { placement, bindings, state })
-}
-
-/// The first two siblings without a separation, deepest splits first.
-fn unseparated_siblings(
-	history: &RspGraphHistory,
-	separations: &BTreeMap<(RspNodeId, RspNodeId), f64>,
-) -> Option<(RspNodeId, RspNodeId)> {
-	history.splits.iter().rev().flat_map(|pass| pass.values()).find_map(|split| {
-		let pairs = split.children.iter().enumerate().flat_map(|(i, a)| split.children[i + 1..].iter().map(move |b| (*a, *b)));
-		pairs.into_iter().find(|(a, b)| !separations.contains_key(&(*a, *b)) && !separations.contains_key(&(*b, *a)))
-	})
 }
 
 /// Independent check of a placement: every separation holds on the final nodes with
@@ -463,9 +354,11 @@ mod tests {
 	use crate::graph_subdivision::{
 		single_node_design, start_end_design, subdivide_graph_fully, RspGraphSubdivisionConfig,
 	};
-	use crate::separations::derive_separations;
-	use crate::layout_decisions::{layout_decisions_markdown, RspLayoutUnknown};
+	use crate::layout::RspLayoutError;
+	use crate::layout_decisions::{layout_decisions_markdown, resolve_layout, RspLayoutStatement, RspLayoutUnknown};
+	use crate::separations::{derive_separations, design_separation};
 	use crate::DEFAULT_LOOP_WEIGHT;
+	use margen_resolution::{Origin, Status};
 	use margen_rsp::{RspGraph, RspNode};
 	use mythic_dice::Dice;
 
@@ -499,18 +392,22 @@ mod tests {
 		}
 	}
 
-	/// Distance resolution as a plain bottom-up loop, as it was before it ran on the resolution
-	/// system: the reference the decisions must match exactly.
+	fn place(history: &RspGraphHistory, config: &RspDistanceConfig) -> RspPlacement {
+		resolve_layout(history, config).unwrap().placement
+	}
+
+	/// Compaction as a plain bottom-up loop over separations derived beforehand, as it was before
+	/// it ran on the resolution system: the reference the decisions must match exactly.
 	fn resolve_by_loop(
 		history: &RspGraphHistory,
 		separations: &[RspSeparation],
 		config: &RspDistanceConfig,
-	) -> Result<(RspPlacement, BTreeMap<Option<RspNodeId>, RspBinding>), RspDistanceError> {
+	) -> Result<(RspPlacement, BTreeMap<Option<RspNodeId>, RspBinding>), String> {
 		let by_pair: BTreeMap<(RspNodeId, RspNodeId), f64> = separations
 			.iter()
 			.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
 			.collect();
-		let design = design_directions(history, &by_pair)?;
+		let design = design_directions(history, design_separation(&history.graphs[0]).unwrap().as_ref());
 		let last = history.graphs.last().expect("history has a graph");
 
 		// Crossing edges grouped by the split (or design level) where they part, with the
@@ -628,10 +525,10 @@ mod tests {
 			let separations = derive_separations(&history).unwrap();
 			for tolerance in tolerances() {
 				let config = config(tolerance);
-				assert_eq!(
-					resolve_with_bindings(&history, &separations, &config),
-					resolve_by_loop(&history, &separations, &config)
-				);
+				let layout = resolve_layout(&history, &config).unwrap();
+				// In the same order too: line-cut claims index into it.
+				assert_eq!(layout.separations, separations);
+				assert_eq!(Ok((layout.placement, layout.bindings)), resolve_by_loop(&history, &separations, &config));
 			}
 		}
 	}
@@ -639,8 +536,7 @@ mod tests {
 	#[test]
 	fn every_spacing_is_one_decision_after_its_children() {
 		for history in cases().into_iter().chain(yielded_cases()) {
-			let separations = derive_separations(&history).unwrap();
-			let state = resolve_distance_decisions(&history, &separations, &RspDistanceConfig::default()).unwrap().state;
+			let state = resolve_layout(&history, &RspDistanceConfig::default()).unwrap().state;
 			let order: Vec<Option<RspNodeId>> = state
 				.log
 				.iter()
@@ -666,18 +562,34 @@ mod tests {
 	}
 
 	#[test]
-	fn missing_separations_are_errors() {
-		let history = history_with_two();
-		let mut separations = derive_separations(&history).unwrap();
-		let removed = separations.pop().unwrap();
-		let config = RspDistanceConfig::default();
-		let error = resolve_distances(&history, &separations, &config);
-		assert!(
-			matches!(error, Err(RspDistanceError::MissingSeparation { reference, subject })
-				if [reference, subject].contains(&removed.reference) && [reference, subject].contains(&removed.subject)),
-			"{error:?}"
-		);
-		assert_eq!(error, resolve_by_loop(&history, &separations, &config).map(|(placement, _)| placement));
+	fn separations_refine_the_split_they_come_from() {
+		for history in yielded_cases() {
+			let state = resolve_layout(&history, &RspDistanceConfig::default()).unwrap().state;
+			let nodes: BTreeMap<RspNodeId, RspNode> = history.graphs.iter().flat_map(|g| g.nodes.values().map(|n| (n.id, *n))).collect();
+			let mut found = 0;
+			for statement in &state.statements {
+				let RspLayoutStatement::Separation(s) = &statement.requirement else {
+					continue;
+				};
+				found += 1;
+				let source = statement.parent.expect("refines a split or the design");
+				assert_eq!(statement.origin, Origin::Entered(source));
+				assert_eq!(statement.status, Status::Active);
+				assert_eq!(statement.priority, state.statements[source].priority);
+				match &state.statements[source].requirement {
+					RspLayoutStatement::Split { parent, children, .. } => {
+						assert!([s.reference, s.subject].iter().all(|side| children.iter().any(|(child, _)| child == side)));
+						assert_eq!(statement.priority, nodes[parent].priority);
+					}
+					RspLayoutStatement::Design(design) => {
+						assert_eq!(s, design);
+						assert_eq!(statement.priority, 1.0);
+					}
+					other => panic!("{other:?}"),
+				}
+			}
+			assert_eq!(found, derive_separations(&history).unwrap().len());
+		}
 	}
 
 	/// Writes `target/rsp-layout/start-end-depth-2.decisions.md`.
@@ -691,9 +603,9 @@ mod tests {
 			&RspDistanceConfig::default(),
 		)
 		.unwrap();
-		let decisions = resolve_distance_decisions(&layout.history, &layout.separations, &RspDistanceConfig::default()).unwrap();
+		let decisions = resolve_layout(&layout.history, &RspDistanceConfig::default()).unwrap();
 		let log = layout_decisions_markdown(&decisions.state);
-		assert!(log.contains("spacing of the design"));
+		assert!(log.contains("spacing of the design") && log.contains("split 0: ") && log.contains("refines"));
 		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/rsp-layout");
 		std::fs::create_dir_all(dir).unwrap();
 		std::fs::write(format!("{dir}/start-end-depth-2.decisions.md"), log).unwrap();
@@ -704,7 +616,7 @@ mod tests {
 		for history in cases() {
 			let separations = derive_separations(&history).unwrap();
 			for tolerance in tolerances() {
-				let placement = resolve_distances(&history, &separations, &config(tolerance)).unwrap();
+				let placement = place(&history, &config(tolerance));
 				assert_eq!(
 					validate_placement(&history, &separations, &placement, &config(tolerance)),
 					Ok(())
@@ -717,14 +629,10 @@ mod tests {
 	fn every_spacing_is_minimal() {
 		for history in cases().into_iter().step_by(3) {
 			let separations = derive_separations(&history).unwrap();
-			let by_pair: BTreeMap<_, _> = separations
-				.iter()
-				.map(|s| ((s.reference, s.subject), f64::from(s.angle)))
-				.collect();
-			let design = design_directions(&history, &by_pair).unwrap();
+			let design = design_directions(&history, design_separation(&history.graphs[0]).unwrap().as_ref());
 			for tolerance in tolerances() {
 				let config = config(tolerance);
-				let placement = resolve_distances(&history, &separations, &config).unwrap();
+				let placement = place(&history, &config);
 				for (parent, spacing) in &placement.spacings {
 					let mut shrunk = placement.spacings.clone();
 					shrunk.insert(*parent, spacing * 0.99);
@@ -753,10 +661,7 @@ mod tests {
 	#[test]
 	fn small_cases() {
 		let config = RspDistanceConfig::default();
-		let resolve = |history: &RspGraphHistory| {
-			let separations = derive_separations(history).unwrap();
-			resolve_distances(history, &separations, &config).unwrap()
-		};
+		let resolve = |history: &RspGraphHistory| place(history, &config);
 
 		let single = resolve(&history(single_node_design(0), 1, DEFAULT_LOOP_WEIGHT));
 		assert_eq!(single.positions, BTreeMap::from([(RspNodeId(0), RspPoint::default())]));
@@ -778,9 +683,8 @@ mod tests {
 	#[test]
 	fn children_sit_exactly_along_their_pattern_directions() {
 		for history in cases().into_iter().step_by(5) {
-			let separations = derive_separations(&history).unwrap();
 			let placement =
-				resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+				place(&history, &RspDistanceConfig::default());
 			for (parent, split) in history.splits.iter().flatten() {
 				for (child, direction) in split.child_directions() {
 					let d = placement.positions[&child] - placement.positions[parent];
@@ -794,12 +698,8 @@ mod tests {
 	#[test]
 	fn resolution_is_deterministic() {
 		let history = history(start_end_design(3), 9, DEFAULT_LOOP_WEIGHT);
-		let separations = derive_separations(&history).unwrap();
 		let config = RspDistanceConfig::default();
-		assert_eq!(
-			resolve_distances(&history, &separations, &config),
-			resolve_distances(&history, &separations, &config)
-		);
+		assert_eq!(resolve_layout(&history, &config), resolve_layout(&history, &config));
 	}
 
 	#[test]
@@ -813,18 +713,24 @@ mod tests {
 		});
 		let history = RspGraphHistory::from_design(design);
 		assert_eq!(
-			resolve_distances(&history, &[], &RspDistanceConfig::default()),
-			Err(RspDistanceError::UnsupportedDesign { nodes: 3 })
+			resolve_layout(&history, &RspDistanceConfig::default()),
+			Err(RspLayoutError::UnsupportedDesign { nodes: 3 })
+		);
+		let mut unjoined = start_end_design(0);
+		unjoined.constraints.clear();
+		let (a, b) = (RspNodeId(0), RspNodeId(1));
+		assert_eq!(
+			resolve_layout(&RspGraphHistory::from_design(unjoined), &RspDistanceConfig::default()),
+			Err(RspLayoutError::UnseparatedDesignNodes { a, b })
 		);
 		let ok = history_with_two();
-		let separations = derive_separations(&ok).unwrap();
 		for bad in [
 			RspDistanceConfig { gap: 0.0, ..Default::default() },
 			RspDistanceConfig { angle_tolerance: 0.0, ..Default::default() },
 			RspDistanceConfig { weak_angle_tolerance: 0.1, ..Default::default() },
 			RspDistanceConfig { weak_angle_tolerance: 1.6, ..Default::default() },
 		] {
-			assert_eq!(resolve_distances(&ok, &separations, &bad), Err(RspDistanceError::InvalidConfig));
+			assert_eq!(resolve_layout(&ok, &bad), Err(RspLayoutError::InvalidConfig));
 		}
 	}
 
@@ -837,9 +743,8 @@ mod tests {
 		let mut total = 0.0;
 		let mut count = 0usize;
 		for history in cases() {
-			let separations = derive_separations(&history).unwrap();
 			let placement =
-				resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+				place(&history, &RspDistanceConfig::default());
 			for c in &history.graphs.last().unwrap().constraints {
 				total += length_point(placement.positions[&c.subject] - placement.positions[&c.reference]);
 				count += 1;
@@ -858,7 +763,7 @@ mod tests {
 		let mut bent = false;
 		for history in cases() {
 			let separations = derive_separations(&history).unwrap();
-			let placement = resolve_distances(&history, &separations, &config).unwrap();
+			let placement = place(&history, &config);
 			assert_eq!(validate_placement(&history, &separations, &placement, &config), Ok(()));
 			let last = history.graphs.last().unwrap();
 			for c in &last.constraints {

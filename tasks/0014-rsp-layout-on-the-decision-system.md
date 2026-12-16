@@ -35,7 +35,7 @@ One plan each.
 | Step | Change | Worlds change? | Status |
 |---|---|---|---|
 | 1 | Distance resolution runs on the resolution system: each split's spacing is an unknown | No | Done 2026-12-16 |
-| 2 | **Separations** join: each split's arrangement is a requirement that adds its separations when it enters. The merged stage is named **layout** | No | |
+| 2 | **Separations** join: each split is a requirement that adds its separations when it enters. The merged stage is named **layout** | No | Done 2026-12-16 |
 | 3 | **Yield is settled**, outside the merge: compare worlds with and without it, then drop it or keep it as its own pass wholly before or after layout | If dropped or moved | |
 | 4 | **Added nodes** for paths that can't run straight, long connections and leftover space, with a fixed limit on how many | Yes | |
 | 5 | **Graph subdivision** joins: forms and splits are unknowns beside spacings, the first real mix of kinds | Yes | |
@@ -63,3 +63,5 @@ Yield is settled before step 4 because it removes nodes between levels: layout h
   | 5 | 84 ms | 823 ms | 155 ms |
 
   Yield multiplies it: one layout resolves every distance about 120 times at depth 4 and 320 at depth 5, once per node it tests. Dropping yield (step 3) would remove nearly all of it.
+- 2026-12-16: step 2 done. Output is bit-identical again (the same fingerprints, and the separations match the old derivation in content and order), and so is the cost: 2.3, 20 and 155 ms at depths 3, 4 and 5. A missing separation is no longer possible, so its error is gone.
+- 2026-12-16: for step 5. Spacing unknowns are posted up front rather than as their split enters: splits enter highest priority first, so a parent enters before its children, and its spacing would have to wait on unknowns without ids yet. Once splits are decisions, a spacing can't name its children's spacings beforehand either, so this is part of the open question above.

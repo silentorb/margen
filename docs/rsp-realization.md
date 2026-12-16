@@ -1,6 +1,6 @@
 # RSP realization
 
-> **Status: baseline built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), design input through distance resolution) and the engine's output. Built so far, baselines only: claims (ownership), junction topology, articulation ([rsp.md](rsp.md#articulation-baseline)), and room modules with the scene output ([rsp.md](rsp.md#baseline-modules-and-scene)). Alternatives are next. How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
+> **Status: baseline built.** This is the agreed direction for what sits between the RSP graph ([rsp-flow.md](rsp-flow.md), design input through layout) and the engine's output. Built so far, baselines only: claims (ownership), junction topology, articulation ([rsp.md](rsp.md#articulation-baseline)), and room modules with the scene output ([rsp.md](rsp.md#baseline-modules-and-scene)). Alternatives are next. How it was reached is in the journal: the [realization brainstorm](journal/2026-12-09-rsp-realization-brainstorm.md) (2026-12-09) and the [articulation brainstorm](journal/2026-12-10-rsp-articulation-brainstorm.md) (2026-12-10).
 
 Realization turns RSP's relative layout into something an engine can show. It replaces the idea of a single "skinning" step with a major intermediate model: owned space, features that realize it, and junctions where features meet.
 
@@ -59,11 +59,11 @@ Every level's tiling is the same atoms with their owners mapped up the hierarchy
 The rest of this section describes line-cut claims.
 
 - **The world is one convex region**, fully owned.
-  - For now its outline is derived from the RSP graph after distance resolution: the convex hull of the layout plus a margin.
+  - For now its outline is derived from the RSP graph after layout: the convex hull of the layout plus a margin.
   - A predefined shape that drives the graph from the design level is a possible future direction.
 - **Claims nest and stay convex.**
-  - A split's separation lines ([rsp.md](rsp.md#separation-constraints)) cut its parent's claim, so every claim at every level is convex and its children cover it exactly.
-  - Each line sits within the gap distance resolution guarantees, so every node lies strictly inside its own claim. This is the role of ownership (boundaries) in [rsp-flow.md](rsp-flow.md), **built** as `derive_claims` ([rsp.md](rsp.md#claims)).
+  - A split's separation lines ([rsp.md](rsp.md#separations)) cut its parent's claim, so every claim at every level is convex and its children cover it exactly.
+  - Each line sits within the gap layout guarantees, so every node lies strictly inside its own claim. This is the role of ownership (boundaries) in [rsp-flow.md](rsp-flow.md), **built** as `derive_claims` ([rsp.md](rsp.md#claims)).
   - The three lines of a ternary split can leave a central triangle. It becomes a claim of its own (mass, a courtyard, a column), so nothing is left unowned.
 - **What can own space:**
   - walkable space;
@@ -182,7 +182,7 @@ Prefabs are never cut. A connected junction needs an opening, so modules must ch
 
 ### Baseline parameters
 
-- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap distance resolution guarantees (and absolute scale converts to metres). Each side builds up to the band's face and never into it. A side that isn't space builds nothing, so a space–mass or space–outside wall is only the space half of the band.
+- **Wall band:** a band of thickness `t` centred on the junction's line, inside the gap layout guarantees (and absolute scale converts to metres). Each side builds up to the band's face and never into it. A side that isn't space builds nothing, so a space–mass or space–outside wall is only the space half of the band.
 - **Rims:** the strip between a space claim and its floor is its rim. Wall bodies take the rim along their junctions, as far as the floor reaches. Corners take the rest. So walls end at the feet of the floor's corners, and walls plus posts partition the rims: no overlap, and a closed room-side shell, by construction.
 - **Short junctions:** a junction with no rim left between its corners is absorbed by them. Meeting points around one floor corner form one corner, so short junctions and sliver gaps become one fattened corner.
 - **Opening (connected junction):** at the point of the junction nearest the straight line between the two nodes, with width `w` and height `h`. Each side's module must reach the opening from inside its claim, whether it fills the claim with a room or runs a corridor to it.

@@ -170,9 +170,8 @@ fn split_of(parent: NodeId, split: &margen_rsp_generation::RspGraphSplit, priori
 	}
 	outcome.statements.push(known(Known::Split { parent, split: split.clone() }, priority, Scope::Nodes(vec![parent])));
 	// The split's separations, one per pair of children along the pattern's sides (RSP's
-	// `split_separations`), at the split's priority.
-	let history = margen_rsp_generation::RspGraphHistory { splits: vec![std::collections::BTreeMap::from([(node.id, split.clone())])], ..Default::default() };
-	for s in margen_rsp_generation::split_separations(&history) {
+	// `separations_of_split`), at the split's priority.
+	for s in margen_rsp_generation::separations_of_split(split) {
 		let (reference, subject) = (s.reference.0 as usize, s.subject.0 as usize);
 		let separation = RequirementKind::Separation { reference, subject, angle: f64::from(s.angle) };
 		outcome.statements.push(statement(StatementKind::Requirement(separation), priority, None, Scope::Nodes(vec![reference, subject])));

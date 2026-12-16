@@ -1,10 +1,10 @@
-//! Absolute scale (`docs/rsp-flow.md`). Graph subdivision through distance resolution are relative;
+//! Absolute scale (`docs/rsp-flow.md`). Graph subdivision and layout are relative;
 //! absolute scale turns their placement into metres once, so every later stage works in metres with no scale to pass.
 
 use crate::distances::RspPlacement;
 
 /// Scale `placement` so its gap becomes `gap` (metres): every position, spacing and the
-/// design spacing grow by the same factor. Distance resolution is linear in the gap, so this
+/// design spacing grow by the same factor. Layout is linear in the gap, so this
 /// equals resolving at that gap. A `gap` that isn't finite and positive changes nothing.
 pub fn apply_absolute_scale(placement: &RspPlacement, gap: f64) -> RspPlacement {
 	if !(gap.is_finite() && gap > 0.0 && placement.gap > 0.0) {
@@ -23,7 +23,7 @@ pub fn apply_absolute_scale(placement: &RspPlacement, gap: f64) -> RspPlacement 
 mod tests {
 	use super::*;
 	use crate::{
-		derive_claims, derive_separations, resolve_distances, start_end_design, subdivide_graph_fully,
+		derive_claims, resolve_layout, start_end_design, subdivide_graph_fully,
 		RspDistanceConfig, RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
 	};
 	use mythic_dice::Dice;
@@ -35,10 +35,10 @@ mod tests {
 				let mut dice = Dice::new(seed);
 				let history =
 					subdivide_graph_fully(start_end_design(depth), &mut dice, DEFAULT_LOOP_WEIGHT, &RspGraphSubdivisionConfig::default());
-				let separations = derive_separations(&history).unwrap();
-				let unit = resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+				let layout = resolve_layout(&history, &RspDistanceConfig::default()).unwrap();
+				let (separations, unit) = (layout.separations, layout.placement);
 				let at = |gap: f64| {
-					resolve_distances(&history, &separations, &RspDistanceConfig { gap, ..RspDistanceConfig::default() }).unwrap()
+					resolve_layout(&history, &RspDistanceConfig { gap, ..RspDistanceConfig::default() }).unwrap().placement
 				};
 				for gap in [0.5, 4.0, 12.0] {
 					let direct = at(gap);
@@ -69,8 +69,7 @@ mod tests {
 	fn a_bad_gap_changes_nothing() {
 		let mut dice = Dice::new(0);
 		let history = subdivide_graph_fully(start_end_design(2), &mut dice, DEFAULT_LOOP_WEIGHT, &RspGraphSubdivisionConfig::default());
-		let separations = derive_separations(&history).unwrap();
-		let unit = resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+		let unit = resolve_layout(&history, &RspDistanceConfig::default()).unwrap().placement;
 		for gap in [0.0, -1.0, f64::NAN] {
 			assert_eq!(apply_absolute_scale(&unit, gap), unit);
 		}

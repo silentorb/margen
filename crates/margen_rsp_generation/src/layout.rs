@@ -1,5 +1,5 @@
-//! Interleaved layout (`docs/rsp-flow.md`): graph subdivision, separations and distance
-//! resolution run one level at a time, and after each level the weak nodes may **yield**.
+//! The level loop (`docs/rsp-flow.md`): graph subdivision and layout ([`resolve_layout`]) run one
+//! level at a time, and after each level the weak nodes may **yield**.
 //!
 //! Yield drops a node: it and its connections go, and its subtree never exists. A node
 //! yields only when it is the one forcing a split to stretch:
@@ -15,23 +15,24 @@
 //!
 //! With every priority 1 (off-route priority 1) nothing yields, and the layout is exactly
 //! [`subdivide_graph_fully`](crate::subdivide_graph_fully) followed by
-//! [`resolve_distances`](crate::resolve_distances).
+//! [`resolve_layout`].
 
 use margen_rsp::{RspGraph, RspNode, RspNodeId};
 use mythic_dice::Dice;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::distances::{resolve_with_bindings, RspBinding, RspDistanceConfig, RspDistanceError, RspPlacement};
+use crate::distances::{RspBinding, RspDistanceConfig, RspPlacement};
 use crate::graph_subdivision::{
 	pattern_for, subdivide_graph_pass, RspGraphHistory, RspGraphSubdivisionConfig,
 };
-use crate::separations::{derive_separations, RspSeparation, RspSeparationError};
+use crate::layout_decisions::{resolve_layout, RspLayoutDecisions};
+use crate::separations::RspSeparation;
 
 /// A drop is kept only if the split it relieves ends up at most this fraction of its
 /// spacing before.
 pub const YIELD_SHRINK: f64 = 0.9;
 
-/// Graph subdivision through distance resolution, with yield.
+/// Graph subdivision and layout, with yield.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspLayout {
 	pub history: RspGraphHistory,
@@ -39,26 +40,23 @@ pub struct RspLayout {
 	pub placement: RspPlacement,
 }
 
+/// An input layout cannot resolve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RspLayoutError {
-	Separations(RspSeparationError),
-	Distances(RspDistanceError),
+	/// Only designs of one or two nodes are supported yet.
+	UnsupportedDesign { nodes: usize },
+	/// Two design nodes are not joined by an edge, so nothing says which side each is on.
+	UnseparatedDesignNodes { a: RspNodeId, b: RspNodeId },
+	/// Two design nodes are joined by edges that point different ways.
+	ConflictingDesignEdges { a: RspNodeId, b: RspNodeId },
+	/// `gap` is not a positive finite number, or a tolerance is outside its range.
+	InvalidConfig,
+	/// The resolution system stopped before every unknown was decided.
+	Unresolved,
 }
 
-impl From<RspSeparationError> for RspLayoutError {
-	fn from(e: RspSeparationError) -> Self {
-		Self::Separations(e)
-	}
-}
-
-impl From<RspDistanceError> for RspLayoutError {
-	fn from(e: RspDistanceError) -> Self {
-		Self::Distances(e)
-	}
-}
-
-/// Subdivide `design` one level at a time, resolving distances and letting weak nodes
-/// yield after each level; then derive the final separations and placement.
+/// Subdivide `design` one level at a time, resolving the layout and letting weak nodes yield
+/// after each level; then resolve the final layout.
 pub fn generate_layout(
 	design: RspGraph,
 	dice: &mut Dice,
@@ -73,8 +71,7 @@ pub fn generate_layout(
 		history.splits.push(splits);
 		yield_level(&mut history, distance)?;
 	}
-	let separations = derive_separations(&history)?;
-	let (placement, _) = resolve_with_bindings(&history, &separations, distance)?;
+	let RspLayoutDecisions { separations, placement, .. } = resolve_layout(&history, distance)?;
 	Ok(RspLayout {
 		history,
 		separations,
@@ -86,8 +83,7 @@ fn bindings(
 	history: &RspGraphHistory,
 	config: &RspDistanceConfig,
 ) -> Result<BTreeMap<Option<RspNodeId>, RspBinding>, RspLayoutError> {
-	let separations = derive_separations(history)?;
-	Ok(resolve_with_bindings(history, &separations, config)?.1)
+	Ok(resolve_layout(history, config)?.bindings)
 }
 
 /// Yield among the nodes the newest pass created, until no candidate is left.
@@ -276,7 +272,7 @@ pub fn validate_priorities(history: &RspGraphHistory) -> Result<(), RspPriorityE
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::distances::{resolve_distances, validate_placement};
+	use crate::distances::validate_placement;
 	use crate::graph_subdivision::{single_node_design, start_end_design, subdivide_graph_fully};
 	use crate::DEFAULT_LOOP_WEIGHT;
 
@@ -300,11 +296,10 @@ mod tests {
 						..RspGraphSubdivisionConfig::default()
 					};
 					let history = subdivide_graph_fully(design, &mut Dice::new(seed), DEFAULT_LOOP_WEIGHT, &config);
-					let separations = derive_separations(&history).unwrap();
-					let placement = resolve_distances(&history, &separations, &RspDistanceConfig::default()).unwrap();
+					let resolved = resolve_layout(&history, &RspDistanceConfig::default()).unwrap();
 					assert_eq!(ours.history, history);
-					assert_eq!(ours.separations, separations);
-					assert_eq!(ours.placement, placement);
+					assert_eq!(ours.separations, resolved.separations);
+					assert_eq!(ours.placement, resolved.placement);
 				}
 			}
 		}
