@@ -1,12 +1,12 @@
 //! Independent check of articulation.
 
-use margen_rsp::{cross_point, dot_point, length_point, region_contains, region_depth, region_is_convex, regions_disjoint, RspPoint, RspRegion};
-use margen_rsp_generation::{RspClaimOwner, RspClaims, RspEdgeSource, RspGraphHistory, RspJunctionOwner, RspJunctions, RspPlacement};
+use margen_rsp::{cross_point, dot_point, length_point, region_contains, region_is_convex, regions_disjoint, RspPoint, RspRegion};
+use margen_rsp_generation::{RspClaimOwner, RspClaims, RspEdgeSource, RspGraphHistory, RspJunctionOwner, RspJunctions};
 use std::collections::BTreeSet;
 
 use crate::articulation::RspJunctionCase;
 use crate::geometry::segment_span_in_region;
-use crate::model::{RspArticulation, RspArticulationConfig, RspFormKind, RspFormOwner};
+use crate::model::{RspArticulation, RspFormKind, RspFormOwner};
 
 /// Articulation that breaks an invariant (see [`validate_articulation`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -15,7 +15,7 @@ pub enum RspArticulationCheckError {
 	NotConvex(String),
 	/// Two forms, or a form and a floor, overlap.
 	Overlap(String, String),
-	/// A floor leaves its claim, or a leaf isn't clear inside it.
+	/// A floor leaves its atom.
 	FloorOutOfPlace(RspClaimOwner),
 	/// A floor edge isn't lined end to end by forms.
 	ShellOpen { claim: RspClaimOwner, edge: usize, covered: f64 },
@@ -37,22 +37,18 @@ fn bounds(region: &RspRegion) -> (RspPoint, RspPoint) {
 /// Independent check of the final level's articulation:
 /// - every form and floor is convex;
 /// - no two forms overlap (in plan and in height), and no form overlaps a floor in plan;
-/// - each floor lies inside its claim, with its leaf at least the placement's `gap / 2` less the band's half
-///   thickness (and the concurrent snap) inside;
+/// - each floor lies inside its atom;
 /// - the room-side shell is closed: every floor edge is lined end to end by forms;
-/// - every final constraint has exactly one opening, of positive width, on the junction
-///   between its two nodes (atoms: one per passage door, between a room and its route), and a threshold of that junction under its centre;
+/// - every final constraint has exactly one opening per passage door, of positive width, on the
+///   junction between its two nodes or between a node and its route, with a threshold of that
+///   junction under its centre;
 /// - only realizing junctions of the final level own forms.
-#[allow(clippy::too_many_arguments)]
 pub fn validate_articulation(
 	history: &RspGraphHistory,
-	placement: &RspPlacement,
 	claims: &RspClaims,
 	junctions: &RspJunctions,
 	articulation: &RspArticulation,
-	config: &RspArticulationConfig,
 ) -> Result<(), RspArticulationCheckError> {
-	let gap = placement.gap;
 	let extent = claims.world.points.iter().map(|p| p.x.abs().max(p.y.abs())).fold(1.0, f64::max);
 	let tolerance = 1e-7 * extent;
 	let final_level = history.graphs.len().saturating_sub(1);
@@ -106,34 +102,20 @@ pub fn validate_articulation(
 	let forms_boxed: Vec<(RspPoint, RspPoint, &RspRegion)> =
 		articulation.forms.iter().map(|f| { let (lo, hi) = bounds(&f.footprint); (lo, hi, &f.footprint) }).collect();
 	for floor in &articulation.floors {
-		let claim = match floor.atom {
-			Some(atom) => claims.claims.get(atom).filter(|c| c.owner == floor.claim),
-			None => claims.claim(floor.claim),
-		};
+		let claim = claims.claims.get(floor.atom).filter(|c| c.owner == floor.claim);
 		let Some(claim) = claim else {
 			return Err(RspArticulationCheckError::FloorOutOfPlace(floor.claim));
 		};
 		if floor.region.points.iter().any(|p| !region_contains(&claim.region, *p, -tolerance)) {
 			return Err(RspArticulationCheckError::FloorOutOfPlace(floor.claim));
 		}
-		// Atoms: a room point may sit where its atoms meet, so clearance is a line-cut check.
-		if let (RspClaimOwner::Node(id), None) = (floor.claim, floor.atom) {
-			let clearance = gap * 0.5 - config.wall_thickness * 0.5 - 1e-4 * gap - tolerance;
-			if placement.positions.get(&id).is_none_or(|p| region_depth(&floor.region, *p) < clearance) {
-				return Err(RspArticulationCheckError::FloorOutOfPlace(floor.claim));
-			}
-		}
-		// Atoms: a floor edge on a wall to another atom of the same owner is open to that
+		// A floor edge on a wall to another atom of the same owner is open to that
 		// atom's floor, not lined by forms.
 		let inner = |a: RspPoint, b: RspPoint| -> bool {
-			let Some(layout) = (floor.atom.is_some()).then_some(claims.atoms.as_ref()).flatten() else {
-				return false;
-			};
-			let atom = floor.atom.unwrap_or(0);
 			claim.sources.iter().any(|source| match source {
 				RspEdgeSource::Atom(w) => {
-					let edge = layout.edges[*w];
-					let other = if edge.atoms[0] == atom { edge.atoms[1] } else { edge.atoms[0] };
+					let edge = claims.atoms.edges[*w];
+					let other = if edge.atoms[0] == floor.atom { edge.atoms[1] } else { edge.atoms[0] };
 					let off = |p: RspPoint| cross_point(edge.direction, p - edge.origin).abs();
 					claims.claims[other].owner == floor.claim && off(a) <= tolerance && off(b) <= tolerance
 				}
@@ -176,7 +158,7 @@ pub fn validate_articulation(
 			let route = RspJunctionOwner::Claim(RspClaimOwner::Route { connection: edge });
 			// Each opening's two sides: the rooms, or (through a route) a room and the route.
 			let wanted: Vec<BTreeSet<RspJunctionOwner>> =
-				match claims.atoms.as_ref().and_then(|layout| layout.passages.get(edge)) {
+				match claims.atoms.passages.get(edge) {
 					Some(passage) if !passage.route.is_empty() => vec![
 						[node(c.reference), route].into_iter().collect(),
 						[route, node(c.subject)].into_iter().collect(),

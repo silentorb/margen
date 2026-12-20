@@ -1,6 +1,6 @@
 use margen_rsp::RspPoint;
 use margen_rsp_generation::{
-	derive_atoms, derive_claims, derive_junctions, RspAtomConfig, single_node_design, start_end_design,
+	derive_atoms, derive_junctions, RspAtomConfig, single_node_design, start_end_design,
 	apply_absolute_scale, generate_layout, RspAtomsError, RspClaims, RspDistanceConfig, RspGraphHistory, RspGraphSubdivisionConfig, RspJunctions,
 	RspPlacement, DEFAULT_LOOP_WEIGHT,
 };
@@ -118,30 +118,17 @@ struct Run {
 	junctions: RspJunctions,
 }
 
-/// The default gap with line-cut claims: 4 m between separated subtrees.
-const GAP: f64 = 4.0;
+/// The default gap: about two atoms between separated subtrees.
+const GAP: f64 = 10.0;
 
-/// The atom model's default gap: about two atoms between separated subtrees.
-const ATOM_GAP: f64 = 10.0;
-
-fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
-	run_mode(design, seed, false).expect("atoms")
-}
-
-/// The stages through junctions with line-cut claims, or with atoms.
-fn run_mode(design: margen_rsp::RspGraph, seed: i32, atoms: bool) -> Result<Run, RspAtomsError> {
+/// The stages through junctions.
+fn run(design: margen_rsp::RspGraph, seed: i32) -> Result<Run, RspAtomsError> {
 	let mut dice = Dice::new(seed);
-	// Line-cut claims need strict directions; atoms let weak edges bend.
-	let config = if atoms { RspDistanceConfig::default() } else { RspDistanceConfig::default().without_bending() };
-	let layout = generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &RspGraphSubdivisionConfig::default(), &config)
-		.expect("layout");
-	let (history, separations, relative) = (layout.history, layout.separations, layout.placement);
-	let placement = apply_absolute_scale(&relative, if atoms { ATOM_GAP } else { GAP });
-	let claims = if atoms {
-		derive_atoms(&history, &placement, &RspAtomConfig::default(), &mut dice)?
-	} else {
-		derive_claims(&history, &separations, &placement)
-	};
+	let (subdivision, distance) = (RspGraphSubdivisionConfig::default(), RspDistanceConfig::default());
+	let layout = generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &subdivision, &distance).expect("layout");
+	let (history, relative) = (layout.history, layout.placement);
+	let placement = apply_absolute_scale(&relative, GAP);
+	let claims = derive_atoms(&history, &placement, &RspAtomConfig::default(), &mut dice)?;
 	let junctions = derive_junctions(&history, &claims);
 	Ok(Run {
 		history,
@@ -156,34 +143,26 @@ fn articulate_run(r: &Run) -> Result<RspArticulation, RspArticulationError> {
 }
 
 #[test]
-fn start_and_end_get_one_opening_between_them() {
-	let r = run(start_end_design(0), 3);
+fn start_and_end_open_at_their_passage_doors() {
+	let r = run(start_end_design(0), 3).unwrap();
 	let art = articulate_run(&r).unwrap();
-	validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, &RspArticulationConfig::default())
+	validate_articulation(&r.history, &r.claims, &r.junctions, &art)
 		.unwrap();
-	assert_eq!(art.openings.len(), 1);
-	assert_eq!(art.floors.len(), 2);
+	assert_eq!(art.openings.len(), r.claims.atoms.passages[0].doors.len());
 	assert!(art.choices.iter().all(|c| c.articulation == BASELINE));
-	// The design line belongs to the root.
-	assert!(art.choices.iter().all(|c| c.owner.is_none()));
 }
 
+/// `ATOM_DEPTHS` (comma-separated) picks the depths, 0 to 5 otherwise.
 #[test]
 fn articulation_is_valid_across_seeds_designs_and_depths() {
-	sweep(false, (0..=5).collect());
-}
-
-/// The same sweep on atoms; `ATOM_DEPTHS` (comma-separated) overrides the depths.
-#[test]
-fn articulation_on_atoms_is_valid_across_seeds_designs_and_depths() {
 	let depths = std::env::var("ATOM_DEPTHS")
 		.ok()
 		.map(|s| s.split(',').filter_map(|d| d.parse().ok()).collect())
 		.unwrap_or_else(|| (0..=5).collect());
-	sweep(true, depths);
+	sweep(depths);
 }
 
-fn sweep(atoms: bool, depths: Vec<i32>) {
+fn sweep(depths: Vec<i32>) {
 	let config = RspArticulationConfig::default();
 	let (mut narrowest, mut longest_post, mut merged, mut maps) = (f64::INFINITY, 0.0f64, 0usize, 0usize);
 	let mut failures = Vec::new();
@@ -192,7 +171,7 @@ fn sweep(atoms: bool, depths: Vec<i32>) {
 	for depth in depths {
 		for seed in 0..50 {
 			for design in [single_node_design(depth), start_end_design(depth)] {
-				let r = match run_mode(design, seed, atoms) {
+				let r = match run(design, seed) {
 					Ok(r) => r,
 					Err(e) => {
 						failures.push(format!("depth {depth} seed {seed}: {e:?}"));
@@ -206,7 +185,7 @@ fn sweep(atoms: bool, depths: Vec<i32>) {
 						continue;
 					}
 				};
-				if let Err(e) = validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, &config) {
+				if let Err(e) = validate_articulation(&r.history, &r.claims, &r.junctions, &art) {
 					failures.push(format!("depth {depth} seed {seed}: {e:?}"));
 					continue;
 				}
@@ -249,7 +228,6 @@ fn sweep(atoms: bool, depths: Vec<i32>) {
 			}
 		}
 	}
-	println!("{}", if atoms { "atoms" } else { "line-cut claims" });
 	if maps == 0 {
 		panic!("{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
 	}
@@ -263,7 +241,7 @@ fn sweep(atoms: bool, depths: Vec<i32>) {
 	};
 	println!("opening widths: {}", quantiles(&mut widths));
 	println!("post piece sizes: {}", quantiles(&mut posts));
-	println!("post pieces over 4 m: {}", posts.iter().filter(|s| **s > GAP).count());
+	println!("post pieces over 4 m: {}", posts.iter().filter(|s| **s > 4.0).count());
 	println!("triangles per map: {}", quantiles(&mut triangles));
 	println!("rooms per map: {}", quantiles(&mut rooms));
 	assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
@@ -332,16 +310,16 @@ fn dice_repeat_by_path_and_differ_between_paths() {
 #[test]
 fn a_lintel_over_its_threshold_is_not_an_overlap() {
 	// One connected junction between two square rooms, checked end to end on a real map.
-	let r = run(start_end_design(0), 0);
+	let r = run(start_end_design(0), 0).unwrap();
 	let art = articulate_run(&r).unwrap();
 	assert!(art.forms.iter().any(|f| f.kind == RspFormKind::Threshold));
-	assert_eq!(validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &art, &RspArticulationConfig::default()), Ok(()));
+	assert_eq!(validate_articulation(&r.history, &r.claims, &r.junctions, &art), Ok(()));
 	let mut lifted = art.clone();
 	for f in lifted.forms.iter_mut().filter(|f| f.kind == RspFormKind::Threshold) {
 		f.z = (3.2, 3.6);
 	}
 	assert!(matches!(
-		validate_articulation(&r.history, &r.placement, &r.claims, &r.junctions, &lifted, &RspArticulationConfig::default()),
+		validate_articulation(&r.history, &r.claims, &r.junctions, &lifted),
 		Err(RspArticulationCheckError::Overlap(..))
 	));
 }
@@ -356,7 +334,7 @@ fn sizes_must_fit_the_gap() {
 	let flat = RspArticulationConfig { floor_thickness: 0.0, ..config };
 	assert!(matches!(flat.check_fit(4.0), Err(RspArticulationError::DoesNotFit { size: "floor_thickness", .. })));
 	// Articulation reports it before doing anything.
-	let r = run(start_end_design(1), 0);
+	let r = run(start_end_design(1), 0).unwrap();
 	let thick = RspArticulationConfig { wall_thickness: GAP, ..config };
 	assert!(matches!(
 		articulate(&r.history, &r.placement, &r.claims, &r.junctions, &thick),

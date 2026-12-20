@@ -49,11 +49,8 @@ pub fn room_features(
 				RspClaimOwner::Route { connection } => connection as u32 | 0x4000_0000,
 				RspClaimOwner::Design => 0xC000_0000,
 			};
-			// Atoms: one feature per atom of the room.
-			let path = match floor.atom {
-				Some(atom) => vec![RSP_FEATURE_ROOM, id, atom as u32],
-				None => vec![RSP_FEATURE_ROOM, id],
-			};
+			// One feature per atom of the room.
+			let path = vec![RSP_FEATURE_ROOM, id, floor.atom as u32];
 			RspRoomFeature {
 				claim: floor.claim,
 				path: RspFeaturePath(path),

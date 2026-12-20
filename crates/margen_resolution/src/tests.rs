@@ -11,7 +11,7 @@ fn statement(requirement: R, priority: f32, parent: Option<StatementId>, scope: 
 }
 
 fn unknown(kind: U, priority: f32, prerequisites: Vec<Vec<UnknownId>>) -> Unknown<U> {
-	Unknown { kind, priority, scope: Scope::World, prerequisites }
+	Unknown { kind, priority, scope: Scope::World, prerequisites, lends: true }
 }
 
 fn solver(name: &'static str, applies: fn(&Task<R, U>) -> bool) -> Solver<R, U, String, ()> {
@@ -96,7 +96,7 @@ fn relevance_follows_scope_and_status() {
 		statement("theirs", 1.0, None, Scope::Nodes(vec![3])),
 		dropped,
 	];
-	let unknowns = vec![Unknown { kind: "local", priority: 1.0, scope: Scope::Nodes(vec![2]), prerequisites: vec![] }];
+	let unknowns = vec![Unknown { kind: "local", priority: 1.0, scope: Scope::Nodes(vec![2]), prerequisites: vec![], lends: true }];
 	let state = resolve(Problem { statements, unknowns }, &rules(vec![solver("any", |_| true)], nothing), &mut ()).unwrap();
 	assert_eq!(state.log[0].relevant, vec![0, 1]);
 }
@@ -105,7 +105,7 @@ fn relevance_follows_scope_and_status() {
 fn conversion_adds_statements_and_unknowns() {
 	let convert = |id: UnknownId, _: &String, _: &State<R, U>, _: &mut ()| {
 		if id == 0 {
-			Outcome { statements: vec![statement("known", 1.0, None, Scope::World)], unknowns: vec![unknown("next", 0.5, vec![vec![0]])], dropped: vec![] }
+			Outcome { statements: vec![statement("known", 1.0, None, Scope::World)], unknowns: vec![unknown("next", 0.5, vec![vec![0]])], ..Outcome::default() }
 		} else {
 			Outcome::default()
 		}
@@ -157,11 +157,46 @@ fn a_conflict_drops_with_descendants_and_is_recorded() {
 
 #[test]
 fn entering_adds_and_posts() {
-	let enter = |_: StatementId, _: &State<R, U>, _: &mut ()| Ok(Outcome { statements: vec![statement("localized", 1.0, Some(0), Scope::World)], unknowns: vec![unknown("question", 1.0, vec![])], dropped: vec![] });
+	let enter = |_: StatementId, _: &State<R, U>, _: &mut ()| Ok(Outcome { statements: vec![statement("localized", 1.0, Some(0), Scope::World)], unknowns: vec![unknown("question", 1.0, vec![])], ..Outcome::default() });
 	let rules = Rules { enter, ..rules(vec![solver("any", |_| true)], nothing) };
 	let state = resolve(Problem { statements: vec![waiting("given", 1.0, None)], unknowns: vec![] }, &rules, &mut ()).unwrap();
 	assert_eq!(state.statements[1].origin, Origin::Entered(0));
 	assert_eq!(state.entered[0].added, vec![1]);
 	assert_eq!(state.entered[0].posted, vec![0]);
 	assert_eq!(order(&state), vec!["question"]);
+}
+
+#[test]
+fn an_unknown_that_does_not_lend_waits_its_turn() {
+	let patient = Unknown { lends: false, ..unknown("patient", 0.9, vec![vec![0]]) };
+	let unknowns = vec![unknown("low", 0.2, vec![]), patient, unknown("middle", 0.5, vec![])];
+	let state = resolve(Problem { statements: Vec::new(), unknowns }, &rules(vec![solver("any", |_| true)], nothing), &mut ()).unwrap();
+	assert_eq!(order(&state), vec!["middle", "low", "patient"]);
+	assert_eq!(state.log[1].priority, 0.2);
+}
+
+#[test]
+fn a_decision_can_make_an_open_unknown_wait_longer() {
+	// "sum" waits on "part", which turns out to have a part of its own, behind "other".
+	let convert = |id: UnknownId, _: &String, state: &State<R, U>, _: &mut ()| {
+		if state.unknowns[id].kind == "part" {
+			let inner = state.unknowns.len();
+			Outcome { unknowns: vec![unknown("inner", 0.1, vec![])], waits: vec![(1, vec![inner]), (1, vec![2])], ..Outcome::default() }
+		} else {
+			Outcome::default()
+		}
+	};
+	let sum = Unknown { lends: false, ..unknown("sum", 0.9, vec![vec![0]]) };
+	let unknowns = vec![unknown("part", 0.8, vec![]), sum, unknown("other", 1.0, vec![])];
+	let state = resolve(Problem { statements: Vec::new(), unknowns }, &rules(vec![solver("any", |_| true)], convert), &mut ()).unwrap();
+	// "other" is already decided when "sum" is made to wait on it, so that wait is met at once.
+	assert_eq!(order(&state), vec!["other", "part", "inner", "sum"]);
+}
+
+#[test]
+fn making_a_resolved_unknown_wait_is_a_failure() {
+	let convert = |id: UnknownId, _: &String, _: &State<R, U>, _: &mut ()| Outcome { waits: vec![(0, vec![id])], ..Outcome::default() };
+	let unknowns = vec![unknown("x", 1.0, vec![])];
+	let (failure, _) = resolve(Problem { statements: Vec::new(), unknowns }, &rules(vec![solver("any", |_| true)], convert), &mut ()).unwrap_err();
+	assert_eq!(failure, Failure::LateWait { unknown: 0 });
 }

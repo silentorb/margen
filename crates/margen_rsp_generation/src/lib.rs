@@ -1,26 +1,25 @@
 //! Relative Space Partitioning (RSP) generation.
 //!
-//! The flow in `docs/rsp-flow.md`: a design input is subdivided until level 0 using
-//! per-level pools of binary / ternary-open / ternary-closed forms weighted by
-//! [`DEFAULT_LOOP_WEIGHT`] (or a caller-supplied `loop_weight`), with every intended
-//! direction frozen ([`subdivide_graph_fully`]). Layout ([`resolve_layout`]) then fixes which
-//! side of each other any two nodes lie on (their separations) and places every node as close
-//! as that and its edges' directions allow, in relative units, and absolute scale
-//! ([`apply_absolute_scale`]) turns that placement into metres. Claims ([`derive_claims`]) then
-//! give every node of every level a convex region of a convex world, so all space inside it is
-//! owned, and junctions ([`derive_junctions`]) say where those owners meet.
+//! The flow in `docs/rsp-flow.md`. Layout ([`resolve_layout`]) zooms a design in until level 0
+//! and places it, as decisions in priority order: each region splits into a pattern of children
+//! with every intended direction frozen, its connections line up with the regions at their other
+//! ends, its children are separated, and they sit as close as that and their edges' directions
+//! allow, in relative units. Absolute scale ([`apply_absolute_scale`]) turns that placement into
+//! metres. Atoms ([`derive_atoms`]) then divide a convex world into convex claims, so all space
+//! inside it is owned, and junctions ([`derive_junctions`]) say where those owners meet.
 //!
-//! Hosts generate with [`generate_layout`], which runs subdivision and then layout. Node
-//! priority ([`margen_rsp::RspNode::priority`]) comes from design and widens weak edges'
-//! direction tolerance.
+//! Hosts generate with [`generate_layout`]. Node priority ([`margen_rsp::RspNode::priority`])
+//! comes from design, orders the decisions, and widens weak edges' direction tolerance.
 
 mod atoms;
 mod claims;
+mod clearance;
 mod distances;
 mod graph_subdivision;
 mod junctions;
 mod layout;
 mod layout_decisions;
+mod passages;
 mod scale;
 mod separations;
 
@@ -28,19 +27,16 @@ pub use atoms::{
 	atom_cell, atom_wall_lengths, atom_walls, derive_atoms, validate_atoms, RspAtomConfig, RspAtomEdge, RspAtomLayout, RspAtomsError,
 	RspPassage,
 };
-pub use claims::{
-	derive_claims, separation_lines, source_distance, validate_claims, world_outline, RspClaim,
-	RspClaimOwner, RspClaims, RspClaimsError, RspEdgeSource, RspSeparationLine,
-};
+pub use claims::{source_distance, world_outline, RspClaim, RspClaimOwner, RspClaims, RspEdgeSource};
 pub use distances::{
-	crossing_edges, edge_priority, place_from_spacings, validate_placement, RspBinding, RspBound,
+	crossing_edges, edge_priority, place_from_spacings, validate_clear_paths, validate_placement, RspBinding, RspBound,
 	RspCrossingEdge, RspDistanceConfig, RspPlacement,
-	RspPlacementError, DEFAULT_WEAK_ANGLE_TOLERANCE,
+	RspPlacementError, DEFAULT_DOOR, DEFAULT_WEAK_ANGLE_TOLERANCE,
 };
 pub use graph_subdivision::{
-	assign_exits, clamp_off_route_priority, inherited_direction_drift, inherited_exits, jitter_rotation, open_drop,
-	orient_pattern, pattern_for, sibling_angle, single_node_design, split_graph_node,
-	start_end_design, subdivide_graph_fully, subdivide_graph_pass, wrap_angle, RspExit,
+	aim_rotation, assign_exits, clamp_off_route_priority, crossing_place, inherited_direction_drift, inherited_exits, jitter_rotation, open_drop,
+	orient_pattern, pattern_for, sibling_angle, single_node_design, split_exits, split_graph_node,
+	start_end_design, wrap_angle, RspAim, RspExit,
 	RspGraphHistory, RspGraphSplit, RspGraphSubdivisionConfig, RspOrientation, RspPattern,
 	DEFAULT_OFF_ROUTE_PRIORITY,
 };
@@ -54,6 +50,7 @@ pub use layout::{
 pub use layout_decisions::{
 	layout_decisions_markdown, resolve_layout, RspLayoutDecisions, RspLayoutState, RspLayoutStatement, RspLayoutUnknown,
 };
+pub use passages::{cuts_segment, RspDoorFit, MAX_DOOR};
 pub use scale::apply_absolute_scale;
 pub use separations::{
 	index_separations, separating_direction, separations_of_split, RspSeparation, RspSeparationIndex,
@@ -61,7 +58,7 @@ pub use separations::{
 
 use mythic_dice::Dice;
 
-/// Default share of each per-level form pool for [`RspSplitForm::TernaryClosed`].
+/// Default share of splits that are [`RspSplitForm::TernaryClosed`].
 ///
 /// Double the original equal-share `1/3`. Binary and TernaryOpen split the remainder.
 pub const DEFAULT_LOOP_WEIGHT: f32 = 2.0 / 3.0;
@@ -97,6 +94,37 @@ fn clamp_loop_weight(loop_weight: f32) -> f32 {
 	loop_weight.clamp(0.0, 1.0)
 }
 
+/// The forms of one level's splits, dealt one at a time without knowing how many there will be.
+/// Each takes the next point of an evenly spread sequence (steps of the golden ratio), so the
+/// shares given by `loop_weight` hold closely after any number of splits. Where the sequence
+/// starts is the only randomness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FormSequence {
+	at: f64,
+}
+
+impl FormSequence {
+	pub(crate) fn new(dice: &mut Dice) -> Self {
+		Self { at: f64::from(dice.get_float_range(0.0, 1.0)).rem_euclid(1.0) }
+	}
+
+	pub(crate) fn deal(&mut self, loop_weight: f32) -> RspSplitForm {
+		const GOLDEN: f64 = 0.618_033_988_749_894_9;
+		let closed = f64::from(clamp_loop_weight(loop_weight));
+		let at = self.at;
+		self.at = (at + GOLDEN).fract();
+		if at < closed {
+			RspSplitForm::TernaryClosed
+		} else if at < closed + (1.0 - closed) * 0.5 {
+			RspSplitForm::Binary
+		} else {
+			RspSplitForm::TernaryOpen
+		}
+	}
+}
+
+/// Used by the requirements prototype only; layout deals its forms with [`FormSequence`].
+///
 /// Build a pool of `count` forms from `loop_weight` (TernaryClosed share; Binary and
 /// TernaryOpen each get `(1 - w) / 2`), using largest-remainder integer allocation,
 /// then shuffle with `dice`. Remainder ties break in Binary → TernaryOpen → TernaryClosed order.
@@ -166,6 +194,24 @@ mod tests {
 			counts[idx] += 1;
 		}
 		counts
+	}
+
+	#[test]
+	fn dealt_forms_keep_their_shares_at_every_point() {
+		for seed in 0..50 {
+			for loop_weight in [0.0, 0.2, 0.5, DEFAULT_LOOP_WEIGHT, 1.0] {
+				let mut forms = FormSequence::new(&mut Dice::new(seed));
+				let shares = [(1.0 - loop_weight) / 2.0, (1.0 - loop_weight) / 2.0, loop_weight];
+				let mut dealt = Vec::new();
+				for n in 1..=300 {
+					dealt.push(forms.deal(loop_weight));
+					for (count, share) in count_forms(&dealt).into_iter().zip(shares) {
+						let off = (count as f32 - share * n as f32).abs();
+						assert!(off < 3.0, "seed {seed} weight {loop_weight}: {count} of {n}");
+					}
+				}
+			}
+		}
 	}
 
 	#[test]

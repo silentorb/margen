@@ -17,8 +17,8 @@ use margen_generation_structure::{
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
 use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
-	apply_absolute_scale, clamp_off_route_priority, derive_atoms, derive_claims, generate_layout, single_node_design,
-	start_end_design, validate_atoms, validate_claims, validate_junctions, validate_placement, validate_priorities,
+	apply_absolute_scale, clamp_off_route_priority, derive_atoms, generate_layout, single_node_design,
+	start_end_design, validate_atoms, validate_clear_paths, validate_junctions, validate_placement, validate_priorities,
 	RspAtomConfig, derive_junctions, RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig,
 	RspJunctionOwner, DEFAULT_LOOP_WEIGHT,
 };
@@ -843,8 +843,8 @@ pub struct MargenRspJunction {
 	pub owner_ids: [u32; 2],
 	/// Meeting point indices.
 	pub ends: [u32; 2],
-	/// `MARGEN_RSP_SOURCE_SEPARATION` (index of the separation line) or
-	/// `MARGEN_RSP_SOURCE_WORLD` (index of the world edge, from world point i to i + 1).
+	/// `MARGEN_RSP_SOURCE_WORLD` (index of the world edge, from world point i to i + 1) or
+	/// `MARGEN_RSP_SOURCE_ATOM` (index of the wall between two atoms).
 	pub source_kind: u32,
 	pub source_index: u32,
 	/// Final level: index of the realized constraint in the last layer, else `UINT32_MAX`.
@@ -925,18 +925,15 @@ pub struct MargenRspMeetingPoint {
 /// - `subdivisions`: level of the design nodes (clamped to `>= 0`).
 /// - `loop_weight`: TernaryClosed share of each per-level form pool (default 2/3).
 /// - `orientation_jitter`: largest random pattern turn, radians (default 15°, `>= 0`).
-/// - `gap`: metres between the two sides of every separation (absolute scale; `<= 0` picks the
-///   realization's default: 10 for atoms, 4 for claims). Every output is in metres.
+/// - `gap`: metres between the two sides of every separation (absolute scale; default 10,
+///   `> 0`). Every output is in metres.
 /// - `angle_tolerance`: largest deviation of a priority-1 edge from its intended direction,
 ///   radians (default 20°, in `(0, π/2)`).
-/// - `realization`: ownership, `MARGEN_RSP_REALIZATION_ATOMS` (0, default: convex atoms grown
-///   from the hierarchy) or `MARGEN_RSP_REALIZATION_CLAIMS` (1: line-cut claims).
 /// - `off_route_priority`: priority of a child that carries none of its parent's connections,
 ///   as a fraction of the parent's (default 0.6, in `(0, 1]`). 1 gives every node priority 1:
 ///   no bending, the layout before priority.
 /// - `weak_angle_tolerance`: largest deviation of a priority-0 edge, radians (default 60°, in
-///   `[angle_tolerance, π/2)`; below `angle_tolerance` it is raised to it). Line-cut claims
-///   ignore it: every edge keeps `angle_tolerance` there.
+///   `[angle_tolerance, π/2)`; below `angle_tolerance` it is raised to it).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct MargenRspGraphConfig {
@@ -946,7 +943,6 @@ pub struct MargenRspGraphConfig {
 	pub orientation_jitter: f32,
 	pub gap: f32,
 	pub angle_tolerance: f32,
-	pub realization: u32,
 	pub off_route_priority: f32,
 	pub weak_angle_tolerance: f32,
 }
@@ -993,25 +989,20 @@ pub struct MargenRspGraph {
 
 /// [`margen_rsp_graph_claims`] owner kind: a node of any level (`owner_id` = node id).
 pub const MARGEN_RSP_CLAIM_NODE: u32 = 0;
-/// [`margen_rsp_graph_claims`] owner kind: a ternary split's gap (`owner_id` = split node id).
+/// [`margen_rsp_graph_claims`] owner kind: space a split leaves to none of its children
+/// (`owner_id` = split node id).
 pub const MARGEN_RSP_CLAIM_GAP: u32 = 1;
 /// [`MargenRspJunction`] owner kind: beyond the world outline (`owner_id` = 0).
 pub const MARGEN_RSP_OUTSIDE: u32 = 2;
-/// [`margen_rsp_graph_claims`] owner kind (atoms): a route realizing a final-graph connection
+/// [`margen_rsp_graph_claims`] owner kind: a route realizing a final-graph connection
 /// (`owner_id` = its index in the final level's constraints).
 pub const MARGEN_RSP_CLAIM_ROUTE: u32 = 3;
-/// [`margen_rsp_graph_claims`] owner kind (atoms): space between the design nodes, owned by
+/// [`margen_rsp_graph_claims`] owner kind: space between the design nodes, owned by
 /// the design (`owner_id` = 0).
 pub const MARGEN_RSP_CLAIM_DESIGN: u32 = 4;
-/// [`MargenRspGraphConfig`] realization: ownership divides the world into atoms (default).
-pub const MARGEN_RSP_REALIZATION_ATOMS: u32 = 0;
-/// [`MargenRspGraphConfig`] realization: ownership cuts the world with separation lines.
-pub const MARGEN_RSP_REALIZATION_CLAIMS: u32 = 1;
-/// [`MargenRspJunction`] source kind: a separation line.
-pub const MARGEN_RSP_SOURCE_SEPARATION: u32 = 0;
 /// [`MargenRspJunction`] source kind: an edge of the world outline.
 pub const MARGEN_RSP_SOURCE_WORLD: u32 = 1;
-/// [`MargenRspJunction`] source kind (atoms): a wall between two atoms.
+/// [`MargenRspJunction`] source kind: a wall between two atoms.
 pub const MARGEN_RSP_SOURCE_ATOM: u32 = 2;
 /// [`MargenRspForm`] kinds.
 pub const MARGEN_RSP_FORM_WALL: u32 = 0;
@@ -1059,10 +1050,8 @@ fn rsp_junction_owner(owner: RspJunctionOwner) -> (u32, u32) {
 	}
 }
 
-/// The default gap with line-cut claims: metres between separated subtrees.
-const RSP_DEFAULT_GAP_METRES: f64 = 4.0;
-/// The default gap with atoms: about two atoms between separated subtrees.
-const RSP_DEFAULT_ATOM_GAP_METRES: f64 = 10.0;
+/// The default gap in metres: about two atoms between separated subtrees.
+const RSP_DEFAULT_GAP_METRES: f64 = 10.0;
 
 fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<MargenRspGraph, String> {
 	let levels = config.subdivisions.max(0);
@@ -1085,14 +1074,12 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 			subdivision_defaults.orientation_jitter
 		},
 		off_route_priority: clamp_off_route_priority(config.off_route_priority),
+		line_up: subdivision_defaults.line_up,
 	};
 	let distance_defaults = RspDistanceConfig::default();
 	let gap = f64::from(config.gap);
-	let atoms = config.realization != MARGEN_RSP_REALIZATION_CLAIMS;
 	let gap = if gap.is_finite() && gap > 0.0 {
 		gap
-	} else if atoms {
-		RSP_DEFAULT_ATOM_GAP_METRES
 	} else {
 		RSP_DEFAULT_GAP_METRES
 	};
@@ -1108,15 +1095,15 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	} else {
 		distance_defaults.weak_angle_tolerance.max(angle_tolerance)
 	};
+	let atom_config = RspAtomConfig::default();
 	// Graph subdivision and layout run at gap 1; absolute scale converts to metres.
 	let distance = RspDistanceConfig {
 		gap: distance_defaults.gap,
 		angle_tolerance,
 		weak_angle_tolerance,
+		door: atom_config.door_share(gap).map_err(|e| format!("RSP atoms failed: {e:?}"))?,
 		..distance_defaults
 	};
-	// Line-cut claims only join rooms whose edges run straight and close to their directions.
-	let distance = if atoms { distance } else { distance.without_bending() };
 
 	let mut dice = Dice::new(seed);
 	let layout = generate_layout(design, &mut dice, loop_weight, &subdivision, &distance)
@@ -1124,24 +1111,18 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	let (history, separations, relative) = (layout.history, layout.separations, layout.placement);
 	debug_assert_eq!(validate_priorities(&history), Ok(()));
 	debug_assert_eq!(validate_placement(&history, &separations, &relative, &distance), Ok(()));
+	debug_assert_eq!(validate_clear_paths(&history, &relative, &distance), Ok(()));
 	let placement = apply_absolute_scale(&relative, gap);
-	let claims = if atoms {
-		let claims = derive_atoms(&history, &placement, &RspAtomConfig::default(), &mut dice)
-			.map_err(|e| format!("RSP atoms failed: {e:?}"))?;
-		debug_assert_eq!(validate_atoms(&history, &claims), Ok(()));
-		claims
-	} else {
-		let claims = derive_claims(&history, &separations, &placement);
-		debug_assert_eq!(validate_claims(&history, &placement, &claims), Ok(()));
-		claims
-	};
+	let claims = derive_atoms(&history, &placement, &atom_config, &mut dice)
+		.map_err(|e| format!("RSP atoms failed: {e:?}"))?;
+	debug_assert_eq!(validate_atoms(&history, &claims), Ok(()));
 	let junctions = derive_junctions(&history, &claims);
 	debug_assert_eq!(validate_junctions(&history, &claims, &junctions), Ok(()));
 	let articulation_config = RspArticulationConfig::default();
 	let articulation = articulate(&history, &placement, &claims, &junctions, &articulation_config)
 		.map_err(|e| format!("RSP articulation failed: {e:?}"))?;
 	debug_assert_eq!(
-		validate_articulation(&history, &placement, &claims, &junctions, &articulation, &articulation_config),
+		validate_articulation(&history, &claims, &junctions, &articulation),
 		Ok(())
 	);
 	let scene = realize_scene(
@@ -1187,7 +1168,6 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 			.map(|j| {
 				let owners = j.owners.map(rsp_junction_owner);
 				let (source_kind, source_index) = match j.source {
-					RspEdgeSource::Separation(i) => (MARGEN_RSP_SOURCE_SEPARATION, i as u32),
 					RspEdgeSource::World(i) => (MARGEN_RSP_SOURCE_WORLD, i as u32),
 					RspEdgeSource::Atom(i) => (MARGEN_RSP_SOURCE_ATOM, i as u32),
 				};
@@ -1623,7 +1603,6 @@ mod tests {
 
 	#[test]
 	fn ffi_off_route_priority_one_gives_every_node_priority_one() {
-		use margen_rsp_generation::{resolve_layout, subdivide_graph_fully};
 		unsafe {
 			for design in [0, 1] {
 				let config = MargenRspGraphConfig {
@@ -1633,7 +1612,6 @@ mod tests {
 					orientation_jitter: f32::NAN,
 					gap: 10.0,
 					angle_tolerance: 0.0,
-					realization: MARGEN_RSP_REALIZATION_ATOMS,
 					off_route_priority: 1.0,
 					weak_angle_tolerance: 0.0,
 				};
@@ -1647,9 +1625,9 @@ mod tests {
 					off_route_priority: 1.0,
 					..RspGraphSubdivisionConfig::default()
 				};
-				let history = subdivide_graph_fully(graph_design, &mut Dice::new(4), DEFAULT_LOOP_WEIGHT, &subdivision);
-				let placement = resolve_layout(&history, &RspDistanceConfig::default()).unwrap().placement;
-				let placement = apply_absolute_scale(&placement, 10.0);
+				let layout =
+					generate_layout(graph_design, &mut Dice::new(4), DEFAULT_LOOP_WEIGHT, &subdivision, &RspDistanceConfig::default()).unwrap();
+				let placement = apply_absolute_scale(&layout.placement, 10.0);
 				assert_eq!(target.node_ids.len(), placement.positions.len());
 				for (id, p) in target.node_ids.iter().zip(&target.positions) {
 					let q = rsp_vec2(placement.positions[&RspNodeId(*id)]);
@@ -1663,7 +1641,7 @@ mod tests {
 	#[test]
 	fn ffi_rsp_graph_smoke() {
 		unsafe {
-			for (design, realization) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+			for design in [0, 1] {
 				let config = MargenRspGraphConfig {
 					design,
 					subdivisions: 3,
@@ -1671,7 +1649,6 @@ mod tests {
 					orientation_jitter: f32::NAN,
 					gap: -1.0,
 					angle_tolerance: 0.0,
-					realization,
 					off_route_priority: 0.0,
 					weak_angle_tolerance: 0.0,
 				};
@@ -1781,16 +1758,11 @@ mod tests {
 					.filter(|(k, _)| **k == MARGEN_RSP_CLAIM_NODE)
 					.map(|(_, id)| *id)
 					.collect();
-				if realization == MARGEN_RSP_REALIZATION_CLAIMS {
-					assert!(kinds.iter().all(|k| *k == MARGEN_RSP_CLAIM_NODE || *k == MARGEN_RSP_CLAIM_GAP));
-					assert_eq!(node_claims, ids, "one claim per node of every level, by id");
-				} else {
-					// Atoms: rooms own several atoms each; the rest is routes and owned space.
-					assert!(kinds.iter().all(|k| *k <= MARGEN_RSP_CLAIM_DESIGN && *k != MARGEN_RSP_OUTSIDE));
-					let rooms: std::collections::BTreeSet<u32> = node_claims.iter().copied().collect();
-					assert!(rooms.iter().all(|id| ids.contains(id)));
-					assert!(node_claims.len() > rooms.len(), "rooms are made of several atoms");
-				}
+				// Rooms own several atoms each; the rest is routes and owned space.
+				assert!(kinds.iter().all(|k| *k <= MARGEN_RSP_CLAIM_DESIGN && *k != MARGEN_RSP_OUTSIDE));
+				let rooms: std::collections::BTreeSet<u32> = node_claims.iter().copied().collect();
+				assert!(rooms.iter().all(|id| ids.contains(id)));
+				assert!(node_claims.len() > rooms.len(), "rooms are made of several atoms");
 				assert!(point_counts.iter().all(|c| *c >= 3));
 
 				let mut junctions: *const MargenRspJunction = ptr::null();
@@ -1815,15 +1787,15 @@ mod tests {
 				for j in junctions {
 					assert!(j.owner_kinds.iter().all(|k| *k <= MARGEN_RSP_CLAIM_DESIGN));
 					assert!(j.ends.iter().all(|e| (*e as usize) < meeting_count));
-					assert!(j.source_kind <= MARGEN_RSP_SOURCE_ATOM);
+					assert!([MARGEN_RSP_SOURCE_WORLD, MARGEN_RSP_SOURCE_ATOM].contains(&j.source_kind));
 					assert!(j.parent == RSP_NONE || junctions[j.parent as usize].level + 1 == j.level);
 					if j.connection != RSP_NONE {
 						assert_eq!(j.level as usize, last);
 						connected[j.connection as usize] += 1;
 					}
 				}
-				// Line-cut claims: one junction per edge; atoms: one, or two through a route.
-				assert!(connected.iter().all(|c| *c == 1 || (*c == 2 && realization == MARGEN_RSP_REALIZATION_ATOMS)), "every final edge realized");
+				// One junction per edge, or two through a route.
+				assert!(connected.iter().all(|c| *c == 1 || *c == 2), "every final edge realized");
 				assert!(meeting.iter().all(|p| p.owner_count >= 2));
 
 				let mut forms: *const MargenRspForm = ptr::null();
@@ -1906,7 +1878,6 @@ mod tests {
 				orientation_jitter: 0.0,
 				gap: 0.5,
 				angle_tolerance: 0.3,
-				realization: MARGEN_RSP_REALIZATION_CLAIMS,
 				off_route_priority: 0.6,
 				weak_angle_tolerance: 1.0,
 			};
@@ -1923,7 +1894,6 @@ mod tests {
 				orientation_jitter: 0.0,
 				gap: 1.0,
 				angle_tolerance: 0.3,
-				realization: MARGEN_RSP_REALIZATION_ATOMS,
 				off_route_priority: 0.6,
 				weak_angle_tolerance: 1.0,
 			};

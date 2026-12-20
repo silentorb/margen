@@ -1,12 +1,12 @@
-//! Design input and graph subdivision (`docs/rsp-flow.md`).
+//! Design inputs and splits (`docs/rsp-flow.md`).
 //!
-//! Zooms a design graph in, one level per pass, without any geometry. Every edge's
-//! angle is its **intended** direction: frozen when the edge is created and inherited
-//! unchanged. Each parent is replaced by a pattern of children, oriented from the
-//! directions of the parent's inherited edges ("exits"); each exit goes to the child on
-//! its side.
+//! A split zooms a region in by one level, without any geometry: the region is replaced by a
+//! pattern of children, oriented from the directions of its connections ("exits"), and each exit
+//! goes to the child on its side. Every edge's angle is its **intended** direction: frozen when
+//! the edge is created and inherited unchanged.
 //!
-//! Runs beside the current subdivision (`subdivide_rsp_pass`), which it does not change.
+//! Layout decides when each region splits (`layout_decisions.rs`); this module holds the split
+//! itself ([`split_exits`]) and the history of levels rebuilt from decided splits.
 //!
 //! **Priority** (`RspNode::priority`) comes only from design: design nodes have 1, and each
 //! pattern gives its children a priority capped by the parent's. The first rule: a child
@@ -18,17 +18,20 @@ use mythic_dice::Dice;
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
-use crate::{allocate_split_forms, clamp_loop_weight, RspSplitForm};
+use crate::RspSplitForm;
 
-/// Parameters for [`subdivide_graph_pass`] / [`subdivide_graph_fully`].
+/// How regions split.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspGraphSubdivisionConfig {
 	/// Largest random turn (radians) applied to a pattern after it is oriented. The turn
 	/// is further limited so that it never changes which child an exit goes to.
 	pub orientation_jitter: f64,
 	/// Priority of a child that carries none of its parent's connections, as a fraction of
-	/// the parent's (in `(0, 1]`). 1 gives every node priority 1: no bending, no drops.
+	/// the parent's (in `(0, 1]`). 1 gives every node priority 1: no bending.
 	pub off_route_priority: f32,
+	/// Whether a region turns its pattern to line up with where its strongest connection already
+	/// leaves the region at its other end, within the same limit as the random turn.
+	pub line_up: bool,
 }
 
 /// Default [`RspGraphSubdivisionConfig::off_route_priority`].
@@ -39,6 +42,7 @@ impl Default for RspGraphSubdivisionConfig {
 		Self {
 			orientation_jitter: 15.0_f64.to_radians(),
 			off_route_priority: DEFAULT_OFF_ROUTE_PRIORITY,
+			line_up: true,
 		}
 	}
 }
@@ -186,11 +190,45 @@ pub fn orient_pattern(pattern: &RspPattern, directions: &[f64]) -> RspOrientatio
 	}
 }
 
+/// Where along the side between two connected regions their connection passes, as the region at
+/// either end sees it: the sideways position of the child carrying it, from −1 to 1, with the
+/// middle at 0 and the connection's left positive. It is a fraction of the region, never a
+/// length, and both ends measure it the same way.
+pub fn crossing_place(child_direction: f64, edge_angle: f64) -> f64 {
+	(child_direction - edge_angle).sin()
+}
+
+/// A place ([`crossing_place`]) already decided for one of a region's exits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RspAim {
+	/// Index in the region's exits.
+	pub exit: usize,
+	/// The edge's intended angle, and whether the region is its reference.
+	pub edge_angle: f64,
+	pub is_reference: bool,
+	pub place: f64,
+}
+
+/// `orientation` turned so that the child carrying the aimed exit passes at its place, or as near
+/// as the limit of [`jitter_rotation`] allows.
+pub fn aim_rotation(pattern: &RspPattern, orientation: RspOrientation, exits: &[RspExit], aim: &RspAim, max_turn: f64) -> f64 {
+	let child = assign_exits(pattern, orientation.rotation, exits)[aim.exit];
+	let sideways = aim.place.clamp(-1.0, 1.0).asin();
+	let wanted = aim.edge_angle + if aim.is_reference { sideways } else { PI - sideways };
+	let turn = wrap_angle(wanted - (orientation.rotation + pattern.offsets[child]));
+	let limit = turn_limit(orientation, max_turn);
+	orientation.rotation + turn.clamp(-limit, limit)
+}
+
+fn turn_limit(orientation: RspOrientation, max_turn: f64) -> f64 {
+	max_turn.max(0.0).min(orientation.slack / 2.0)
+}
+
 /// Bounded random turn: uniform in `±min(max_jitter, slack / 2)`. Using half the slack
 /// keeps a margin, so the turn never changes which child an exit goes to.
 /// Always consumes one roll.
 pub fn jitter_rotation(orientation: RspOrientation, max_jitter: f64, dice: &mut Dice) -> f64 {
-	let limit = max_jitter.max(0.0).min(orientation.slack / 2.0);
+	let limit = turn_limit(orientation, max_jitter);
 	let unit = f64::from(dice.get_float_range(-1.0, 1.0));
 	orientation.rotation + unit * limit
 }
@@ -258,15 +296,25 @@ pub fn split_graph_node(
 	dice: &mut Dice,
 	config: &RspGraphSubdivisionConfig,
 ) -> RspGraphSplit {
+	split_exits(&inherited_exits(graph, parent), form, None, next_id, dice, config)
+}
+
+/// [`split_graph_node`] from the region's exits alone. With an `aim`, the pattern turns towards it
+/// instead of at random (the same rolls are made either way).
+pub fn split_exits(
+	exits: &[RspExit],
+	form: RspSplitForm,
+	aim: Option<&RspAim>,
+	next_id: &mut u32,
+	dice: &mut Dice,
+	config: &RspGraphSubdivisionConfig,
+) -> RspGraphSplit {
 	let pattern = pattern_for(form);
-	let exits = inherited_exits(graph, parent);
 	let directions: Vec<f64> = exits.iter().map(|e| e.direction).collect();
-	let rotation = jitter_rotation(
-		orient_pattern(&pattern, &directions),
-		config.orientation_jitter,
-		dice,
-	);
-	let assignment = assign_exits(&pattern, rotation, &exits);
+	let orientation = orient_pattern(&pattern, &directions);
+	let jittered = jitter_rotation(orientation, config.orientation_jitter, dice);
+	let rotation = aim.map_or(jittered, |aim| aim_rotation(&pattern, orientation, exits, aim, config.orientation_jitter));
+	let assignment = assign_exits(&pattern, rotation, exits);
 
 	let children: Vec<RspNodeId> = pattern
 		.offsets
@@ -316,9 +364,30 @@ impl RspGraphSplit {
 			.zip(pattern.offsets)
 			.map(|(child, offset)| (*child, self.rotation + offset))
 	}
+
+	/// The children as nodes, one level below `parent`. A child that carries one of the parent's
+	/// exits keeps its priority; the others take `off_route` (clamped already) of it. With no
+	/// exits, the first child keeps it.
+	pub(crate) fn child_nodes(&self, parent: &RspNode, off_route: f32) -> Vec<RspNode> {
+		let carries = |child: &RspNodeId| self.exit_children.values().any(|c| c == child);
+		self.children
+			.iter()
+			.enumerate()
+			.map(|(k, child)| RspNode {
+				id: *child,
+				level: parent.level - 1,
+				parent: Some(parent.id),
+				priority: if carries(child) || (self.exit_children.is_empty() && k == 0) {
+					parent.priority
+				} else {
+					parent.priority * off_route
+				},
+			})
+			.collect()
+	}
 }
 
-/// Graph subdivision output: one graph per pass (the design first) and the splits of each pass.
+/// Every level of a world: one graph per pass (the design first) and the splits of each pass.
 /// `splits[k]` (by parent) turns `graphs[k]` into `graphs[k + 1]`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RspGraphHistory {
@@ -346,70 +415,17 @@ impl RspGraphHistory {
 	}
 }
 
-/// One pass: every node with `level > 0` is replaced by its pattern's children at
-/// `level - 1`. Returns the new graph and the splits by parent (empty when nothing splits).
-/// New ids start at `first_id`, which must exceed every id used so far
-/// ([`RspGraphHistory::next_id`]).
-///
-/// Forms come from per-level pools ([`allocate_split_forms`]), as in the current flow. Each
-/// parent reads only `graph`, so splits do not depend on each other. Every inherited edge
-/// keeps its index and its exact angle; its endpoints become the children its exits were
-/// assigned to. Sibling edges are appended after the inherited ones.
-pub fn subdivide_graph_pass(
-	graph: &RspGraph,
-	dice: &mut Dice,
-	loop_weight: f32,
-	config: &RspGraphSubdivisionConfig,
-	first_id: u32,
-) -> (RspGraph, BTreeMap<RspNodeId, RspGraphSplit>) {
-	let loop_weight = clamp_loop_weight(loop_weight);
-	let mut parents_by_level: BTreeMap<i32, Vec<RspNodeId>> = BTreeMap::new();
-	for node in graph.nodes.values() {
-		if node.level > 0 {
-			parents_by_level.entry(node.level).or_default().push(node.id);
-		}
-	}
-	if parents_by_level.is_empty() {
-		return (graph.clone(), BTreeMap::new());
-	}
-
-	let mut next_id = first_id;
-	let off_route = clamp_off_route_priority(config.off_route_priority);
-
-	let mut splits: BTreeMap<RspNodeId, RspGraphSplit> = BTreeMap::new();
-	for parents in parents_by_level.values() {
-		let forms = allocate_split_forms(parents.len(), dice, loop_weight);
-		for (parent, form) in parents.iter().zip(forms) {
-			let split = split_graph_node(graph, *parent, form, &mut next_id, dice, config);
-			splits.insert(*parent, split);
-		}
-	}
-
-	let mut nodes: BTreeMap<RspNodeId, RspNode> = BTreeMap::new();
-	for node in graph.nodes.values() {
-		match splits.get(&node.id) {
-			Some(split) => {
-				let carriers: Vec<RspNodeId> = split.exit_children.values().copied().collect();
-				for (k, child) in split.children.iter().enumerate() {
-					let on_route = carriers.contains(child) || (carriers.is_empty() && k == 0);
-					nodes.insert(*child, RspNode {
-						id: *child,
-						level: node.level - 1,
-						parent: Some(node.id),
-						priority: if on_route { node.priority } else { node.priority * off_route },
-					});
-				}
-			}
-			None => {
-				nodes.insert(node.id, *node);
-			}
-		}
-	}
-
-	let endpoint = |node: RspNodeId, edge: usize| match splits.get(&node) {
-		Some(split) => split.exit_children[&edge],
-		None => node,
-	};
+/// The level below `graph`: every node with a split is replaced by its children. Inherited edges
+/// keep their index and their exact angle, and their endpoints become the children their exits
+/// were assigned to. Sibling edges are appended, in the order of `splits`.
+pub(crate) fn next_level(graph: &RspGraph, splits: &BTreeMap<RspNodeId, RspGraphSplit>, off_route: f32) -> RspGraph {
+	let nodes = graph
+		.nodes
+		.values()
+		.flat_map(|node| splits.get(&node.id).map_or_else(|| vec![*node], |split| split.child_nodes(node, off_route)))
+		.map(|node| (node.id, node))
+		.collect();
+	let endpoint = |node: RspNodeId, edge: usize| splits.get(&node).map_or(node, |split| split.exit_children[&edge]);
 	let mut constraints: Vec<RspConstraint> = graph
 		.constraints
 		.iter()
@@ -420,11 +436,36 @@ pub fn subdivide_graph_pass(
 			reference: endpoint(c.reference, edge),
 		})
 		.collect();
-	for split in splits.values() {
-		constraints.extend(split.sibling_edges.iter().copied());
-	}
+	constraints.extend(splits.values().flat_map(|split| split.sibling_edges.iter().copied()));
+	RspGraph { nodes, constraints }
+}
 
-	(RspGraph { nodes, constraints }, splits)
+/// The history of `design` once `splits` (by parent) are made, level by level. Their exits name
+/// edges by the order they were made in: the design's first, then each split's siblings, numbered
+/// by `siblings`. The history's splits name them by index in their pass's graph instead. Also
+/// returns the edge at each index of the final graph.
+pub(crate) fn history_from_splits(
+	design: &RspGraph,
+	splits: &BTreeMap<RspNodeId, (&RspGraphSplit, &[usize])>,
+	off_route: f32,
+) -> (RspGraphHistory, Vec<usize>) {
+	let mut history = RspGraphHistory::from_design(design.clone());
+	let mut edges: Vec<usize> = (0..design.constraints.len()).collect();
+	while let Some(graph) = history.graphs.last().filter(|g| g.nodes.keys().any(|id| splits.contains_key(id))) {
+		let index: BTreeMap<usize, usize> = edges.iter().enumerate().map(|(i, edge)| (*edge, i)).collect();
+		let mut pass = BTreeMap::new();
+		for id in graph.nodes.keys() {
+			if let Some((split, siblings)) = splits.get(id) {
+				let exit_children = split.exit_children.iter().map(|(edge, child)| (index[edge], *child)).collect();
+				pass.insert(*id, RspGraphSplit { exit_children, ..(*split).clone() });
+				edges.extend(*siblings);
+			}
+		}
+		let next = next_level(graph, &pass, off_route);
+		history.graphs.push(next);
+		history.splits.push(pass);
+	}
+	(history, edges)
 }
 
 /// `off_route_priority` limited to `(0, 1]`; anything else (including NaN) is the default.
@@ -436,26 +477,9 @@ pub fn clamp_off_route_priority(value: f32) -> f32 {
 	}
 }
 
-/// Repeat [`subdivide_graph_pass`] until every node has `level == 0`. The first graph is
-/// `design`; each later one is the result of one pass.
-pub fn subdivide_graph_fully(
-	design: RspGraph,
-	dice: &mut Dice,
-	loop_weight: f32,
-	config: &RspGraphSubdivisionConfig,
-) -> RspGraphHistory {
-	let mut history = RspGraphHistory::from_design(design);
-	while let Some(graph) = history.graphs.last().filter(|g| g.nodes.values().any(|n| n.level > 0)) {
-		let (next, splits) = subdivide_graph_pass(graph, dice, loop_weight, config, history.next_id());
-		history.graphs.push(next);
-		history.splits.push(splits);
-	}
-	history
-}
-
 /// Largest change of an inherited edge's angle from one graph to the next, over all
 /// consecutive pairs (radians, in `[0, π]`). Edge `i` of graph `k` is inherited by edge `i`
-/// of graph `k + 1` (both subdivision passes keep inherited edges at their index).
+/// of graph `k + 1` (inherited edges keep their index).
 /// 0 when there is nothing to compare.
 pub fn inherited_direction_drift<'a>(graphs: impl IntoIterator<Item = &'a RspGraph>) -> f64 {
 	let graphs: Vec<&RspGraph> = graphs.into_iter().collect();
@@ -472,13 +496,19 @@ pub fn inherited_direction_drift<'a>(graphs: impl IntoIterator<Item = &'a RspGra
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::DEFAULT_LOOP_WEIGHT;
+	use crate::{resolve_layout, RspDistanceConfig, DEFAULT_LOOP_WEIGHT};
 	use std::collections::BTreeSet;
 
 	const EPS: f64 = 1e-9;
 
 	fn config() -> RspGraphSubdivisionConfig {
 		RspGraphSubdivisionConfig::default()
+	}
+
+	/// Every level of a world, with its edges straight so that no node is added.
+	fn history(design: &RspGraph, seed: i32, loop_weight: f32, config: &RspGraphSubdivisionConfig) -> RspGraphHistory {
+		let straight = RspDistanceConfig { turns: false, ..RspDistanceConfig::default() };
+		resolve_layout(design, &mut Dice::new(seed), loop_weight, config, &straight).unwrap().history
 	}
 
 	fn exit(edge: usize, direction: f64) -> RspExit {
@@ -591,6 +621,30 @@ mod tests {
 		}
 	}
 
+	/// A region with one connection can pass it wherever the region at the other end does, up to
+	/// the limit, from either end of the edge.
+	#[test]
+	fn an_aimed_pattern_passes_its_exit_at_the_place() {
+		let limit = 15.0_f64.to_radians();
+		for form in [RspSplitForm::Binary, RspSplitForm::TernaryClosed] {
+			let pattern = pattern_for(form);
+			for edge_angle in [0.0, 1.0, -2.5, 3.0] {
+				for is_reference in [true, false] {
+					let exits = [exit(0, if is_reference { edge_angle } else { edge_angle + PI })];
+					let orientation = orient_pattern(&pattern, &[exits[0].direction]);
+					for place in [-1.0, -0.2, 0.0, 0.1, 0.9] {
+						let aim = RspAim { exit: 0, edge_angle, is_reference, place };
+						let rotation = aim_rotation(&pattern, orientation, &exits, &aim, limit);
+						let child = assign_exits(&pattern, rotation, &exits)[0];
+						let passes = crossing_place(rotation + pattern.offsets[child], edge_angle);
+						let nearest = place.clamp(-limit.sin(), limit.sin());
+						assert!((passes - nearest).abs() < EPS, "{form:?} {edge_angle} {is_reference} {place}: {passes}");
+					}
+				}
+			}
+		}
+	}
+
 	#[test]
 	fn open_drop_keeps_the_hub_connected() {
 		let mut dice = Dice::new(1);
@@ -621,9 +675,7 @@ mod tests {
 			for levels in 0..=3 {
 				for loop_weight in [0.0, 0.5, DEFAULT_LOOP_WEIGHT, 1.0] {
 					for design in [single_node_design(levels), start_end_design(levels)] {
-						let mut dice = Dice::new(seed);
-						let graphs =
-							subdivide_graph_fully(design.clone(), &mut dice, loop_weight, &config()).graphs;
+						let graphs = history(&design, seed, loop_weight, &config()).graphs;
 						assert_eq!(graphs.len(), levels as usize + 1);
 						let last = graphs.last().unwrap();
 						assert!(last.nodes.values().all(|n| n.level == 0));
@@ -645,9 +697,8 @@ mod tests {
 	#[test]
 	fn pass_counts_match_forms() {
 		for seed in 0..40 {
-			let mut dice = Dice::new(seed);
 			let before = start_end_design(2);
-			let (after, _) = subdivide_graph_pass(&before, &mut dice, DEFAULT_LOOP_WEIGHT, &config(), 2);
+			let after = history(&before, seed, DEFAULT_LOOP_WEIGHT, &config()).graphs.swap_remove(1);
 			let mut expected_nodes = 0;
 			let mut expected_siblings = 0;
 			for parent in before.nodes.keys() {
@@ -670,10 +721,7 @@ mod tests {
 	#[test]
 	fn start_end_edge_still_joins_start_and_end() {
 		for seed in 0..40 {
-			let mut dice = Dice::new(seed);
-			let graphs =
-				subdivide_graph_fully(start_end_design(3), &mut dice, DEFAULT_LOOP_WEIGHT, &config())
-					.graphs;
+			let graphs = history(&start_end_design(3), seed, DEFAULT_LOOP_WEIGHT, &config()).graphs;
 			let parents = parents(&graphs);
 			let edge = graphs.last().unwrap().constraints[0];
 			assert_eq!(edge.angle, 0.0);
@@ -685,12 +733,11 @@ mod tests {
 	#[test]
 	fn subdivision_is_deterministic() {
 		let run = |seed: i32, jitter: f64| {
-			let mut dice = Dice::new(seed);
 			let config = RspGraphSubdivisionConfig {
 				orientation_jitter: jitter,
 				..RspGraphSubdivisionConfig::default()
 			};
-			subdivide_graph_fully(start_end_design(3), &mut dice, DEFAULT_LOOP_WEIGHT, &config)
+			history(&start_end_design(3), seed, DEFAULT_LOOP_WEIGHT, &config)
 		};
 		assert_eq!(run(7, 0.3), run(7, 0.3));
 		// Without jitter, a split depends only on its form and exits, not on the dice.
@@ -731,7 +778,7 @@ mod tests {
 						off_route_priority: off_route,
 						..config()
 					};
-					let history = subdivide_graph_fully(design, &mut Dice::new(seed), DEFAULT_LOOP_WEIGHT, &config);
+					let history = history(&design, seed, DEFAULT_LOOP_WEIGHT, &config);
 					let all: BTreeMap<RspNodeId, RspNode> =
 						history.graphs.iter().flat_map(|g| g.nodes.iter().map(|(k, v)| (*k, *v))).collect();
 					for (k, pass) in history.splits.iter().enumerate() {
@@ -764,7 +811,7 @@ mod tests {
 	#[test]
 	fn children_match_the_pattern() {
 		for seed in 0..20 {
-			let history = subdivide_graph_fully(start_end_design(3), &mut Dice::new(seed), DEFAULT_LOOP_WEIGHT, &config());
+			let history = history(&start_end_design(3), seed, DEFAULT_LOOP_WEIGHT, &config());
 			for split in history.splits.iter().flat_map(|p| p.values()) {
 				let pattern = pattern_for(split.form);
 				assert_eq!(split.children.len(), pattern.offsets.len());
@@ -773,7 +820,6 @@ mod tests {
 					assert_eq!(direction, split.rotation + pattern.offsets[k]);
 				}
 			}
-			assert_eq!(history.next_id(), history.graphs.last().unwrap().nodes.keys().last().unwrap().0 + 1);
 		}
 	}
 }

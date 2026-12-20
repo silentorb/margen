@@ -67,7 +67,7 @@ fn spawn_point(history: &RspGraphHistory, placement: &RspPlacement, art: &RspArt
 			None => return false,
 		}
 	};
-	// A room's largest floor (atoms give a room one floor per atom).
+	// A room's largest floor (a room has one floor per atom).
 	let mut floors: BTreeMap<RspNodeId, &RspRegion> = BTreeMap::new();
 	for f in &art.floors {
 		if let RspClaimOwner::Node(id) = f.claim {
@@ -172,7 +172,7 @@ pub fn validate_scene(
 		}
 		by_owner.entry(chunk.owner).or_default().push(i);
 	}
-	// A room's floors: one, or (atoms) one per atom.
+	// A room's floors: one per atom.
 	let mut floors: BTreeMap<RspClaimOwner, Vec<&RspRegion>> = BTreeMap::new();
 	for f in &art.floors {
 		floors.entry(f.claim).or_default().push(&f.region);

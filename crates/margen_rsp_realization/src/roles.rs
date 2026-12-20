@@ -38,9 +38,9 @@ impl RspSideDeclaration {
 	}
 }
 
-/// The baseline declarations, before space allocation: every node claim presents space, gap
-/// claims (poché) are mass, and the outside is outside. Everything is generated, so it
-/// accepts any thickness, and supports only the baseline.
+/// The baseline declarations, before space allocation: rooms and routes present space,
+/// the rest of the world (poché) is mass, and the outside is outside. Everything is generated, so
+/// it accepts any thickness, and supports only the baseline.
 pub fn declare_baseline(claims: &RspClaims) -> BTreeMap<RspJunctionOwner, RspSideDeclaration> {
 	let side = |role| RspSideDeclaration {
 		role,

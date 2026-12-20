@@ -3,7 +3,7 @@
 //! position.
 
 use margen_rsp::{length_point, region_depth, RspPoint, RspRegion};
-use margen_rsp_generation::atom_cell;
+use margen_rsp_generation::{atom_cell, cuts_segment};
 use mythic_dice::Dice;
 
 use crate::model::{RequirementsConfig, RoomId};
@@ -86,14 +86,6 @@ fn leg_plan(leg: usize, (owner_a, a): (SiteRef, RspPoint), (owner_b, b): (SiteRe
 		})
 		.collect();
 	(corridor, doors)
-}
-
-/// Whether `other` would cut a locked door edge `(start, end)` of the atom with site `owner`:
-/// it would be nearer to either end than the owner is. Distance to a point is convex along the
-/// edge, and the owner's cell is where it is nearest, so the two ends decide it.
-pub fn cuts_segment(other: RspPoint, owner: RspPoint, start: RspPoint, end: RspPoint) -> bool {
-	let tolerance = 1e-9 * (1.0 + length_point(start).max(length_point(end)));
-	length_point(start - other) < length_point(start - owner) - tolerance || length_point(end - other) < length_point(end - owner) - tolerance
 }
 
 /// Whether the passages of these rooms can all be realized: no site (room, waypoint or corridor

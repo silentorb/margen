@@ -29,3 +29,4 @@ The [round rooms brainstorm](../docs/journal/2026-12-11-rsp-round-rooms-brainsto
 ## Notes
 
 - 2026-12-11: Built ([rsp.md](../docs/rsp.md#atoms)). One upstream change from the prototype: each room's ring turns so one atom faces its first connection, which removed the only blocked passage (depth 5). Articulation needed three adaptations for uninset walls inside rooms: no inset on such edges, rim pieces kept to their atom (corner pieces as the floor vertex's outward wedge), and floor rings cleaned of rounding-length and collinear edges.
+- 2026-12-20: line-cut claims were retired, so `realization` is gone and atoms are the only ownership ([task 0014](0014-rsp-layout-on-the-decision-system.md)).

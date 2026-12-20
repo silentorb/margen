@@ -99,8 +99,8 @@ pub struct RspForm {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspFloor {
 	pub claim: RspClaimOwner,
-	/// Atoms: the atom (claim index) this floor lies in; a room has one floor per atom.
-	pub atom: Option<usize>,
+	/// The atom (claim index) this floor lies in; a room has one floor per atom.
+	pub atom: usize,
 	pub region: RspRegion,
 }
 

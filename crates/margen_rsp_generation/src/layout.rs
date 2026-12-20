@@ -1,16 +1,16 @@
-//! Generating a placed world (`docs/rsp-flow.md`): graph subdivision through every level, then
-//! layout ([`resolve_layout`]) once.
+//! Generating a placed world (`docs/rsp-flow.md`): layout ([`resolve_layout`]) subdivides a design
+//! and places it.
 
 use margen_rsp::{RspGraph, RspNode, RspNodeId};
 use mythic_dice::Dice;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::distances::{RspDistanceConfig, RspPlacement};
-use crate::graph_subdivision::{subdivide_graph_fully, RspGraphHistory, RspGraphSubdivisionConfig};
+use crate::graph_subdivision::{RspGraphHistory, RspGraphSubdivisionConfig};
 use crate::layout_decisions::{resolve_layout, RspLayoutDecisions};
 use crate::separations::RspSeparation;
 
-/// Graph subdivision and layout.
+/// A subdivided and placed world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspLayout {
 	/// Every level. Only the final graph holds layout's added nodes, which no split made.
@@ -34,7 +34,7 @@ pub enum RspLayoutError {
 	Unresolved,
 }
 
-/// Subdivide `design` until every node is at level 0, then resolve the layout.
+/// Subdivide `design` until every node is at level 0, and place it ([`resolve_layout`]).
 pub fn generate_layout(
 	design: RspGraph,
 	dice: &mut Dice,
@@ -42,8 +42,7 @@ pub fn generate_layout(
 	subdivision: &RspGraphSubdivisionConfig,
 	distance: &RspDistanceConfig,
 ) -> Result<RspLayout, RspLayoutError> {
-	let history = subdivide_graph_fully(design, dice, loop_weight, subdivision);
-	let RspLayoutDecisions { history, separations, placement, .. } = resolve_layout(&history, distance)?;
+	let RspLayoutDecisions { history, separations, placement, .. } = resolve_layout(&design, dice, loop_weight, subdivision, distance)?;
 	Ok(RspLayout {
 		history,
 		separations,
@@ -171,19 +170,19 @@ mod tests {
 		}
 	}
 
-	/// Priority changes no node and no intended direction: only how far weak edges may bend,
-	/// which lets the layout shrink. Every edge straight: which edges turn depends on it too.
+	/// Letting weak edges bend further changes no node and no intended direction, and lets the
+	/// layout shrink. Every edge straight: which edges turn depends on it too.
 	#[test]
 	fn weak_priorities_shrink_the_layout() {
 		let straight = RspDistanceConfig { turns: false, ..RspDistanceConfig::default() };
 		let mut smaller = 0usize;
 		for seed in 0..10 {
-			let strict = layout_with(start_end_design(3), seed, 1.0, &straight);
+			let unbending = RspDistanceConfig { weak_angle_tolerance: straight.angle_tolerance, ..straight };
+			let strict = layout_with(start_end_design(3), seed, 0.6, &unbending);
 			let weak = layout_with(start_end_design(3), seed, 0.6, &straight);
 			let (a, b) = (strict.history.graphs.last().unwrap(), weak.history.graphs.last().unwrap());
 			assert!(a.nodes.keys().eq(b.nodes.keys()));
 			assert_eq!(a.constraints, b.constraints);
-			assert!(a.nodes.values().all(|n| n.priority == 1.0));
 			assert!(b.nodes.values().any(|n| n.priority < 1.0));
 			assert!(extent(&weak) <= extent(&strict) * (1.0 + 1e-9));
 			if extent(&weak) < extent(&strict) {

@@ -9,7 +9,7 @@ The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow
 | Crate | Role |
 |-------|------|
 | `margen_rsp` | Core model: nodes with levels, radian angles, constraints, graph, planar points, convex regions (hull, half-plane clip with optional per-edge tags, area, depth, disjointness) |
-| `margen_rsp_generation` | The flow's stages: design inputs, graph subdivision and layout (run in turn by `generate_layout`), absolute scale, atoms or claims and junctions, with their validators |
+| `margen_rsp_generation` | The flow's stages: design inputs, layout, which subdivides the design (`generate_layout`), absolute scale, atoms and junctions, with their validators |
 | `margen_rsp_realization` | Realization ([rsp-realization.md](rsp-realization.md)): roles and capabilities, junction cases, articulation pools and the top-down choice, the baseline articulations; room features, module pools and the baseline room; the scene description; and their validators |
 
 None of these crates depends on `margen_generation*`. Hosts consume results through `margen_ffi` / `include/margen.h`.
@@ -36,19 +36,19 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 ## C ABI
 
 Design input through ownership, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)). Every output is in metres:
-- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), graph subdivision, layout at gap 1 (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°; line-cut claims ignore the second and keep every edge straight and within `angle_tolerance`), and absolute scale (`gap` metres; `<= 0` picks the realization's default, 10 for atoms and 4 for claims), then ownership by `realization` (`MARGEN_RSP_REALIZATION_ATOMS`, the default, or `_CLAIMS`) and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs design input (`design` 0 = single node, 1 = start → end), layout at gap 1 (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°), absolute scale (`gap` metres, `<= 0` for the default of 10), atoms and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design nodes, levels, positions in metres). Nodes layout added where a connection [turns](#turns) have the split it crosses as their parent, or `UINT32_MAX` for the design's connection.
 - `margen_rsp_graph_node_priorities`: each node's priority, parallel to `margen_rsp_graph_nodes`.
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts. Only the last level holds added nodes.
-- `margen_rsp_graph_claims`: the world outline, then every claim (atoms: every atom) with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, `MARGEN_RSP_CLAIM_GAP` + split id, or with atoms `MARGEN_RSP_CLAIM_ROUTE` + connection index and `MARGEN_RSP_CLAIM_DESIGN`) and its points, as offsets and counts.
-- `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source (`MARGEN_RSP_SOURCE_SEPARATION`, `_WORLD` or with atoms `_ATOM`), realized final constraint (atoms: a route has two) and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
+- `margen_rsp_graph_claims`: the world outline, then every claim (one per atom) with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, `_GAP` + split id, `_ROUTE` + connection index, or `_DESIGN`) and its points, as offsets and counts.
+- `margen_rsp_graph_junctions`: every junction (`MargenRspJunction`: level, two owners with `MARGEN_RSP_OUTSIDE` beside the claim kinds, meeting-point ends, source (`MARGEN_RSP_SOURCE_WORLD` or `_ATOM`), realized final constraint (a route has two) and parent, `UINT32_MAX` when absent), then every meeting point (level, owner count, position).
 - `margen_rsp_graph_articulation`: the final level's forms (`MargenRspForm`: `MARGEN_RSP_FORM_WALL`, `_POST`, `_LINTEL`, `_COVER` or `_THRESHOLD`; owned by a junction or a corner; heights; footprint), floors (`MargenRspFloor`: claim and points) and openings (`MargenRspOpening`: junction, constraint, centre, width, height). Footprints and floors index one shared point array.
 - `margen_rsp_graph_scene`: the realized final level, a flat-shaded triangle mesh (margen XYZ, Z up, metres, counter-clockwise outward, floor tops at z = 0), its chunks (`MargenRspChunk`: owner `MARGEN_RSP_CHUNK_ROOM` + claim, or `MARGEN_RSP_CHUNK_FORM` + form index; surface `MARGEN_RSP_SURFACE_*`; index range) and the player spawn.
-- Free with `margen_rsp_graph_free`. Debug builds assert `validate_priorities`, `validate_placement`, `validate_atoms` or `validate_claims`, `validate_junctions`, `validate_articulation` and `validate_scene`; an articulation or realization error fails generation with its message, including sizes that don't fit the gap (`DoesNotFit`).
+- Free with `margen_rsp_graph_free`. Debug builds assert `validate_priorities`, `validate_placement`, `validate_clear_paths`, `validate_atoms`, `validate_junctions`, `validate_articulation` and `validate_scene`; an articulation or realization error fails generation with its message, including sizes that don't fit the gap (`DoesNotFit`).
 
 ## Graph subdivision
 
-Part of the [flow](rsp-flow.md), in `graph_subdivision.rs`. It zooms a design graph in, one level per pass, **without any geometry**. Every edge's angle is its *intended* direction: frozen when the edge is created and inherited unchanged.
+Part of the [flow](rsp-flow.md), in `graph_subdivision.rs`. It zooms a design graph in, one region at a time, **without any geometry**. [Layout](#layout) decides each split; this section is what a split is. Every edge's angle is its *intended* direction: frozen when the edge is created and inherited unchanged.
 
 **Design inputs:**
 - `single_node_design(level)`: one node, no edges.
@@ -57,54 +57,66 @@ Part of the [flow](rsp-flow.md), in `graph_subdivision.rs`. It zooms a design gr
 **Patterns:**
 - Binary children sit at `0` and `π` in the pattern frame.
 - Ternary children sit at `π/2 + k·2π/3`, joined in a loop (Closed) or with one side left out (Open).
-- Forms come from per-level pools (`allocate_split_forms`). At the start of each pass, parents are grouped by `level`; for a group of `N`, a pool of `N` forms is built from `loop_weight` ∈ `[0, 1]`: Ternary Closed gets `loop_weight`, Binary and Ternary Open `(1 − loop_weight) / 2` each. Slot counts use largest-remainder allocation (ties break Binary → TernaryOpen → TernaryClosed), then the pool is shuffled and assigned to the group's parents. The default `loop_weight` is **`2/3`** (`DEFAULT_LOOP_WEIGHT`).
+- Each level deals its forms from an evenly spread sequence (`FormSequence`, steps of the golden ratio from a random start), so the shares hold closely after any number of splits without knowing how many there will be: Ternary Closed gets `loop_weight` ∈ `[0, 1]`, Binary and Ternary Open `(1 − loop_weight) / 2` each. The default `loop_weight` is **`2/3`** (`DEFAULT_LOOP_WEIGHT`).
 
-**Each pass**, for every parent (reading only the previous graph, so splits don't depend on each other):
+**Each split** (`split_exits`) reads only its region's own exits:
 
-1. **Exits:** every edge of the parent, with the direction toward its neighbour. That is the edge's angle when the parent is the reference, and the opposite angle when it is the subject.
+1. **Exits:** every edge of the region (the parent), with the direction toward its neighbour. That is the edge's angle when the parent is the reference, and the opposite angle when it is the subject.
 2. **Orient** (`orient_pattern`):
    - Child directions repeat with period `P = 2π / n`, so exit directions are compared mod `P`.
    - The smallest arc holding them all is the complement of their largest gap. The first child's direction goes to that arc's centre, and every exit then lies within half the arc of some child.
    - `slack = P/2 − arc/2` is how far the pattern can turn before any exit changes child.
    - This is closed-form, with no trial and error. With no exits, the rotation is 0.
-3. **Jitter** (`jitter_rotation`): a uniform turn in `±min(orientation_jitter, slack / 2)`. The default is 15°. It never changes which child an exit goes to.
+3. **Turn,** within `±min(orientation_jitter, slack / 2)` (15° by default), so it never changes which child an exit goes to:
+   - **Line up** (`aim_rotation`): when the region at the other end of a connection has split already, where the connection passes it is known (its **place**, `crossing_place`: −1 to 1 across the side, 0 in the middle). The pattern turns towards passing the strongest such connection at the same place, so that it can run straighter.
+   - Otherwise **jitter** (`jitter_rotation`): a uniform random turn.
 4. **Assign** (`assign_exits`): each exit goes to the child whose direction is angularly closest. Ties go to the lowest index.
 5. **Open drop** (`open_drop`, Ternary Open only):
    - The child holding the most exits is the hub.
    - The side between the other two children is left out, so routes through the parent pass the hub.
 6. **Sibling edges:** child `j` relative to child `i` takes the direction from `i`'s pattern position to `j`'s.
-7. **Rebuild:** children get level `level − 1`, `parent` and a priority: a child that carries one of the parent's exits keeps the parent's priority, the others get `off_route_priority` × the parent's (default 0.6; with no exits, the first child keeps it). Inherited edges keep their index and their exact angle, and move to the assigned children. Sibling edges are appended.
+7. **Children:** they get level `level − 1`, `parent` and a priority: a child that carries one of the parent's exits keeps the parent's priority, the others get `off_route_priority` × the parent's (default 0.6; with no exits, the first child keeps it). Inherited edges keep their index and their exact angle, and move to the assigned children. Sibling edges are appended.
 
-`subdivide_graph_pass` takes the first new id from the history (`RspGraphHistory::next_id`), so an id is never reused. `subdivide_graph_fully` repeats passes until every node is at level 0, and hosts use `generate_layout`, which then resolves the layout. The history (`RspGraphHistory`) holds one graph per pass with the design first, and each pass's splits by parent. Each split records its form, its rotation after jitter, its children in the pattern's order (with their directions from `child_directions`), and where each exit went.
+The history (`RspGraphHistory`) holds one graph per level with the design first, and each level's splits by parent, whatever order they were decided in. Each split records its form, its rotation, its children in the pattern's order (with their directions from `child_directions`), and where each exit went. Ids are never reused.
 
-**Edge ancestry:** every inherited edge keeps its index and sibling edges are appended after it. Edge `i` of one pass therefore descends from edge `i` of the pass before.
+**Edge ancestry:** every inherited edge keeps its index and sibling edges are appended after it. Edge `i` of one level therefore descends from edge `i` of the level above.
 
 **Drift measure:** `inherited_direction_drift` is the largest change of an inherited edge's angle from one pass to the next. Graph subdivision has zero drift by construction (tested). The previous flow's cell subdivision reached about 90° over seeds 0–19 at depth 3: an edge's direction could turn a quarter circle while detail was added.
 
 **Randomness:**
 - the bounded orientation jitter, which never changes structure;
-- the per-level form-pool shuffle (deterministic proportions, random arrangement; choosing forms by context is a later step, as [randomness.md](randomness.md) asks);
+- where each level's form sequence starts (its proportions are fixed; choosing forms by context is a later step, as [randomness.md](randomness.md) asks);
 - breaking ties between hubs in an open drop.
 
 ## Layout
 
-Part of the [flow](rsp-flow.md), in `layout_decisions.rs` (`resolve_layout`). Layout turns the subdivided graph into positions in relative units, the first geometry in the flow. It runs on the [resolution system](resolution.md), and RSP's other layout stages are merging into it one at a time ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). So far it holds what used to be two stages, separations and distance resolution.
+Part of the [flow](rsp-flow.md), in `layout_decisions.rs` (`resolve_layout`; `generate_layout` returns just the history, separations and placement). Layout turns a design into a subdivided graph with positions in relative units. It runs on the [resolution system](resolution.md), and RSP's layout stages are merging into it one at a time ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). So far it holds what used to be three: graph subdivision, separations and distance resolution.
+
+**A region is put together like a jigsaw puzzle.** Its qualities are separate, relative facts that arrive in any order, and distances come last:
+
+| Aspect of a region | Decided by | What it says |
+|---|---|---|
+| Its **exits** | the split that made each connection | A connection leaves in this direction |
+| A **place** on its side | whichever of the two regions splits first | Where along the side a connection passes |
+| Its **contents** | its split | Its children, the sides between them, and which child carries each exit |
+| Its **distances** | its spacing | How far apart its children sit, which connections turn, and that every exit's way out is clear |
+
+No decision states a largest distance: every fact is a direction, a place or a minimum. So a region can always be completed, whatever is already known about it, by sitting further out.
 
 | Resolution system | Here |
 |---|---|
-| Requirements given (all essential) | the design (its two nodes along their edge); every split (its children in its pattern, turned to its rotation); every final edge's direction within its tolerance |
-| Added on entering | the separations of each split, and of the design, refining it |
-| Unknowns | the spacing of each split, and of the design when it has two nodes |
-| Prerequisites | the spacings of the split's own children |
-| Solver | `compaction`: the [bounds below](#spacings), and which edges [turn](#turns) (`compact_with_turns`) |
-| Knowns added by a decision | the spacing, what bound it, and where it puts the subtree's leaves around the anchor; for each edge that turns, its two added nodes, which are leaves of that subtree from then on |
+| Requirements given | the design: its nodes (as regions), its connections, and the separation between two nodes |
+| Unknown **split** | what a region is made of. Solver `pattern-split` ([graph subdivision](#graph-subdivision)) |
+| Unknown **spacing** | how far apart a region's children sit. Solver `compaction`: the [bounds](#spacings), [clear paths](#clear-paths), and which edges [turn](#turns) |
+| Knowns added by a split | the children as regions, their separations and edges, which child carries each exit, and each crossing's place for the region at its other end |
+| Knowns added by a spacing | the spacing, what bound it, and where it puts the leaves and paths inside around the anchor; for each edge that turns, its two added nodes |
 
-- **Order:** every spacing waits for the ones under it and lends them its priority, so the order is always bottom-up. Priority decides nothing here until other kinds of unknown join.
-- **Output** (`RspLayoutDecisions`): the history with the added nodes in its final graph, the separations (the design's, then each split's in pass order, which line-cut claims index into), the placement, and the resolution itself. `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
+- **Order:** regions split in priority order, whatever their level: a strong region may be split to the bottom while a weak one hasn't started. A spacing waits for its region's whole contents but lends them no priority (`lends: false`), so distances never decide what is split first. Distances are decided as soon as they can be, not in a phase of their own.
+- **Output** (`RspLayoutDecisions`): the history with the added nodes in its final graph, the separations (the design's, then each split's by level), the placement, and the resolution itself. `layout_decisions_markdown` writes its log; the tests write one to `target/rsp-layout/`.
 - **Errors** (`RspLayoutError`): a design layout can't place, or an invalid config.
-- **Randomness:** none.
+- **Randomness:** graph subdivision's.
 
-A test keeps the plain bottom-up loop the decisions replaced, over separations derived beforehand, and checks that both outputs match exactly when no edge may turn.
+A test keeps compaction as a plain bottom-up loop, over separations derived beforehand, and checks that the spacings match it exactly when no edge may turn.
 
 <a id="separation-constraints"></a>
 
@@ -135,7 +147,7 @@ The secondary constraints that keep nodes apart (`separations.rs`). They follow 
 
 How `compaction` decides distances (`distances.rs`).
 
-**The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. It is solved by **hierarchical compaction**: closed-form bounds, with no trial and error and no iteration.
+**The forces rule:** connected nodes sit as close as they can be, and stretch only as far as the constraints require. It is solved by **hierarchical compaction**: closed-form bounds, then a step up from them where a path isn't clear ([below](#clear-paths)).
 
 **Steps:**
 1. **Crossing edges** (`crossing_edges`): every final edge parts at exactly one split, its endpoints' lowest common ancestor, or at the design level. That is the only place its length and direction are decided.
@@ -152,15 +164,16 @@ How `compaction` decides distances (`distances.rs`).
 - The edge denominators are positive, because D is parallel to t̂ (the edge and its separation share the angle exactly), so `T·a∥ > |a⊥|`.
 - Other configurations return `InvalidConfig`.
 
-**What "as close as possible" means here:** each split's spacing is minimal (tested: shrinking any one spacing by 1% breaks a constraint). Children sit only at their pattern directions, so the result is the closest layout *per pattern*, not a global optimum. Coarse directions are exact. A global convex solve (squared edge lengths under the same linear constraints) remains a possible refinement.
+**What "as close as possible" means here:** each split's spacing is minimal (tested for straight edges: shrinking any one spacing by 1% breaks a constraint). Children sit only at their pattern directions, so the result is the closest layout *per pattern*, not a global optimum. Coarse directions are exact. A global convex solve (squared edge lengths under the same linear constraints) remains a possible refinement.
 
 **Config** (`RspDistanceConfig`, relative units):
 - `gap = 1`;
 - `angle_tolerance = 20°`: the tolerance of a priority-1 edge;
-- `weak_angle_tolerance = 60°`: the tolerance of a priority-0 edge. An edge's priority is the lower of its endpoints' (`edge_priority`), and its tolerance widens linearly between the two (`edge_tolerance`). `without_bending` gives every edge `angle_tolerance` and no turns; line-cut claims need it.
-- `turns = true`: whether edges may [turn](#turns). Off gives the layout from before turns exactly.
+- `weak_angle_tolerance = 60°`: the tolerance of a priority-0 edge. An edge's priority is the lower of its endpoints' (`edge_priority`), and its tolerance widens linearly between the two (`edge_tolerance`).
+- `turns = true`: whether edges may [turn](#turns). Off, edges run straight and nothing keeps paths clear, so doors may not fit: only for comparing layouts, and for the requirements prototype, which has no doors to fit here.
+- `door = 0.32`: the width of a door as a share of the gap, up to `MAX_DOOR` (0.44). It sets how much space [clear paths](#clear-paths) need.
 
-**Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within its own tolerance).
+**Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within its own tolerance). `validate_clear_paths` verifies the [clear paths](#clear-paths).
 
 **What bound it:** each spacing comes with its `RspBinding` (the spacing, the kind of bound, and the two leaves of the binding bound). The decision log shows it.
 
@@ -172,12 +185,29 @@ Keeping a direction can stretch a layout badly: when an edge's endpoints sit far
 
 - **Path:** it leaves its reference in its intended direction until one gap beyond everything on that side (the first added node), crosses over, and arrives at its subject the same way (the second). Only the middle leg runs in another direction.
 - **Regular nodes:** an added node has level 0 and the edge's priority, and its parent is the split the edge crosses. Rooms, walls and doors treat it like any other. In the final graph the edge becomes three: the first keeps its index, and the other two are appended.
-- **Separated like its side:** the split's separations cover each added node as part of the side it sits on, and so do those of every split above. An edge's own two added nodes are exempt from each other. They are already a gap apart sideways, so an edge turns only if its endpoints sit at least that far sideways of each other.
-- **Choice:** at most three edges part at a split, so there are at most eight choices of which ones turn. Each choice's spacing has a closed form. Layout takes the smallest, and the fewest turns among equals.
-- **Clearance:** a choice counts only if every leg stays half a gap from each node it doesn't join, and the added nodes of different edges stay a gap apart. If no choice does, every edge runs straight, as without turns ([fallbacks.md](fallbacks.md)).
+- **Separated like its side:** the split's separations cover each added node as part of the side it sits on, and so do those of every split above. An edge's own two added nodes are exempt from each other, and are kept a gap apart as they are.
+- **Choice:** few edges part at a split, so every choice of which ones turn is compared, each at the smallest spacing where its paths are [clear](#clear-paths). Layout takes the smallest, and the fewest turns among equals.
 - **Bounded:** an edge turns at most once, so layout adds at most two nodes per edge.
 
-The clearance is decided within each split. Across a whole layout it is measured, not guaranteed: `whole_layouts_stay_clear` finds no crossing connections, and no node within half a gap of a connection it doesn't belong to.
+<a id="clear-paths"></a>
+
+### Clear paths
+
+Every connection needs doors, so layout keeps the space for them (`clearance.rs`, `passages.rs`). When a region's distances are decided, its children's nodes and paths are in place, and so are its exits and their directions. The spacing grows until:
+- every path that crosses between the children, and every **way out** (an exit's straight line away from the region), keeps half a gap from each node it doesn't join;
+- none of them cross each other or a path inside a child;
+- two of them leaving one node do so at a wide enough angle for both doors (47° at the default door, always under 60°);
+- added nodes stay a gap apart.
+
+**Why a spacing always exists:**
+- An exit leaves from the child facing closest to its direction, so moving the children apart moves the others behind it or to its side, never in front.
+- Exits of one region are intended at least 60° apart, and at least 90° from the edges between its children, so they spread apart.
+- A straight edge approaches its intended direction as its ends move apart.
+- The argument is informal for edges that turn when several turn at one split. If such a choice never clears, it isn't used; with every edge straight, one always does.
+
+**Where the numbers come from** (`RspDoorFit`): a door is real when both its ends are nearer to its own two atoms than to any other. That fixes how far apart the atoms along a path may be, where the first one sits, and the smallest angle between two paths at a node, all from the door's width as a share of the gap. `MAX_DOOR` is the widest door this works for. At a 3.2 m door the gap must be at least 7.3 m.
+
+**Check:** `validate_clear_paths`, independently, over the whole layout. `every_setting_keeps_paths_clear` runs it over wide ranges of every setting.
 
 <a id="priority-and-yield"></a>
 
@@ -196,57 +226,49 @@ Part of the [flow](rsp-flow.md): set in graph subdivision, used by layout, from 
 
 **Check:** `validate_priorities` independently verifies that every priority lies in `[0, 1]` and never exceeds the parent's, that no id names two nodes, that each split has one child per direction of its pattern, and that the final graph is connected.
 
-**Measured** (`report_density`; atoms at a 10 m gap, 50 seeds × both designs; area per room and unowned space are medians, rooms and added nodes are means):
+**Measured** (`report_density`; a 10 m gap, 50 seeds × both designs; area per room and unowned space are medians, rooms and added nodes are means). It describes the worlds and sets nothing:
 
-| Depth | Off-route priority | Turns | m² per room | Unowned space | Rooms | Added nodes | Longest connection | Worst bend | Failed maps |
-|---|---|---|---|---|---|---|---|---|---|
-| 3 | 1 | no | 419 | 59% | 30.5 | – | 76 m | 20° | 0 of 100 |
-| 3 | 0.6 | no | 248 | 42% | 30.5 | – | 60 m | 36° | 0 of 100 |
-| 3 | 1 | yes | 334 | 48% | 30.5 | 3.0 | 61 m | 20° | 0 of 100 |
-| 3 | **0.6** | **yes** | 245 | 37% | 30.5 | 1.5 | 35 m | 36° | 0 of 100 |
-| 4 | 1 | no | 1 188 | 82% | 86 | – | 239 m | 20° | 0 of 100 |
-| 4 | 0.6 | no | 497 | 67% | 86 | – | 159 m | 46° | 0 of 100 |
-| 4 | 1 | yes | 589 | 66% | 86 | 11.6 | 152 m | 20° | 0 of 100 |
-| 4 | **0.6** | **yes** | 400 | 57% | 86 | 6.0 | 77 m | 46° | 0 of 100 |
-| 5 | 1 | no | 3 473 | 93% | 243 | – | 738 m | 20° | 0 of 100 |
-| 5 | 0.6 | no | 1 080 | 83% | 243 | – | 440 m | 51° | 0 of 100 |
-| 5 | 1 | yes | 1 010 | 78% | 243 | 37.2 | 348 m | 20° | 0 of 100 |
-| 5 | **0.6** | **yes** | 632 | 71% | 243 | 19.0 | 167 m | 51° | 0 of 100 |
+| Depth | Off-route priority | m² per room | Unowned space | Rooms | Added nodes | Longest connection | Worst bend |
+|---|---|---|---|---|---|---|---|
+| 3 | 1 | 317 | 54% | 34.8 | 2.7 | 50 m | 20° |
+| 3 | **0.6** | 248 | 50% | 34.8 | 0.6 | 35 m | 36° |
+| 4 | 1 | 543 | 71% | 96.7 | 12.1 | 129 m | 20° |
+| 4 | **0.6** | 399 | 65% | 96.7 | 5.5 | 73 m | 46° |
+| 5 | 1 | 927 | 81% | 271.8 | 39.2 | 354 m | 20° |
+| 5 | **0.6** | 616 | 77% | 271.8 | 17.6 | 166 m | 51° |
 
-Bold is the default. Rooms, and area per room, count only the rooms subdivision made. Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design). A failed map is one where atoms find no door-wide route for a connection (`NoPassage`). None do on the sweeps, which accept no failures, but nothing guarantees it until passages are built by construction ([task 0010](../tasks/0010-rsp-passages-by-construction.md)).
-
-**Line-cut claims** keep every edge strict and straight (`without_bending`): bent edges can leave connected rooms whose claims don't touch, and added nodes would get no claim.
+Bold is the default. Rooms, and area per room, count only the rooms subdivision made. Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design).
 
 **Randomness:** none.
 
 ## Absolute scale
 
-Part of the [flow](rsp-flow.md), in `scale.rs`: **the one place relative becomes metres**. Graph subdivision and layout care about directions and order, not size, and run at gap 1. `apply_absolute_scale(placement, gap)` multiplies every position, split spacing and the design spacing by the designed gap in metres (the C ABI's `gap`, default 4).
+Part of the [flow](rsp-flow.md), in `scale.rs`: **the one place relative becomes metres**. Graph subdivision and layout care about directions and order, not size, and run at gap 1. `apply_absolute_scale(placement, gap)` multiplies every position, split spacing and the design spacing by the designed gap in metres (the C ABI's `gap`, default 10).
 
-- **Linear:** layout is linear in the gap, so scaling the gap-1 placement equals resolving at that gap (tested, as is that claims commute with the scale).
+- **Linear:** layout is linear in the gap, so scaling the gap-1 placement equals resolving at that gap (tested).
 - **The placement carries its gap** (`RspPlacement::gap`): 1 from layout, metres after absolute scale. Claims, articulation and the scene read it from there; no later stage takes a gap or a scale parameter.
 - **After absolute scale, everything is metres:** claims, junctions, articulation sizes, the scene, and the C ABI's outputs. Fixed-size elements (prefabs, headroom, stairs) can be written in metres.
-- **Sizes must fit the gap:** articulation starts with `RspArticulationConfig::check_fit`. Every size is positive, the opening is lower than the ceiling, and the wall band is thinner than the gap, so every node keeps clear floor. A violation is a reported failure (`DoesNotFit`, naming the size). The property sweep proves the default proportions (walls a fifth of the gap); other proportions that pass the check may still fail at a specific junction, and that is reported too.
+- **Sizes must fit the gap:** before layout, `RspAtomConfig::door_share` checks that the door fits ([clear paths](#clear-paths)) and gives layout its share of the gap (`RspAtomsError::DoesNotFit`). Articulation starts with `RspArticulationConfig::check_fit`. Every size is positive, the opening is lower than the ceiling, and the wall band is thinner than the gap, so every node keeps clear floor. A violation is a reported failure (`DoesNotFit`, naming the size). The property sweep covers the default proportions; other proportions that pass the check may still fail at a specific junction, and that is reported too.
 
 **Randomness:** none.
 
 ## Atoms
 
-Ownership's default, in `atoms.rs`: **the world divided into small convex atoms grown from the hierarchy**, every atom owned by exactly one owner ([rsp-realization.md](rsp-realization.md#ownership), [round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-brainstorm.md)). Rooms are concave clusters of convex atoms, with organic, low-resolution outlines like hex clusters but no grid. Line-cut claims ([next section](#claims)) stay selectable.
+Ownership, in `atoms.rs`: **the world divided into small convex atoms grown from the hierarchy**, every atom owned by exactly one owner ([rsp-realization.md](rsp-realization.md#ownership), [round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-brainstorm.md)). Rooms are concave clusters of convex atoms, with organic, low-resolution outlines like hex clusters but no grid.
 
 **Steps** (`derive_atoms(history, placement, config, dice)`; `RspAtomConfig`, metres):
-1. **World:** `world_outline`, as for claims.
-2. **Room rings:** each final node seeds a ring of atoms around its point: 5 for dead ends (so they end in larger rooms), 3 for two or three connections, 4 otherwise. One atom faces the room's first connection, so close connected rooms share a wide wall; a room without connections turns at random.
-3. **Fill:** Poisson-disk sampling (Bridson) outward from the rooms. The spacing at a spot is 6 m near rooms and 35 % larger per level the spot's owner sits above the rooms' parents, so space owned high up has coarser atoms.
-4. **Relaxation:** two Lloyd rounds, enough to remove sharp corners without evening the atoms into a grid. Cells are Voronoi cells clipped to the world, each edge tagged with the neighbour it separates (`RspEdgeSource::Atom(wall)`) or the world edge it lies on, so junctions are found from provenance.
-5. **Passages,** one per final connection (`RspPassage`): the widest wall the two rooms' clusters share, if at least the door span (3.2 m: a 2.4 m opening plus wall); otherwise a **route**, the cheapest chain of unowned atoms from one cluster to the other that crosses only door-wide walls and stays near the straight line (`RspClaimOwner::Route { connection }`). No route is a reported failure (`NoPassage`).
+1. **World** (`world_outline`): the convex hull of every room's point, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. One node, two nodes or collinear nodes still give a proper region.
+2. **Passages** (`plan_passages`), one per final connection, before anything random. Atoms are placed along the path, evenly, with a **door** 3.2 m wide (a 2.4 m opening plus wall) between each neighbouring pair. The first and last belong to the two rooms; any between are the connection's **route** (`RspClaimOwner::Route { connection }`). Close rooms have none and share one door. [Clear paths](#clear-paths) guarantee that no passage cuts another's door.
+3. **Rooms:** a room has an atom facing each of its connections, from step 2. More are added in the widest directions between them, up to 5 for dead ends (so they end in larger rooms), 3 for two or three connections, and 4 otherwise. One that would cut a passing path's door is left out. All of a room's atoms sit at one distance from its point, and nothing else may come within half a gap of it, so they meet there and the room is always one piece.
+4. **Fill:** Poisson-disk sampling (Bridson) outward from those. The spacing at a spot is 6 m near rooms and 35 % larger per level the spot's owner sits above the rooms' parents, so space owned high up has coarser atoms. A spot that would cut a door or crowd a room's point isn't used.
+5. **Relaxation:** two Lloyd rounds, enough to remove sharp corners without evening the atoms into a grid. Only the fill moves, and an atom stays put if its move would cut a door or crowd a room's point. Cells are Voronoi cells clipped to the world, each edge tagged with the neighbour it separates (`RspEdgeSource::Atom(wall)`) or the world edge it lies on, so junctions are found from provenance.
 6. **Owned space:** every other atom belongs to the lowest common ancestor of the two nearest rooms, the split whose spacing stretched it open (`RspClaimOwner::Gap { split }`), or to the design between design nodes (`RspClaimOwner::Design`). It is mass until the room and connection kinds stage.
 
 **Shared pieces:** `atom_cell(world, sites, i)` (one site's Voronoi cell, edges tagged) and `atom_walls(cells, sites)` (the walls between them, retagging each cell's edges with wall indices) are the cell and wall steps of `derive_atoms`, public so other layouts that decide atoms their own way write the same model. The [requirements prototype](requirements-prototype.md) uses them.
 
-**Model:** the claims shape, `RspClaims`, with one `RspClaim` per atom (index = atom) and `atoms: Some(RspAtomLayout { sites, edges, passages, door_span })`; `RspAtomEdge { atoms, origin, direction }` is the wall between two atoms, on their bisector. **Levels:** every level's tiling is the same atoms with owners mapped up the hierarchy (`level_tiling`, `LevelOwners`): a room's atoms belong to its ancestor on that level; owned space and routes are their own owners once their split has happened, and part of the split's ancestor before.
+<a id="claims"></a>**Model:** `RspClaims { world, claims, atoms }`, with one `RspClaim { owner, region, sources }` per atom (index = atom; `sources[i]` is the wall or world edge from point `i` to `i + 1`) and `atoms: RspAtomLayout { sites, edges, passages, door_span }`. A **claim** is who owns a convex region: ownership and topology, not final shape. It covers the whole vertical column over its region; heights will make that extent explicit. `RspAtomEdge { atoms, origin, direction }` is the wall between two atoms, on their bisector. **Levels:** every level's tiling is the same atoms with owners mapped up the hierarchy (`level_tiling`, `LevelOwners`): a room's atoms belong to its ancestor on that level; owned space and routes are their own owners once their split has happened, and part of the split's ancestor before.
 
-**Check:** `validate_atoms` verifies that atoms are convex, every wall appears on both its atoms with the same length, and the areas add up to the world (together: a tiling); every room's atoms form one piece; owners fit the hierarchy; every passage's doors are door-wide and join its rooms, through its route when it has one.
+**Check:** `validate_atoms` verifies that atoms are convex, every wall appears on both its atoms with the same length, and the areas add up to the world (together: a tiling); every room's atoms form one piece; owners fit the hierarchy; every passage's doors are door-wide and join its rooms, through its route when it has one. `every_setting_keeps_every_door` runs it over wide ranges of atom sizes, gaps and door widths.
 
 **Downstream:** junctions skip walls between atoms of one owner, mark the passages' doors as connections (two for a route), and validate coverage per atom. Articulation gives walls inside a room no inset, keeps every rim piece inside its atom (a corner's piece is the floor vertex's outward wedge), and opens each door at its middle. A room has one floor and one room feature per atom.
 
@@ -254,70 +276,40 @@ Ownership's default, in `atoms.rs`: **the world divided into small convex atoms 
 
 | | Depth 3 | Depth 4 | Depth 5 |
 |---|---|---|---|
-| Atoms per map (median) | 192 | 1 346 | 11 112 |
-| Rooms / routes / owned space (area) | 32 % / 7 % / 61 % | 12 % / 6 % / 83 % | 4 % / 3 % / 93 % |
-| Neighbours per atom (p10 / median / p90) | 4 / 6 / 7 | 5 / 6 / 7 | 5 / 6 / 7 |
-| Atom corners under 60° / under 90° | 0.25 % / 8.2 % | 0.09 % / 5.2 % | 0.03 % / 4.0 % |
-| Atoms over 2:1 | 0.12 % | 0.09 % | 0.02 % |
-| Connections through a shared wall / a route | 1 784 / 216 | 5 060 / 715 | 14 341 / 2 134 |
-| Route length in atoms (median / p90 / max) | 4 / 7 / 9 | 4 / 19 / 33 | 5 / 24 / 105 |
+| Atoms per map (median) | 133 | 484 | 2 169 |
+| Rooms / routes / owned space (area) | 41 % / 6 % / 53 % | 27 % / 5 % / 68 % | 18 % / 4 % / 78 % |
+| Neighbours per atom (p10 / median / p90) | 3 / 5 / 7 | 4 / 5 / 7 | 4 / 6 / 7 |
+| Atom corners under 60° / under 90° | 3.0 % / 21 % | 2.1 % / 16 % | 1.5 % / 12 % |
+| Atoms over 2:1 | 15 % | 15 % | 12 % |
+| Connections through a shared wall / a route | 1 861 / 416 | 5 481 / 1 322 | 15 267 / 3 788 |
+| Route length in atoms (median / p90 / max) | 1 / 3 / 6 | 1 / 4 / 16 | 1 / 5 / 33 |
 
-The articulation sweep (seeds 0–49, both designs, depths 0–5) passes every validator; every opening is the full 2.4 m (line-cut claims narrow some to 0.8 m). Owned space grows with depth, because deep layouts stretch the most: it is solid until the room and connection kinds stage fills it, and the gap is the lever on how much there is.
+Atoms are less even than when every one was free to move: atoms along a path are thin slabs, and a room's atoms are wedges meeting at its point. Every door is at least 3.2 m wide, so every opening is the full 2.4 m. Owned space grows with depth: it is solid until the room and connection kinds stage fills it.
 
-**Randomness:** bounded: ring turns for rooms without connections, and the fill, from the generation dice after subdivision.
-
-## Claims
-
-Ownership's alternative to [atoms](#atoms) (`MARGEN_RSP_REALIZATION_CLAIMS`), in `claims.rs`: **who owns which space**. It is the first step of [rsp-realization.md](rsp-realization.md#ownership). Claims are ownership and topology, not final shape. It is derived entirely from the stages before it, in metres, so it makes no decisions and uses no randomness.
-
-**Steps:**
-1. **World** (`world_outline`): the convex hull of every leaf, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. Every leaf lies at least `gap / 2` inside the world, and one node, two nodes or collinear nodes still give a proper region.
-2. **Lines** (`separation_lines`): every separation becomes a line with the separation's angle as its normal, placed midway between the reference subtree's farthest leaf and the subject subtree's nearest one. Layout keeps at least `gap` between them, so every leaf is at least `gap / 2` from each line it is separated by.
-   - **Concurrent snap:** when a ternary split's three lines miss a common point by less than `gap / 10 000`, the third is moved through the crossing of the other two. Otherwise the gap between them would be a sliver whose corners can't be told apart from rounding, so junctions couldn't weld them reliably. Every kept gap now misses by at least that much, and concurrent lines meet in exactly one point.
-3. **Claims** (`derive_claims`), top-down:
-   - The design claims are the world, cut by the design line when there are two design nodes.
-   - Each split's children get their parent's claim, cut down to their own side of each line to a sibling.
-   - Cutting a convex region by a line keeps it convex, so every node of every level owns a convex claim.
-   - Every edge remembers its **source**, the line that cut it: a separation line or a world edge (`clip_half_plane_tagged`). Junctions are built from that provenance.
-4. **Gap claims:** a ternary split's three lines need not meet at one point. When they don't, they leave a triangle where every child is on the losing side of one line, around a cycle. That triangle becomes the split's gap claim, so everything inside the world is owned. What a gap becomes (mass, a courtyard, a column) is for later stages. Binary splits never leave gaps.
-
-**Model:** `RspClaims { world, lines, claims }`, with `RspClaim { owner: Node(id) | Gap { split }, region, sources }` (`sources[i]`: `Separation(line)` or `World(edge)` for the edge from point `i` to `i + 1`). `RspRegion` is a convex counter-clockwise point list, named a region rather than a polygon so the concept doesn't assume 2D. A claim covers the whole vertical column over its region; heights will make that extent explicit.
-
-**Check:** `validate_claims` verifies, without using the lines:
-- the world and every claim are convex and counter-clockwise;
-- every claim edge lies on its source line;
-- every leaf under a node lies at least `gap / 2` inside the node's claim (less the concurrent snap);
-- each split's children and gap (and the design claims in the world) lie inside their parent, don't overlap, and their areas add up to the parent's.
-
-**Gap sizes** (seeds 0–49, both designs, depths 0–5): 5 496 gap claims over 16 350 ternary splits (4 more were snapped concurrent). Area / gap²: median 0.003, p90 0.05, max 12. Most are slivers where the three lines nearly meet, so later stages must handle very small gaps sensibly.
-
-**Randomness:** none.
+**Randomness:** bounded: how rooms without connections are turned, and the fill, from the generation dice after subdivision.
 
 ## Junctions
 
 After ownership, in `junctions.rs`: **where owners meet**. It is the topology half of [rsp-realization.md](rsp-realization.md#junctions) build step 2. It is derived from the stages before it, so it makes no decisions and uses no randomness. How junctions are realized is the next section, [Articulation (baseline)](#articulation-baseline).
 
 **Model:** `RspJunctions { junctions, points }`.
-- A **tiling** per level (`level_tiling`): that level's node claims plus the gaps of splits made before it. Together they cover the world exactly.
-- An `RspJunction` is a straight piece of boundary where two owners of a tiling meet: two claims, or a claim and the `Outside`. It has its `level`, `owners` (the first on its left), the `source` line it lies on, its two `ends` (meeting points), its `connection` and its `parent`. Two convex claims touch along at most one segment, so each touching pair has exactly one junction per level.
+- A **tiling** per level (`level_tiling`): the atoms, each under its owner on that level. Together they cover the world exactly.
+- An `RspJunction` is a straight piece of boundary where two owners of a tiling meet: two atoms of different owners, or an atom and the `Outside`. It has its `level`, `owners` (the first on its left), the `source` it lies on (an atom wall or a world edge), its two `ends` (meeting points), its `connection` and its `parent`. Two convex atoms touch along at most one segment.
 - An `RspMeetingPoint` is where junctions end: a corner where three or more owners meet (counting the outside), or a bend of the world outline (two owners). Claims, junctions and meeting points form a cell complex of the world: faces, edges and vertices.
-- **Connection:** on the final level, the junction between two graph-connected nodes records the constraint it realizes. That is where an opening will go. Junctions without one are plain adjacency (future walls, mass faces).
-- **Parent:** a junction on a line that already existed one level up lies inside a coarser junction on that line, between the coarser owners. The coarse interface is split into the pieces the children actually share. Junctions on a split's own new lines have no parent.
+- **Connection:** on the final level, the junctions on a passage's doors record the constraint they realize: one where two rooms share the door, two for a route. That is where an opening will go. Junctions without one are plain adjacency (future walls, mass faces).
+- **Parent:** a junction whose atoms already had different owners one level up has that level's junction on the same wall as its parent. Others have none.
 
 **Steps** (`derive_junctions`), per level:
-1. Group the tiling's claim edges by source line, as intervals along the line, split by which side they face. The outside faces every world edge.
-2. Overlap the two sides along each line. Each overlap is a junction. Matching is by provenance, never by comparing geometry.
-3. Weld junction ends into meeting points. This is the only tolerance (a billionth of the world's size), made safe by the concurrent snap in claims.
+1. Group the atoms' edges by source, as intervals along it, split by which side they face. The outside faces every world edge.
+2. Overlap the two sides along each source. Each overlap between two owners is a junction. Matching is by provenance, never by comparing geometry.
+3. Weld junction ends into meeting points. This is the only tolerance (a billionth of the world's size).
 4. Then mark connections on the final level, and find parents one level up.
 
 **Check:** `validate_junctions` verifies, at every level:
 - each junction joins two different owners, and its ends lie on both owners' boundaries;
 - each owner's junctions cover its boundary exactly, and the outside's cover the world outline;
-- **Euler's formula:** `points − junctions + claims = 1`, so the topology is exactly a subdivided disc;
-- every final constraint is realized by exactly one junction, between its two nodes;
-- a junction has a parent exactly when its line existed one level up, and the parent joins the coarser owners on the same line.
-
-**Measurements** (seeds 0–49, both designs, depths 0–5; final levels): 136 138 junctions. 5.5 % are shorter than `gap / 20`, and the shortest is about `2·10⁻⁵ gap`; these come from gap slivers. The shortest connection is 0.46 gap. An earlier probe (100 seeds at each depth from 2 to 5, 63 800 edges) found every connected pair sharing a boundary of at least 0.53 gap: no connection needs a detour through a third claim. How to realize very short junctions is a baseline design question.
+- every final constraint is realized by the junctions on its passage's doors;
+- a junction has a parent exactly when its atoms had different owners one level up, and the parent joins those owners on the same wall.
 
 **Randomness:** none.
 
@@ -326,16 +318,16 @@ After ownership, in `junctions.rs`: **where owners meet**. It is the topology ha
 In `margen_rsp_realization`, after junctions: **what happens where owners meet**. It builds the mechanism designed in [rsp-realization.md](rsp-realization.md#articulation), with baseline articulations only.
 
 **Steps** (`articulate`):
-1. **Declare** (`declare_baseline`): before the room and connection kinds stage, node claims present space, gap claims (poché) mass, and the outside outside. Every side accepts any wall thickness (`RspAccept::Any`) and supports only the baseline.
+1. **Declare** (`declare_baseline`): before the room and connection kinds stage, rooms and routes present space, owned space (poché) mass, and the outside outside. Every side accepts any wall thickness (`RspAccept::Any`) and supports only the baseline.
 2. **Choose, top-down** (`choose_articulations`), for every junction of every level:
    - its case (`junction_case`) from the two roles and whether that level's graph joins them;
-   - its owner from provenance: the split whose line it lies on, or the root for design lines and world edges;
+   - its owner from provenance: the split that parts its two owners, or the root for the design and world edges;
    - its articulation by consensus from the pool (`choose`), inheriting its parent's choice while that is still a candidate.
 3. **Bands:** each realizing final junction resolves its band thickness from the sides' capabilities (`baseline_band`). With no common value, the band takes the thickest side's value and becomes a cover form.
 4. **Floors:** each space claim is inset to its bands' faces. That floor region is the claim's contract. The strip between claim and floor is its **rim**.
 5. **Wall bodies** take the rim along their junction, as far as the floor reaches on every space side, so walls end at the feet of the floor corners. A side that isn't space builds nothing: space–mass and space–outside walls reach only into the space. A wall with no length left is absorbed by its corners; a connection whose wall has none is a reported failure (`NoRoomForOpening`).
-6. **Corners:** the rest of every rim goes to its corners. This covers the fans from each floor corner out to the claim's corner points, and the pieces between wall bodies (T-corners). Meeting points around one floor corner form one corner, so short junctions and sliver gaps merge into one. A corner's owner is the finest split among the lines meeting there (the T-corner rule). The baseline corner articulation (`baseline_post`) realizes its whole rim as posts.
-7. **Openings:** each connected wall opens at the point nearest the line between its two nodes, up to 2.4 m wide (narrower when the wall is shorter), with a lintel from 3 m up and a **threshold** under it: the band's floor, through the floor slab, owned by the junction. Rooms never build into the band, so the threshold is what you walk on between two rooms.
+6. **Corners:** the rest of every rim goes to its corners. This covers the fans from each floor corner out to the claim's corner points, and the pieces between wall bodies (T-corners). Meeting points around one floor corner form one corner, so short junctions merge into one. A corner's owner is the finest split among the lines meeting there (the T-corner rule). The baseline corner articulation (`baseline_post`) realizes its whole rim as posts.
+7. **Openings:** each connected wall opens at the point nearest the line between its two nodes, up to 2.4 m wide, with a lintel from 3 m up and a **threshold** under it: the band's floor, through the floor slab, owned by the junction. Rooms never build into the band, so the threshold is what you walk on between two rooms.
 
 Because walls and posts partition the rims, nothing overlaps and the room-side shell is closed by construction.
 
@@ -345,19 +337,15 @@ Because walls and posts partition the rims, nothing overlaps and the room-side s
 - `forms` (`Wall`, `Post`, `Lintel`, `Cover`, `Threshold`; owner; convex footprint; height range);
 - `floors` and `openings`.
 
-Sizes come from `RspArticulationConfig`, in metres: band 0.8, opening up to 2.4 wide and 3 high, ceiling 4, floor slab 0.4 (at the default 4 m gap, the proportions the sweep proves). Articulations are functions in pools (`RspArticulationPool`): a specialized articulation is registered for a case and chosen when every side supports it.
+Sizes come from `RspArticulationConfig`, in metres: band 0.8, opening up to 2.4 wide and 3 high, ceiling 4, floor slab 0.4. Articulations are functions in pools (`RspArticulationPool`): a specialized articulation is registered for a case and chosen when every side supports it.
 
 **Check:** `validate_articulation` verifies that:
 - forms and floors are convex;
 - no two forms overlap (in plan and in height: a lintel over its threshold is fine), and no form overlaps a floor in plan;
 - floors lie inside their claims, with each leaf clear inside;
 - every floor edge is lined end to end by forms;
-- every final constraint has exactly one opening, of positive width, on the junction between its nodes, with a threshold of that junction under its centre;
+- every final constraint has an opening of positive width on each of its junctions (two for a route), with a threshold of that junction under its centre;
 - only realizing final junctions own forms.
-
-**Measurements** (seeds 0–49, both designs, depths 0–5; all 600 maps valid):
-- **Openings:** over 99 % are the full 2.4 m; the narrowest is 0.8 m.
-- **Post pieces:** median 0.49 m across. 0.9 % are over one gap (4 m), and the largest is 22.8 m: wedges filling acute claim corners too sharp to hold floor. That is valid poché, but a visible design question for baseline modules and allocation.
 
 **Randomness:** none.
 

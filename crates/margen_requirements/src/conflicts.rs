@@ -114,5 +114,5 @@ fn enter_approach(s: StatementId, state: &MargenState, context: &Context) -> Res
 		status: Status::Active,
 	};
 	let scope = Scope::Nodes(vec![room_node(a), room_node(b)]);
-	Ok(Outcome { statements: vec![gap], unknowns: vec![Unknown { kind: UnknownKind::Approach(pair(a, b)), priority, scope, prerequisites: Vec::new() }], ..Outcome::default() })
+	Ok(Outcome { statements: vec![gap], unknowns: vec![Unknown { kind: UnknownKind::Approach(pair(a, b)), priority, scope, prerequisites: Vec::new(), lends: true }], ..Outcome::default() })
 }

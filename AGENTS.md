@@ -40,6 +40,7 @@ Godot integration: sibling repo **margen-godot** (GDExtension calling the C ABI)
 - **Tasks:** check [`tasks/`](tasks/) for open work related to your change; follow [`tasks/README.md`](tasks/README.md) when adding or updating tasks.
 - Dice lives in **`mythic_dice`** (mythic-rs); generation crates must not own RNG utilities.
 - **Distilled creativity:** margen doesn't invent; prefer constructive, correct-by-construction steps over generate-and-test (rejection sampling, retry loops, backtracking, stochastic optimisation); variety comes from adding patterns. See [docs/distilled-creativity.md](docs/distilled-creativity.md).
+- **Flexible settings:** numeric settings change what worlds are like, never whether they work. Minimize tolerance thresholds and avoid narrow ranges; needing to measure or tune a value until things work is a warning sign of a brittle design, so raise it as a design problem. See [docs/flexible-settings.md](docs/flexible-settings.md).
 - **Randomness:** use sparingly. Build a deterministic result first and layer bounded variation on top; consider deterministic noise; call out any use of randomness as a core driver in the feature's doc. See [docs/randomness.md](docs/randomness.md).
 - **Friction:** If an Unreal construct would force awkward Rust, redesign with existing margen types—or stop and report (see rust-style). Do not copy UE patterns just to stay close to the reference source.
 
@@ -89,6 +90,6 @@ cargo build -p margen_ffi --release
 - [docs/coordinates.md](docs/coordinates.md) — right-handed Z-up contract and host maps
 - [docs/surfacing.md](docs/surfacing.md) — face IR through `RenderFace`
 - [docs/population.md](docs/population.md) — placeables and actor placements
-- [docs/rsp-realization.md](docs/rsp-realization.md) — design direction (not built) for RSP after layout: owned convex claims, feature modules, junctions with baseline and consensus alternatives
+- [docs/rsp-realization.md](docs/rsp-realization.md) — design direction (baseline built) for RSP after layout: owned convex atoms, feature modules, junctions with baseline and consensus alternatives
 - mythic-rs [docs/overview.md](../mythic-rs/docs/overview.md) — Mythic crates and UE plugin scope
 - [docs/cpp-style.md](docs/cpp-style.md) — archived C++ pointer

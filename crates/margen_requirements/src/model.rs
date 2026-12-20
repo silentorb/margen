@@ -120,7 +120,7 @@ impl RequirementsConfig {
 	/// RSP's distance settings: the minimum distance as the gap, and the edge tolerances. The
 	/// prototype's own routes add nodes, so RSP's turns are off.
 	pub fn distance_config(&self) -> RspDistanceConfig {
-		RspDistanceConfig { gap: self.min_distance, angle_tolerance: self.angle_tolerance, weak_angle_tolerance: self.weak_angle_tolerance, turns: false }
+		RspDistanceConfig { gap: self.min_distance, angle_tolerance: self.angle_tolerance, weak_angle_tolerance: self.weak_angle_tolerance, turns: false, ..RspDistanceConfig::default() }
 	}
 
 	/// A leaf edge's tolerance, from its weaker endpoint's priority (RSP's rule).

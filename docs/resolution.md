@@ -15,11 +15,11 @@ It is its own crate, `margen_resolution`, with no margen types, so other layers 
 - **Known:** a decided statement. Knowns and requirements share one store, because every commitment is a form of requirement.
 - **Entering:** given requirements enter the store in priority order and come into force. A requirement entering may add requirements and post unknowns (the domain's `enter` rule says which).
 - **Conflict:** the exception. A requirement that can't be fulfilled beside those already in force (higher priority, so entered earlier) or an essential requirement is dropped with the reason, along with everything refining it. The system never vets requirements: it tries to fulfil them all.
-- **Unknown:** a question generation answers. It has a domain type, a priority, a scope, and prerequisites: groups of other unknowns, each group met once any one of its unknowns is resolved.
+- **Unknown:** a question generation answers. It has a domain type, a priority, a scope, and prerequisites: groups of other unknowns, each group met once any one of its unknowns is resolved. A decision can add groups to an unknown that is still open (`Outcome::waits`), for what it must wait for that didn't exist when it was posted. It can also say it lends no priority to what it waits for (`lends: false`).
 - **Relevant requirements** of an unknown: the statements in force (not dropped) whose scope overlaps the unknown's and whose type the domain says the unknown cares about. A localized requirement is one whose scope is a few nodes, so only unknowns there see it.
 - **Solver:** an entry in the table, with a name, `applies(task)` and `solve(task, context) -> decision`. The task is the unknown, its relevant requirements and read access to the whole state. A solver knows the requirement types it handles. It never knows about other solvers.
 - **Decision:** a solver's output, a domain value. It changes nothing by itself.
-- **Conversion:** the domain operation that turns a decision into an **outcome**: new statements, new unknowns and dropped statements.
+- **Conversion:** the domain operation that turns a decision into an **outcome**: new statements, new unknowns, new prerequisites and dropped statements.
 
 ## The loop
 
@@ -30,7 +30,7 @@ It is its own crate, `margen_resolution`, with no margen types, so other layers 
 
 **Priority is predefined and cascading:**
 - a statement's priority is capped by its ancestors' (a child never outranks its parent);
-- an unknown waited on by higher-priority unknowns inherits the highest of their priorities, so a lower-priority unknown that a higher-priority one needs goes first.
+- an unknown waited on by higher-priority unknowns inherits the highest of their priorities, so a lower-priority unknown that a higher-priority one needs goes first. An unknown with `lends: false` just waits: RSP's spacings use it, so needing a region's whole contents doesn't pull every split up to the region's priority.
 
 **Invariants:**
 - **Add-only:** statements and unknowns are never removed or changed, except a statement's status. Dropping a statement drops its descendants with it ("its parent [p] was dropped"). There is no backing up.
@@ -54,6 +54,6 @@ Each solver also carries a one-line description. `decisions_markdown` writes the
 ## Watch items
 
 - **Dynamic priority.** Priority is predefined now. Some of it may need to come from what is immediately solvable: a high-priority unknown may depend in practice on a lower-priority one. Inherited priority covers the declared prerequisites. Watch for cases it misses.
-- **Two domains so far, the second with one kind of unknown.** RSP's layout needed no change to the seams (entering, relevance, conversion, the solver table). Each split adds its separations as it enters. Unknowns whose prerequisites enter after them have to be posted up front, though: a split enters before the splits under it, and prerequisites name unknowns by id. Scopes alone select its requirements: an edge is scoped to the two siblings its ends lie under, not to the ends themselves, because relevance sees only the unknown and the statement. Merging RSP's other layout stages will test the seams harder. One limit already seen: `applies` sees only the task, so whatever a solver needs to decide whether it applies has to be in the store.
-- **Inherited priority flattens a deep chain.** When everything waits, directly or not, on one high-priority unknown, everything goes at its priority and the order is only the prerequisites'. RSP's spacings are such a chain ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
+- **Relevance sees only the unknown and the statement.** What a solver needs must be recognizable from those two, so facts name the region they concern: RSP's layout hands each exit and place down to the child it now concerns, as a new statement. `applies` likewise sees only the task, so whatever decides whether a solver applies has to be in the store.
+- **Inherited priority flattens a deep chain.** When everything waits, directly or not, on one high-priority unknown, everything goes at its priority and the order is only the prerequisites'. `lends: false` is the way out where the order should be the unknowns' own.
 - **Cost.** Scopes are indexed and priorities recomputed only when they can change, which leaves about a microsecond of bookkeeping per decision. It would matter where a problem is resolved many times over.

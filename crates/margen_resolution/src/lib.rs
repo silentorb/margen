@@ -17,7 +17,7 @@
 //!
 //! The loop resolves the highest-priority ready unknown until none is left. Priority is
 //! predefined and cascading: a statement is capped by its parent's priority, and an unknown waited
-//! on by higher-priority unknowns inherits their priority. Nothing is ever removed; a dropped
+//! on by higher-priority unknowns inherits their priority, unless they don't lend it. Nothing is ever removed; a dropped
 //! statement is marked, and its descendants with it. A decision bound turns a runaway into a
 //! reported failure.
 //!
@@ -79,6 +79,9 @@ pub struct Unknown<U> {
 	pub scope: Scope,
 	/// Every group needs at least one of its unknowns resolved.
 	pub prerequisites: Vec<Vec<UnknownId>>,
+	/// Whether it lends its priority to the unknowns it waits on. One that only sums up what they
+	/// decide can wait its turn instead, leaving them their own order.
+	pub lends: bool,
 }
 
 /// A problem: given statements (normally waiting to enter) and the unknowns to resolve.
@@ -145,12 +148,15 @@ pub struct Solver<R, U, V, C> {
 pub struct Outcome<R, U> {
 	pub statements: Vec<Statement<R>>,
 	pub unknowns: Vec<Unknown<U>>,
+	/// Open unknowns that must now also wait: each with one more prerequisite group, which may
+	/// name unknowns posted by this same outcome.
+	pub waits: Vec<(UnknownId, Vec<UnknownId>)>,
 	pub dropped: Vec<(StatementId, String)>,
 }
 
 impl<R, U> Default for Outcome<R, U> {
 	fn default() -> Self {
-		Self { statements: Vec::new(), unknowns: Vec::new(), dropped: Vec::new() }
+		Self { statements: Vec::new(), unknowns: Vec::new(), waits: Vec::new(), dropped: Vec::new() }
 	}
 }
 
@@ -194,6 +200,8 @@ pub enum Failure {
 	SolverFailed { unknown: UnknownId, solver: &'static str, reason: String },
 	/// Unknowns remain but none is ready: their prerequisites can't be met.
 	Stalled { unknowns: Vec<UnknownId> },
+	/// A decision made an unknown wait that was already resolved.
+	LateWait { unknown: UnknownId },
 	/// The decision bound was reached with unknowns left.
 	Bound { decisions: usize },
 }
@@ -236,6 +244,9 @@ pub fn resolve<R, U, V, C>(problem: Problem<R, U>, rules: &Rules<R, U, V, C>, co
 			Err(reason) => return Err((Failure::SolverFailed { unknown: id, solver: solver.name, reason }, state)),
 		};
 		let outcome = (rules.convert)(id, &value, &state, context);
+		if let Some((late, _)) = outcome.waits.iter().find(|(u, _)| *u == id || state.resolved.contains(u)) {
+			return Err((Failure::LateWait { unknown: *late }, state));
+		}
 		let decision = state.log.len();
 		let own_priority = state.unknowns[id].priority;
 		let mut entry = LogEntry {
@@ -274,25 +285,38 @@ struct Agenda {
 }
 
 impl Agenda {
-	/// Take in unknowns posted since the last update, and refresh priorities if they may have changed.
+	/// Take in unknowns posted and prerequisites added since the last update, and refresh
+	/// priorities if they may have changed.
 	fn update<R, U>(&mut self, state: &State<R, U>) {
+		for id in self.open.clone() {
+			self.take_groups(id, state);
+		}
 		for id in self.unmet.len()..state.unknowns.len() {
-			let unknown = &state.unknowns[id];
-			let met: Vec<bool> = unknown.prerequisites.iter().map(|group| group.iter().any(|u| state.resolved.contains(u))).collect();
-			for (g, group) in unknown.prerequisites.iter().enumerate().filter(|(g, _)| !met[*g]) {
-				for prerequisite in group {
-					self.waiting.entry(*prerequisite).or_default().push((id, g));
-				}
-			}
-			self.unmet.push(met.iter().filter(|m| !**m).count());
-			self.met.push(met);
-			self.effective.push(unknown.priority);
+			self.unmet.push(0);
+			self.met.push(Vec::new());
+			self.take_groups(id, state);
+			self.effective.push(state.unknowns[id].priority);
 			self.open.push(id);
 			self.stale = true;
 		}
 		if self.stale {
 			self.refresh_priorities(&state.unknowns);
 			self.stale = false;
+		}
+	}
+
+	/// Take in the prerequisite groups of `id` not seen yet.
+	fn take_groups<R, U>(&mut self, id: UnknownId, state: &State<R, U>) {
+		for (g, group) in state.unknowns[id].prerequisites.iter().enumerate().skip(self.met[id].len()) {
+			let met = group.iter().any(|u| state.resolved.contains(u));
+			if !met {
+				for prerequisite in group {
+					self.waiting.entry(*prerequisite).or_default().push((id, g));
+				}
+				self.unmet[id] += 1;
+			}
+			self.met[id].push(met);
+			self.stale = true;
 		}
 	}
 
@@ -317,15 +341,15 @@ impl Agenda {
 		}
 	}
 
-	/// Effective priorities of the open unknowns: each lends its priority to the unresolved
-	/// unknowns it waits on, transitively.
+	/// Effective priorities of the open unknowns: each that lends gives its priority to the
+	/// unresolved unknowns it waits on, transitively.
 	fn refresh_priorities<U>(&mut self, unknowns: &[Unknown<U>]) {
 		for u in &self.open {
 			self.effective[*u] = unknowns[*u].priority;
 		}
 		for _ in 0..=self.open.len() {
 			let mut changed = false;
-			for u in &self.open {
+			for u in self.open.iter().filter(|u| unknowns[**u].lends) {
 				let lend = self.effective[*u];
 				for (group, _) in unknowns[*u].prerequisites.iter().zip(&self.met[*u]).filter(|(_, met)| !**met) {
 					for prerequisite in group {
@@ -451,6 +475,9 @@ fn apply<R, U>(state: &mut State<R, U>, outcome: Outcome<R, U>, origin: Origin) 
 	for unknown in outcome.unknowns {
 		state.unknowns.push(unknown);
 		posted.push(state.unknowns.len() - 1);
+	}
+	for (id, group) in outcome.waits {
+		state.unknowns[id].prerequisites.push(group);
 	}
 	for (id, reason) in outcome.dropped {
 		dropped.extend(drop_statement(state, id, reason));

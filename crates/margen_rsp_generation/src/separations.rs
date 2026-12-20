@@ -1,9 +1,9 @@
 //! Separations: the layout requirements that keep nodes apart (`docs/rsp-flow.md`).
 //!
-//! They are derived entirely from graph subdivision. Each split has one separation per pair of
+//! They follow entirely from how regions split. Each split has one separation per pair of
 //! its children, along the pattern line between them, and it applies to their whole subtrees: a
 //! relative BSP tree. Any two nodes are separated by the one made where their ancestry parted.
-//! Layout adds them itself, as each split enters ([`crate::resolve_layout`]).
+//! Layout adds them with each split it decides ([`crate::resolve_layout`]).
 
 use margen_rsp::{RspAngle, RspConstraint, RspGraph, RspNodeId};
 use std::collections::BTreeMap;
@@ -77,8 +77,7 @@ pub(crate) fn pattern_separations(form: RspSplitForm, rotation: f64, children: &
 }
 
 /// Every separation read straight from the history, the design's first, then each split's in pass
-/// order: the reference layout's own must match.
-#[cfg(test)]
+/// order. Line-cut claims index into this order.
 pub(crate) fn derive_separations(history: &RspGraphHistory) -> Result<Vec<RspSeparation>, RspLayoutError> {
 	let design = history.graphs.first().map_or(Ok(None), design_separation)?;
 	Ok(design.into_iter().chain(history.splits.iter().flatten().flat_map(|(_, split)| separations_of_split(split))).collect())
@@ -161,8 +160,9 @@ pub fn separating_direction(index: &RspSeparationIndex, a: RspNodeId, b: RspNode
 mod tests {
 	use super::*;
 	use crate::graph_subdivision::{
-		single_node_design, start_end_design, subdivide_graph_fully, RspGraphSubdivisionConfig,
+		single_node_design, start_end_design, RspGraphSubdivisionConfig,
 	};
+	use crate::{resolve_layout, RspDistanceConfig};
 	use crate::DEFAULT_LOOP_WEIGHT;
 	use mythic_dice::Dice;
 
@@ -173,12 +173,9 @@ mod tests {
 				for loop_weight in [0.0, 0.5, DEFAULT_LOOP_WEIGHT, 1.0] {
 					for design in [single_node_design(levels), start_end_design(levels)] {
 						let mut dice = Dice::new(seed);
-						out.push(subdivide_graph_fully(
-							design,
-							&mut dice,
-							loop_weight,
-							&RspGraphSubdivisionConfig::default(),
-						));
+						let straight = RspDistanceConfig { turns: false, ..RspDistanceConfig::default() };
+						let layout = resolve_layout(&design, &mut dice, loop_weight, &RspGraphSubdivisionConfig::default(), &straight);
+						out.push(layout.unwrap().history);
 					}
 				}
 			}

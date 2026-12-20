@@ -2,7 +2,7 @@
 //!
 //! The rooms requirements name are the **design nodes** (graph 0), every one at level `depth`.
 //! Each split is a decision ([`Known::Split`], RSP's `RspGraphSplit`), and each level's graph is
-//! rebuilt from the one above it exactly as RSP's `subdivide_graph_pass` does: inherited edges
+//! rebuilt from the one above it exactly as RSP's graph subdivision does: inherited edges
 //! keep their index and angle and move to the child their exit went to, and sibling edges follow,
 //! by parent id. Design edges are the design connections, their angles the directions the design
 //! rooms' links froze.

@@ -303,7 +303,7 @@ fn realize(world: &World, seed: i32) -> Result<(), String> {
 	let junctions = derive_junctions(history, claims);
 	validate_junctions(history, claims, &junctions).map_err(|e| format!("junctions: {e:?}"))?;
 	let articulation = articulate(history, placement, claims, &junctions, &config).map_err(|e| format!("articulation: {e:?}"))?;
-	validate_articulation(history, placement, claims, &junctions, &articulation, &config).map_err(|e| format!("articulation: {e:?}"))?;
+	validate_articulation(history, claims, &junctions, &articulation).map_err(|e| format!("articulation: {e:?}"))?;
 	let scene = realize_scene(history, placement, &junctions, &articulation, seed, &config, &baseline_pool(), &baseline_modules()).map_err(|e| format!("realization: {e:?}"))?;
 	validate_scene(&articulation, &scene, &config).map_err(|e| format!("scene: {e:?}"))
 }

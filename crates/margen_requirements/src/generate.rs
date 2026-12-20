@@ -48,7 +48,7 @@ fn problem(requirements: &[Requirement]) -> Problem<StatementKind, UnknownKind> 
 			Statement { requirement: StatementKind::Requirement(requirement.kind.clone()), priority: requirement.priority, origin: Origin::Given(i), parent: requirement.parent, scope, status: Status::Waiting }
 		})
 		.collect();
-	let unknowns = vec![Unknown { kind: UnknownKind::Topology, priority: 0.0, scope: Scope::World, prerequisites: Vec::new() }];
+	let unknowns = vec![Unknown { kind: UnknownKind::Topology, priority: 0.0, scope: Scope::World, prerequisites: Vec::new(), lends: true }];
 	Problem { statements, unknowns }
 }
 
@@ -120,7 +120,7 @@ fn assemble(state: State<StatementKind, UnknownKind>, config: &RequirementsConfi
 			RspPassage { doors: doors.into_iter().map(|d| d.unwrap_or(usize::MAX)).collect(), route }
 		})
 		.collect();
-	let claims = RspClaims { world: outline, lines: Vec::new(), claims, atoms: Some(RspAtomLayout { sites, edges, passages, door_span: config.door_span }) };
+	let claims = RspClaims { world: outline, claims, atoms: RspAtomLayout { sites, edges, passages, door_span: config.door_span } };
 	let doors = doors(statements).into_iter().map(|(atoms, start, end)| Door { atoms: (atom_index(atoms.0, &finals), atom_index(atoms.1, &finals)), start, end }).collect();
 	let dropped = state
 		.drops

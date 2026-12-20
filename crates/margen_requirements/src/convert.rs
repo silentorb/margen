@@ -118,10 +118,10 @@ fn topology(rooms: usize, defaults: &[(RoomId, RoomId)], state: &MargenState) ->
 	for (room, priority) in priorities.iter().enumerate() {
 		let neighbours: Vec<RoomId> = connections.iter().filter_map(|((a, b), _)| if *a == room { Some(*b) } else if *b == room { Some(*a) } else { None }).collect();
 		let prerequisites = if room == first { Vec::new() } else { vec![neighbours.iter().map(|n| links(*n)).collect()] };
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Links(room), priority: *priority, scope: rooms_scope(&[room]), prerequisites });
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Links(room), priority: *priority, scope: rooms_scope(&[room]), prerequisites, lends: true });
 	}
 	let top = priorities.iter().copied().fold(0.0, f32::max);
-	outcome.unknowns.push(Unknown { kind: UnknownKind::Forms(depth), priority: top, scope: Scope::World, prerequisites: Vec::new() });
+	outcome.unknowns.push(Unknown { kind: UnknownKind::Forms(depth), priority: top, scope: Scope::World, prerequisites: Vec::new(), lends: true });
 	outcome
 }
 
@@ -146,7 +146,7 @@ fn forms_of(level: i32, forms: &[(NodeId, margen_rsp_generation::RspSplitForm)],
 				prerequisites.extend(links(other).map(|u| vec![u]));
 			}
 		}
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Split(*node), priority: rsp.priority, scope: Scope::Nodes(ancestry(&parents, *node)), prerequisites });
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Split(*node), priority: rsp.priority, scope: Scope::Nodes(ancestry(&parents, *node)), prerequisites, lends: true });
 	}
 	outcome
 }
@@ -187,7 +187,7 @@ fn split_of(parent: NodeId, split: &margen_rsp_generation::RspGraphSplit, priori
 			_ => None,
 		}).collect();
 		let top = all.iter().filter(|n| n.level == node.level - 1).map(|n| n.priority).chain(children).fold(0.0, f32::max);
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Forms(node.level - 1), priority: top, scope: Scope::World, prerequisites: Vec::new() });
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Forms(node.level - 1), priority: top, scope: Scope::World, prerequisites: Vec::new(), lends: true });
 	} else {
 		let statements: Vec<MargenStatement> = statements.iter().chain(&outcome.statements).cloned().collect();
 		outcome.unknowns = leaf_unknowns(&statements, state, state.unknowns.len());
@@ -231,7 +231,7 @@ fn leaf_unknowns(statements: &[MargenStatement], state: &MargenState, base: Unkn
 			prerequisites.push(incident.iter().map(|((a, b), _)| base + index[if *a == id { b } else { a }]).collect());
 		}
 		prerequisites.extend(incident.iter().filter_map(|(_, carried)| carried.and_then(approach_unknown)).map(|u| vec![u]));
-		unknowns.push(Unknown { kind: UnknownKind::Links(id), priority: node.priority, scope: Scope::Nodes(ancestry(&parents, id)), prerequisites });
+		unknowns.push(Unknown { kind: UnknownKind::Links(id), priority: node.priority, scope: Scope::Nodes(ancestry(&parents, id)), prerequisites, lends: true });
 	}
 	for ((a, b), carried) in &edges {
 		let mut prerequisites = vec![vec![base + index[a]], vec![base + index[b]]];
@@ -242,10 +242,10 @@ fn leaf_unknowns(statements: &[MargenStatement], state: &MargenState, base: Unkn
 		};
 		let mut scope = ancestry(&parents, *a);
 		scope.extend(ancestry(&parents, *b));
-		unknowns.push(Unknown { kind: UnknownKind::Route((*a, *b)), priority, scope: Scope::Nodes(scope), prerequisites });
+		unknowns.push(Unknown { kind: UnknownKind::Route((*a, *b)), priority, scope: Scope::Nodes(scope), prerequisites, lends: true });
 	}
 	let count = unknowns.len();
-	unknowns.push(Unknown { kind: UnknownKind::Space, priority: 0.0, scope: Scope::World, prerequisites: (base..base + count).map(|u| vec![u]).collect() });
+	unknowns.push(Unknown { kind: UnknownKind::Space, priority: 0.0, scope: Scope::World, prerequisites: (base..base + count).map(|u| vec![u]).collect(), lends: true });
 	unknowns
 }
 
@@ -305,7 +305,7 @@ fn space(outline: &margen_rsp::RspRegion, points: &[margen_rsp::RspPoint], state
 			Some(node) => (nodes.iter().find(|n| n.id.0 as usize == *node).map_or(0.0, |n| n.priority), Scope::Nodes(vec![*node])),
 			None => (0.0, Scope::World),
 		};
-		outcome.unknowns.push(Unknown { kind: UnknownKind::Region(atom), priority, scope, prerequisites: Vec::new() });
+		outcome.unknowns.push(Unknown { kind: UnknownKind::Region(atom), priority, scope, prerequisites: Vec::new(), lends: true });
 	}
 	outcome
 }

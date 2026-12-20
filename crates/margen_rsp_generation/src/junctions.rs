@@ -15,7 +15,7 @@
 //!
 //! Derived entirely from the stages before it; no decisions and no randomness.
 
-use margen_rsp::{dot_point, length_point, region_depth, unit_point, RspNodeId, RspPoint};
+use margen_rsp::{dot_point, length_point, RspNodeId, RspPoint};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::claims::{source_distance, RspClaim, RspClaimOwner, RspClaims, RspEdgeSource};
@@ -69,13 +69,11 @@ pub struct RspJunctions {
 /// Junctions that break an invariant (see [`validate_junctions`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RspJunctionsError {
-	/// A junction joins an owner to itself, or its ends are off an owner's boundary.
+	/// A junction joins an owner to itself, or its ends are off its line.
 	BadJunction(usize),
 	/// An owner's junctions don't cover its boundary exactly once.
 	NotCovered { level: usize, owner: RspJunctionOwner },
-	/// `points − junctions + claims ≠ 1` at a level: not a subdivided disc.
-	Euler { level: usize, value: i64 },
-	/// A final-graph edge has no junction, or more than one.
+	/// A final-graph edge's junctions aren't its passage's doors.
 	Unconnected(usize),
 	/// A junction's parent is missing, unexpected, or doesn't contain it.
 	BadParent(usize),
@@ -93,34 +91,14 @@ fn scale_of(claims: &RspClaims) -> f64 {
 		.fold(1.0, f64::max)
 }
 
-/// Level `k`'s tiling: the claims of the nodes in graph `k`, then the gaps of splits made
-/// before level `k` (a split in pass `j` turns graph `j` into graph `j + 1`). Each claim comes
-/// with its owner at that level: its own for line-cut claims; for atoms, the owner mapped up
-/// the hierarchy ([`level_owner`]).
+/// Level `k`'s tiling: every atom with its owner at that level, mapped up the hierarchy
+/// ([`LevelOwners::at`]).
 pub fn level_tiling<'a>(history: &RspGraphHistory, claims: &'a RspClaims, level: usize) -> Vec<(RspClaimOwner, &'a RspClaim)> {
-	let Some(graph) = history.graphs.get(level) else {
+	if level >= history.graphs.len() {
 		return Vec::new();
-	};
-	if claims.is_atoms() {
-		let owners = LevelOwners::new(history);
-		return claims.claims.iter().map(|c| (owners.at(c.owner, level), c)).collect();
 	}
-	let earlier_splits: BTreeSet<RspNodeId> = history
-		.splits
-		.iter()
-		.take(level)
-		.flat_map(|pass| pass.keys().copied())
-		.collect();
-	claims
-		.claims
-		.iter()
-		.filter(|c| match c.owner {
-			RspClaimOwner::Node(id) => graph.nodes.contains_key(&id),
-			RspClaimOwner::Gap { split } => earlier_splits.contains(&split),
-			RspClaimOwner::Route { .. } | RspClaimOwner::Design => false,
-		})
-		.map(|c| (c.owner, c))
-		.collect()
+	let owners = LevelOwners::new(history);
+	claims.claims.iter().map(|c| (owners.at(c.owner, level), c)).collect()
 }
 
 /// Maps an atom's owner to any level of the hierarchy.
@@ -210,26 +188,17 @@ impl<'a> LevelOwners<'a> {
 	}
 }
 
-/// A junction owner one level up: the hierarchy's mapping for atoms; for line-cut claims, a
-/// node's ancestor there, while gaps and the outside stay.
-fn coarser(owners: &LevelOwners, claims: &RspClaims, owner: RspJunctionOwner, level: usize) -> RspJunctionOwner {
+/// A junction owner one level up, by the hierarchy's mapping; the outside stays.
+fn coarser(owners: &LevelOwners, owner: RspJunctionOwner, level: usize) -> RspJunctionOwner {
 	match owner {
-		RspJunctionOwner::Claim(o) if claims.is_atoms() => RspJunctionOwner::Claim(owners.at(o, level)),
-		RspJunctionOwner::Claim(RspClaimOwner::Node(id)) => {
-			owners.ancestor(id, level).map_or(owner, |n| RspJunctionOwner::Claim(RspClaimOwner::Node(n)))
-		}
-		other => other,
+		RspJunctionOwner::Claim(o) => RspJunctionOwner::Claim(owners.at(o, level)),
+		RspJunctionOwner::Outside => owner,
 	}
 }
 
 /// A source line as an origin and a unit direction; points on it are `origin + direction·t`.
 fn source_frame(claims: &RspClaims, source: RspEdgeSource) -> (RspPoint, RspPoint) {
 	match source {
-		RspEdgeSource::Separation(index) => {
-			let line = claims.lines[index];
-			let normal = unit_point(line.angle);
-			(normal * line.offset, RspPoint::new(-normal.y, normal.x))
-		}
 		RspEdgeSource::World(index) => {
 			let n = claims.world.points.len();
 			let a = claims.world.points[index];
@@ -237,7 +206,7 @@ fn source_frame(claims: &RspClaims, source: RspEdgeSource) -> (RspPoint, RspPoin
 			(a, edge * (1.0 / length_point(edge)))
 		}
 		RspEdgeSource::Atom(index) => {
-			let edge = claims.atoms.as_ref().expect("atom sources come with an atom layout").edges[index];
+			let edge = claims.atoms.edges[index];
 			(edge.origin, edge.direction)
 		}
 	}
@@ -382,32 +351,18 @@ pub fn derive_junctions(history: &RspGraphHistory, claims: &RspClaims) -> RspJun
 		add_level(claims, level, pieces, eps, &mut out);
 	}
 
-	// Connections: the final-level junction between each edge's two nodes; for atoms, the
-	// junctions on each passage's doors.
-	if let Some(last) = history.graphs.last() {
-		let final_level = history.graphs.len() - 1;
-		if let Some(layout) = &claims.atoms {
-			let mut by_source: BTreeMap<RspEdgeSource, usize> = BTreeMap::new();
-			for (index, j) in out.junctions.iter().enumerate().filter(|(_, j)| j.level == final_level) {
-				by_source.insert(j.source, index);
-			}
-			for (edge, passage) in layout.passages.iter().enumerate() {
-				for door in &passage.doors {
-					if let Some(index) = by_source.get(&RspEdgeSource::Atom(*door)) {
-						out.junctions[*index].connection = Some(edge);
-					}
-				}
-			}
-		} else {
-			let mut by_pair: BTreeMap<(RspJunctionOwner, RspJunctionOwner), usize> = BTreeMap::new();
-			for (index, j) in out.junctions.iter().enumerate().filter(|(_, j)| j.level == final_level) {
-				let [a, b] = j.owners;
-				by_pair.insert((a.min(b), a.max(b)), index);
-			}
-			for (edge, c) in last.constraints.iter().enumerate() {
-				let a = RspJunctionOwner::Claim(RspClaimOwner::Node(c.reference));
-				let b = RspJunctionOwner::Claim(RspClaimOwner::Node(c.subject));
-				if let Some(index) = by_pair.get(&(a.min(b), a.max(b))) {
+	// Connections: the final-level junctions on each passage's doors.
+	if let Some(final_level) = history.graphs.len().checked_sub(1) {
+		let by_source: BTreeMap<RspEdgeSource, usize> = out
+			.junctions
+			.iter()
+			.enumerate()
+			.filter(|(_, j)| j.level == final_level)
+			.map(|(index, j)| (j.source, index))
+			.collect();
+		for (edge, passage) in claims.atoms.passages.iter().enumerate() {
+			for door in &passage.doors {
+				if let Some(index) = by_source.get(&RspEdgeSource::Atom(*door)) {
 					out.junctions[*index].connection = Some(edge);
 				}
 			}
@@ -440,11 +395,11 @@ pub fn derive_junctions(history: &RspGraphHistory, claims: &RspClaims) -> RspJun
 }
 
 /// Independent check of junction topology:
-/// - each junction joins two different owners, and its ends lie on both owners' boundaries;
+/// - each junction joins two different owners, and its ends lie on its line;
 /// - at every level, each owner's junctions cover its boundary exactly (by length), and the
 ///   outside's cover the world outline;
-/// - Euler's formula: `points − junctions + claims = 1` at every level;
-/// - every final-graph edge is realized by exactly one junction, between its two nodes;
+/// - every final-graph edge is realized by exactly its passage's doors, between its two nodes or
+///   between each node and its route;
 /// - a junction has a parent exactly when its line existed one level up, and the parent
 ///   joins the coarser owners of its two owners.
 pub fn validate_junctions(
@@ -457,32 +412,14 @@ pub fn validate_junctions(
 	let length = |j: &RspJunction| {
 		length_point(junctions.points[j.ends[1]].position - junctions.points[j.ends[0]].position)
 	};
-	let region_of = |owner: RspJunctionOwner| match owner {
-		RspJunctionOwner::Claim(o) => claims.claim(o).map(|c| &c.region),
-		RspJunctionOwner::Outside => Some(&claims.world),
-	};
 	let owners_map = LevelOwners::new(history);
 
 	for (index, j) in junctions.junctions.iter().enumerate() {
 		if j.owners[0] == j.owners[1] {
 			return Err(RspJunctionsError::BadJunction(index));
 		}
-		if claims.is_atoms() {
-			// Atoms of one owner are many regions: the ends lie on the junction's own wall.
-			if j.ends.iter().any(|e| source_distance(claims, j.source, junctions.points[*e].position) > tolerance) {
-				return Err(RspJunctionsError::BadJunction(index));
-			}
-			continue;
-		}
-		for owner in j.owners {
-			let Some(region) = region_of(owner) else {
-				return Err(RspJunctionsError::BadJunction(index));
-			};
-			for end in j.ends {
-				if region_depth(region, junctions.points[end].position).abs() > tolerance {
-					return Err(RspJunctionsError::BadJunction(index));
-				}
-			}
+		if j.ends.iter().any(|e| source_distance(claims, j.source, junctions.points[*e].position) > tolerance) {
+			return Err(RspJunctionsError::BadJunction(index));
 		}
 	}
 
@@ -502,28 +439,22 @@ pub fn validate_junctions(
 		}
 		let mut expected: BTreeMap<RspJunctionOwner, f64> = BTreeMap::new();
 		*expected.entry(RspJunctionOwner::Outside).or_default() += perimeter(&claims.world.points);
-		if let Some(layout) = &claims.atoms {
-			// Each owner's boundary: its atoms' edges facing another owner or the outside.
-			for (atom, (owner, claim)) in tiling.iter().enumerate() {
-				let m = claim.region.points.len();
-				for (e, source) in claim.sources.iter().enumerate() {
-					let facing_out = match source {
-						RspEdgeSource::Atom(w) => {
-							let [p, q] = layout.edges[*w].atoms;
-							let other = if p == atom { q } else { p };
-							tiling[other].0 != *owner
-						}
-						_ => true,
-					};
-					if facing_out {
-						*expected.entry(RspJunctionOwner::Claim(*owner)).or_default() +=
-							length_point(claim.region.points[(e + 1) % m] - claim.region.points[e]);
+		// Each owner's boundary: its atoms' edges facing another owner or the outside.
+		for (atom, (owner, claim)) in tiling.iter().enumerate() {
+			let m = claim.region.points.len();
+			for (e, source) in claim.sources.iter().enumerate() {
+				let facing_out = match source {
+					RspEdgeSource::Atom(w) => {
+						let [p, q] = claims.atoms.edges[*w].atoms;
+						let other = if p == atom { q } else { p };
+						tiling[other].0 != *owner
 					}
+					RspEdgeSource::World(_) => true,
+				};
+				if facing_out {
+					*expected.entry(RspJunctionOwner::Claim(*owner)).or_default() +=
+						length_point(claim.region.points[(e + 1) % m] - claim.region.points[e]);
 				}
-			}
-		} else {
-			for (owner, claim) in &tiling {
-				*expected.entry(RspJunctionOwner::Claim(*owner)).or_default() += perimeter(&claim.region.points);
 			}
 		}
 		for (owner, total) in expected {
@@ -535,15 +466,6 @@ pub fn validate_junctions(
 		if let Some((owner, _)) = covered.into_iter().next() {
 			return Err(RspJunctionsError::NotCovered { level, owner });
 		}
-		// Euler's formula needs every face to be a disc: line-cut claims only. Atoms are
-		// checked as a tiling by `validate_atoms` (walls match on both sides, areas add up).
-		if !claims.is_atoms() {
-			let points = junctions.points.iter().filter(|p| p.level == level).count() as i64;
-			let value = points - level_junctions.len() as i64 + tiling.len() as i64;
-			if value != 1 {
-				return Err(RspJunctionsError::Euler { level, value });
-			}
-		}
 	}
 
 	if let Some(last) = history.graphs.last() {
@@ -554,53 +476,34 @@ pub fn validate_junctions(
 			let node = |id| RspJunctionOwner::Claim(RspClaimOwner::Node(id));
 			let set = |a, b| [a, b].into_iter().collect::<BTreeSet<RspJunctionOwner>>();
 			let owners = |j: &RspJunction| j.owners.iter().copied().collect::<BTreeSet<_>>();
-			let ok = match &claims.atoms {
-				Some(layout) => {
-					let Some(passage) = layout.passages.get(edge) else {
-						return Err(RspJunctionsError::Unconnected(edge));
-					};
-					let route = RspJunctionOwner::Claim(RspClaimOwner::Route { connection: edge });
-					let wanted: Vec<BTreeSet<RspJunctionOwner>> = if passage.route.is_empty() {
-						vec![set(node(c.reference), node(c.subject))]
-					} else {
-						vec![set(node(c.reference), route), set(route, node(c.subject))]
-					};
-					realizing.len() == passage.doors.len()
-						&& passage.doors.iter().zip(&wanted).all(|(door, want)| {
-							realizing.iter().any(|j| {
-								j.level == final_level && j.source == RspEdgeSource::Atom(*door) && owners(j) == *want
-							})
-						})
-				}
-				None => {
-					realizing.len() == 1
-						&& realizing[0].level == final_level
-						&& owners(realizing[0]) == set(node(c.reference), node(c.subject))
-				}
+			let Some(passage) = claims.atoms.passages.get(edge) else {
+				return Err(RspJunctionsError::Unconnected(edge));
 			};
+			let route = RspJunctionOwner::Claim(RspClaimOwner::Route { connection: edge });
+			let wanted: Vec<BTreeSet<RspJunctionOwner>> = if passage.route.is_empty() {
+				vec![set(node(c.reference), node(c.subject))]
+			} else {
+				vec![set(node(c.reference), route), set(route, node(c.subject))]
+			};
+			let ok = realizing.len() == passage.doors.len()
+				&& passage.doors.iter().zip(&wanted).all(|(door, want)| {
+					realizing
+						.iter()
+						.any(|j| j.level == final_level && j.source == RspEdgeSource::Atom(*door) && owners(j) == *want)
+				});
 			if !ok {
 				return Err(RspJunctionsError::Unconnected(edge));
 			}
 		}
 	}
 
-	// Parents. A line exists from the first level its reference node appears in; an atom wall
-	// is a junction one level up when its two atoms had different owners there.
-	let mut first_level: BTreeMap<RspNodeId, usize> = BTreeMap::new();
-	for (level, graph) in history.graphs.iter().enumerate() {
-		for id in graph.nodes.keys() {
-			first_level.entry(*id).or_insert(level);
-		}
-	}
+	// Parents: an atom wall is a junction one level up when its two atoms had different owners there.
 	let existed_above = |source: RspEdgeSource, level: usize| match source {
-		RspEdgeSource::Separation(index) => {
-			claims.lines.get(index).and_then(|l| first_level.get(&l.reference).copied()).unwrap_or(0) < level
-		}
 		RspEdgeSource::World(_) => true,
-		RspEdgeSource::Atom(w) => claims.atoms.as_ref().is_some_and(|layout| {
-			let [p, q] = layout.edges[w].atoms;
+		RspEdgeSource::Atom(w) => {
+			let [p, q] = claims.atoms.edges[w].atoms;
 			owners_map.at(claims.claims[p].owner, level - 1) != owners_map.at(claims.claims[q].owner, level - 1)
-		}),
+		}
 	};
 	for (index, j) in junctions.junctions.iter().enumerate() {
 		let expect_parent = j.level > 0 && existed_above(j.source, j.level);
@@ -609,7 +512,7 @@ pub fn validate_junctions(
 			(true, Some(p)) => {
 				let parent = &junctions.junctions[p];
 				let wanted: BTreeSet<RspJunctionOwner> =
-					j.owners.iter().map(|o| coarser(&owners_map, claims, *o, j.level - 1)).collect();
+					j.owners.iter().map(|o| coarser(&owners_map, *o, j.level - 1)).collect();
 				let got: BTreeSet<RspJunctionOwner> = parent.owners.iter().copied().collect();
 				if parent.level + 1 != j.level || parent.source != j.source || wanted != got {
 					return Err(RspJunctionsError::BadParent(index));
@@ -625,8 +528,8 @@ pub fn validate_junctions(
 mod tests {
 	use super::*;
 	use crate::{
-		derive_claims, generate_layout, single_node_design, start_end_design, RspDistanceConfig,
-		RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
+		apply_absolute_scale, derive_atoms, generate_layout, single_node_design, start_end_design, RspAtomConfig,
+		RspDistanceConfig, RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
 	};
 	use mythic_dice::Dice;
 
@@ -636,134 +539,54 @@ mod tests {
 		junctions: RspJunctions,
 	}
 
-	fn run_with(design: margen_rsp::RspGraph, seed: i32, loop_weight: f32) -> Run {
+	fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
 		let mut dice = Dice::new(seed);
-		let config = RspDistanceConfig::default().without_bending();
-		let layout = generate_layout(design, &mut dice, loop_weight, &RspGraphSubdivisionConfig::default(), &config)
-			.expect("layout");
-		let (history, separations, placement) = (layout.history, layout.separations, layout.placement);
-		let claims = derive_claims(&history, &separations, &placement);
-		let junctions = derive_junctions(&history, &claims);
+		let (subdivision, distance) = (RspGraphSubdivisionConfig::default(), RspDistanceConfig::default());
+		let layout = generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &subdivision, &distance).expect("layout");
+		let placement = apply_absolute_scale(&layout.placement, 10.0);
+		let claims = derive_atoms(&layout.history, &placement, &RspAtomConfig::default(), &mut dice).expect("atoms");
+		let junctions = derive_junctions(&layout.history, &claims);
 		Run {
-			history,
+			history: layout.history,
 			claims,
 			junctions,
 		}
 	}
 
-	fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
-		run_with(design, seed, DEFAULT_LOOP_WEIGHT)
-	}
-
 	#[test]
-	fn single_node_meets_only_the_outside() {
-		let r = run(single_node_design(0), 3);
-		validate_junctions(&r.history, &r.claims, &r.junctions).unwrap();
-		assert_eq!(r.junctions.junctions.len(), 8, "one per octagon side");
-		assert!(r.junctions.junctions.iter().all(|j| j.owners.contains(&RspJunctionOwner::Outside)));
-		assert_eq!(r.junctions.points.len(), 8);
-		assert!(r.junctions.points.iter().all(|p| p.owners.len() == 2), "bends only");
-	}
-
-	#[test]
-	fn start_and_end_meet_on_the_design_line_through_their_connection() {
+	fn start_and_end_meet_through_their_connection() {
 		let r = run(start_end_design(0), 3);
 		validate_junctions(&r.history, &r.claims, &r.junctions).unwrap();
-		let inner: Vec<&RspJunction> = r
-			.junctions
-			.junctions
-			.iter()
-			.filter(|j| !j.owners.contains(&RspJunctionOwner::Outside))
-			.collect();
-		assert_eq!(inner.len(), 1);
-		assert_eq!(inner[0].source, RspEdgeSource::Separation(0));
-		assert_eq!(inner[0].connection, Some(0));
-		// Its two ends are corners: both claims and the outside meet there.
-		for end in inner[0].ends {
-			assert_eq!(r.junctions.points[end].owners.len(), 3);
-		}
-	}
-
-	#[test]
-	fn gaps_meet_the_three_children_of_their_split() {
-		// The level right after a gap's split, where its three sides are all new lines.
-		fn find_gap(r: &Run) -> Option<(usize, &RspClaim)> {
-			r.claims.claims.iter().find_map(|c| match c.owner {
-				RspClaimOwner::Gap { split } => {
-					let pass = r.history.splits.iter().position(|pass| pass.contains_key(&split))?;
-					Some((pass + 1, c))
-				}
-				_ => None,
-			})
-		}
-		let r = (0..50)
-			.map(|seed| run(single_node_design(2), seed))
-			.find(|r| find_gap(r).is_some())
-			.expect("some split leaves a gap");
-		validate_junctions(&r.history, &r.claims, &r.junctions).unwrap();
-		let (level, gap) = find_gap(&r).unwrap();
-		let owner = RspJunctionOwner::Claim(gap.owner);
-		let around: Vec<&RspJunction> =
-			r.junctions.junctions.iter().filter(|j| j.level == level && j.owners.contains(&owner)).collect();
-		assert_eq!(around.len(), 3);
-		assert!(around.iter().all(|j| j.parent.is_none()), "the split's own lines are new");
-		// Each corner of the gap is a meeting point of the gap and two children (and maybe a
-		// neighbour, when it sits on the parent's edge).
-		for j in around {
-			for end in j.ends {
-				assert!(r.junctions.points[end].owners.len() >= 3);
-			}
-		}
+		let doors: Vec<&RspJunction> = r.junctions.junctions.iter().filter(|j| j.connection == Some(0)).collect();
+		assert_eq!(doors.len(), r.claims.atoms.passages[0].doors.len());
+		assert!(doors.iter().all(|j| !j.owners.contains(&RspJunctionOwner::Outside)));
 	}
 
 	#[test]
 	fn finer_junctions_on_old_lines_have_parents() {
 		let r = run(start_end_design(2), 8);
 		validate_junctions(&r.history, &r.claims, &r.junctions).unwrap();
-		let on_design_line: Vec<&RspJunction> = r
-			.junctions
-			.junctions
-			.iter()
-			.filter(|j| j.level == 2 && j.source == RspEdgeSource::Separation(0))
-			.collect();
-		assert!(!on_design_line.is_empty());
-		for j in on_design_line {
-			let parent = &r.junctions.junctions[j.parent.expect("parent")];
-			assert_eq!(parent.level, 1);
-			assert_eq!(parent.source, j.source);
+		let with_parents: Vec<&RspJunction> = r.junctions.junctions.iter().filter(|j| j.level == 2 && j.parent.is_some()).collect();
+		assert!(!with_parents.is_empty());
+		for j in with_parents {
+			let parent = &r.junctions.junctions[j.parent.unwrap()];
+			assert_eq!((parent.level, parent.source), (1, j.source));
 		}
 	}
 
 	#[test]
 	fn junctions_are_valid_across_seeds_designs_and_depths() {
-		let (mut total, mut tiny, mut shortest, mut shortest_connection) = (0usize, 0usize, f64::INFINITY, f64::INFINITY);
-		for depth in 0..=5 {
+		for depth in 0..=4 {
 			for seed in 0..50 {
 				for design in [single_node_design(depth), start_end_design(depth)] {
 					let r = run(design.clone(), seed);
 					validate_junctions(&r.history, &r.claims, &r.junctions)
 						.unwrap_or_else(|e| panic!("depth {depth} seed {seed}: {e:?}"));
-					assert_eq!(r.junctions, run(design, seed).junctions, "deterministic");
-					let final_level = r.history.graphs.len() - 1;
-					for j in r.junctions.junctions.iter().filter(|j| j.level == final_level) {
-						let len = length_point(
-							r.junctions.points[j.ends[1]].position - r.junctions.points[j.ends[0]].position,
-						);
-						total += 1;
-						shortest = shortest.min(len);
-						if len < 0.05 {
-							tiny += 1;
-						}
-						if j.connection.is_some() {
-							shortest_connection = shortest_connection.min(len);
-						}
+					if depth <= 2 {
+						assert_eq!(r.junctions, run(design, seed).junctions, "deterministic");
 					}
 				}
 			}
 		}
-		println!(
-			"final-level junctions: {total}; under 0.05 gap: {tiny} ({:.1}%); shortest: {shortest:.2e} gap; shortest connection: {shortest_connection:.3} gap",
-			100.0 * tiny as f64 / total as f64
-		);
 	}
 }

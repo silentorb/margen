@@ -237,27 +237,23 @@ typedef struct MargenRspConstraint {
 	float angle;
 } MargenRspConstraint;
 
-/* RSP graph (docs/rsp-flow.md): design input -> graph subdivision -> layout ->
- * absolute scale -> atoms (or line-cut claims) -> junctions -> articulation -> scene. Every
+/* RSP graph (docs/rsp-flow.md): design input -> layout ->
+ * absolute scale -> atoms -> junctions -> articulation -> scene. Every
  * output is in metres. */
-
-/* MargenRspGraphConfig.realization: how ownership divides the world. */
-#define MARGEN_RSP_REALIZATION_ATOMS 0u  /* convex atoms grown from the hierarchy (default) */
-#define MARGEN_RSP_REALIZATION_CLAIMS 1u /* nested convex claims cut by separation lines */
 
 /*
  * design: 0 = single node, 1 = start -> end (end east of start); anything else is
  * MARGEN_ERR_INVALID_ARGUMENT. subdivisions: level of the design nodes (clamped >= 0).
  * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
  * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap (metres
- * between the two sides of every separation, > 0; absolute scale; default 10 with atoms, 4 with
- * claims), angle_tolerance 20 degrees (largest deviation of a priority-1 edge; radians,
- * in (0, pi/2)). realization: MARGEN_RSP_REALIZATION_ATOMS or _CLAIMS (anything else is
- * atoms). off_route_priority 0.6 (in (0, 1]): priority of a child that carries none of its
+ * between the two sides of every separation, > 0; absolute scale; default 10;
+ * one too small for a door, under about 7.3, fails with DoesNotFit),
+ * angle_tolerance 20 degrees (largest deviation of a priority-1 edge; radians,
+ * in (0, pi/2)). off_route_priority 0.6 (in (0, 1]): priority of a child that carries none of its
  * parent's connections, as a fraction of the parent's; 1 gives every node priority 1 (no
  * bending). weak_angle_tolerance 60 degrees (largest
  * deviation of a priority-0 edge; radians, in (0, pi/2), raised to angle_tolerance if
- * below it; line-cut claims ignore it). A zero-initialised config takes every default.
+ * below it). A zero-initialised config takes every default.
  */
 typedef struct MargenRspGraphConfig {
 	int32_t design;
@@ -266,7 +262,6 @@ typedef struct MargenRspGraphConfig {
 	float orientation_jitter;
 	float gap;
 	float angle_tolerance;
-	uint32_t realization;
 	float off_route_priority;
 	float weak_angle_tolerance;
 } MargenRspGraphConfig;
@@ -280,7 +275,7 @@ void margen_rsp_graph_free(MargenRspGraph *handle);
 /*
  * Every node of every level, sorted by id, with parallel parent ids (UINT32_MAX for
  * design nodes), levels and positions (metres, margen XY, +Y north). Split nodes
- * sit at the anchor their children are placed around. With atoms, layout may add nodes
+ * sit at the anchor their children are placed around. Layout may add nodes
  * where a connection turns: only the last layer holds them, and their parent is the split
  * the connection crosses (UINT32_MAX for the design's connection). Pointers valid until
  * margen_rsp_graph_free.
@@ -321,17 +316,15 @@ MargenStatus margen_rsp_graph_layers(
 
 /* Claim owner kinds (margen_rsp_graph_claims). */
 #define MARGEN_RSP_CLAIM_NODE 0u /* owner id = node id (any level) */
-#define MARGEN_RSP_CLAIM_GAP 1u  /* owner id = id of the split that left the gap (atoms: owned space) */
-#define MARGEN_RSP_CLAIM_ROUTE 3u  /* atoms: owner id = final-layer constraint index the route realizes */
-#define MARGEN_RSP_CLAIM_DESIGN 4u /* atoms: space between design nodes; owner id = 0 */
+#define MARGEN_RSP_CLAIM_GAP 1u  /* owner id = id of the split whose spacing left the space */
+#define MARGEN_RSP_CLAIM_ROUTE 3u  /* owner id = final-layer constraint index the route realizes */
+#define MARGEN_RSP_CLAIM_DESIGN 4u /* space between design nodes; owner id = 0 */
 
 /*
- * Claims (docs/rsp.md, Claims and Atoms): the convex world outline (counter-clockwise,
+ * Claims (docs/rsp.md, Atoms): the convex world outline (counter-clockwise,
  * metres), then every claim with its owner kind and id and its convex
- * counter-clockwise points at points[point_offsets[k] .. + point_counts[k]]. Line-cut
- * claims: node claims first by node id (one per node of every level), then gap claims by
- * split id. Atoms: one claim per atom (final-level owners: rooms, routes, owned space);
- * a room is several atoms.
+ * counter-clockwise points at points[point_offsets[k] .. + point_counts[k]]. One claim per
+ * atom (final-level owners: rooms, routes, owned space); a room is several atoms.
  * Pointers valid until margen_rsp_graph_free.
  */
 MargenStatus margen_rsp_graph_claims(
@@ -348,9 +341,8 @@ MargenStatus margen_rsp_graph_claims(
 /* Junction owner kind beside MARGEN_RSP_CLAIM_NODE / _GAP: beyond the world outline. */
 #define MARGEN_RSP_OUTSIDE 2u
 /* Junction source kinds: the line a junction lies on. */
-#define MARGEN_RSP_SOURCE_SEPARATION 0u /* source_index = separation line index */
 #define MARGEN_RSP_SOURCE_WORLD 1u      /* source_index = world edge (point i to i + 1) */
-#define MARGEN_RSP_SOURCE_ATOM 2u       /* atoms: source_index = wall between two atoms */
+#define MARGEN_RSP_SOURCE_ATOM 2u       /* source_index = wall between two atoms */
 
 /* Where two owners meet on one line. Indices are UINT32_MAX when absent. */
 typedef struct MargenRspJunction {
@@ -360,7 +352,7 @@ typedef struct MargenRspJunction {
 	uint32_t ends[2];        /* meeting point indices */
 	uint32_t source_kind;
 	uint32_t source_index;
-	uint32_t connection; /* final level: realized constraint index in the last layer (atoms: two
+	uint32_t connection; /* final level: realized constraint index in the last layer (two
 	                        junctions, a route's ends, when the rooms don't touch) */
 	uint32_t parent;     /* containing junction one level up */
 } MargenRspJunction;
@@ -422,8 +414,8 @@ typedef struct MargenRspOpening {
 
 /*
  * Baseline articulation of the final level (docs/rsp.md, Articulation): every form (walls,
- * posts, lintels, cover forms, thresholds), every space claim's floor (atoms: one per
- * atom of a room or route), and every connection's openings (by constraint index; atoms:
+ * posts, lintels, cover forms, thresholds), every space claim's floor (one per
+ * atom of a room or route), and every connection's openings (by constraint index:
  * two when it runs through a route). Forms and floors index the shared points
  * (counter-clockwise, metres). Pointers valid until margen_rsp_graph_free.
  */

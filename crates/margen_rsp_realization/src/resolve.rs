@@ -8,12 +8,12 @@ use margen_rsp_generation::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::articulation::{
-	choose, choose_articulations, line_owner, node_levels, node_parents, RspArticulationPool, RspBand,
+	choose, choose_articulations, line_owner, node_levels, RspArticulationPool, RspBand,
 	RspCornerContext, RspCornerWall, RspJunctionCase, RspSegmentContext,
 };
 use crate::baseline::baseline_pool;
 use crate::capability::RspAccept;
-use crate::geometry::{crossing_along, left_normal, ring_area, ring_is_convex, simplify_ring};
+use crate::geometry::{left_normal, ring_area, simplify_ring};
 use crate::model::{
 	RspArticulation, RspArticulationConfig, RspArticulationError, RspCorner, RspFloor, RspForm, RspFormOwner,
 	RspOpening,
@@ -194,8 +194,6 @@ pub fn articulate_with(
 
 	// Floors and rims.
 	let mut rims: Vec<Rim> = Vec::new();
-	// Atoms of one room meet without walls: an edge with no junction has no inset.
-	let default_inset = if claims.is_atoms() { 0.0 } else { sizes.wall_thickness * 0.5 };
 	for (index, (_, claim)) in level_tiling(history, claims, final_level).into_iter().enumerate() {
 		if !is_space(&RspJunctionOwner::Claim(claim.owner)) {
 			continue;
@@ -205,7 +203,8 @@ pub fn articulate_with(
 			.map(|i| {
 				let a = claim.region.points[i];
 				let edge = claim.region.points[(i + 1) % n] - a;
-				let inset = insets.get(&(claim.owner, claim.sources[i])).copied().unwrap_or(default_inset);
+				// Atoms of one room meet without walls: an edge with no junction has no inset.
+				let inset = insets.get(&(claim.owner, claim.sources[i])).copied().unwrap_or(0.0);
 				(a, edge * (1.0 / length_point(edge)), inset)
 			})
 			.collect();
@@ -215,22 +214,20 @@ pub fn articulate_with(
 			floor = clip_half_plane_tagged(&floor.0, &floor.1, outward, dot_point(outward, *a) - inset, i);
 		}
 		let (mut region, mut tags) = floor;
-		// Atoms: where several atoms of a room meet in one point, uninset edges leave floor
+		// Where several atoms of a room meet in one point, uninset edges leave floor
 		// edges of rounding length, or split one edge at a collinear point. Both are merged.
-		if claims.is_atoms() {
-			while region.points.len() > 3 {
-				let m = region.points.len();
-				if let Some(k) = (0..m).find(|k| length_point(region.points[(k + 1) % m] - region.points[*k]) <= eps) {
-					// Edge `k` goes with its start point; the edge before it now reaches its end.
-					region.points.remove(k);
-					tags.remove(k);
-				} else if let Some(k) = (0..m).find(|k| tags[*k] == tags[(k + 1) % m]) {
-					// Two floor edges along one claim edge: a collinear point between them.
-					region.points.remove((k + 1) % m);
-					tags.remove((k + 1) % m);
-				} else {
-					break;
-				}
+		while region.points.len() > 3 {
+			let m = region.points.len();
+			if let Some(k) = (0..m).find(|k| length_point(region.points[(k + 1) % m] - region.points[*k]) <= eps) {
+				// Edge `k` goes with its start point; the edge before it now reaches its end.
+				region.points.remove(k);
+				tags.remove(k);
+			} else if let Some(k) = (0..m).find(|k| tags[*k] == tags[(k + 1) % m]) {
+				// Two floor edges along one claim edge: a collinear point between them.
+				region.points.remove((k + 1) % m);
+				tags.remove((k + 1) % m);
+			} else {
+				break;
 			}
 		}
 		if region.is_empty() {
@@ -242,7 +239,7 @@ pub fn articulate_with(
 		}
 		out.floors.push(RspFloor {
 			claim: claim.owner,
-			atom: claims.is_atoms().then_some(index),
+			atom: index,
 			region: region.clone(),
 		});
 		rims.push(Rim {
@@ -292,19 +289,12 @@ pub fn articulate_with(
 	for rim in &rims {
 		let n = rim.edges.len();
 		let m = rim.floor.len();
-		// Atoms: an edge inside a room has no inset, so a strip along a neighbouring wall can
-		// reach past the atom's own edge. Every rim piece is kept to its atom.
-		let atoms = claims.is_atoms();
+		// An edge inside a room has no inset, so a strip along a neighbouring wall can reach past
+		// the atom's own edge. Every rim piece is kept to its atom.
 		let weld = 1e-6 * (placement.gap + sizes.wall_thickness);
 		let keep = |region: RspRegion| -> Option<RspRegion> {
-			let region = if atoms {
-				RspRegion {
-					points: simplify_ring(&clip_to(&region, &rim.claim.region).points, eps),
-				}
-			} else {
-				region
-			};
-			(region.points.len() >= 3 && ring_area(&region.points) > eps * eps).then_some(region)
+			let points = simplify_ring(&clip_to(&region, &rim.claim.region).points, eps);
+			(points.len() >= 3 && ring_area(&points) > eps * eps).then_some(RspRegion { points })
 		};
 		let points: Vec<usize> = claim_points.get(&rim.claim.owner).map(|s| s.iter().copied().collect()).unwrap_or_default();
 		let nearest_point = |q: RspPoint| {
@@ -317,7 +307,6 @@ pub fn articulate_with(
 		for k in 0..m {
 			let f = rim.floor[k];
 			let (a, b) = (rim.tags[(k + m - 1) % m], rim.tags[k]);
-			let mut ring = vec![f, rim.at(a, rim.along(a, f), 0.0)];
 			let mut chain = Vec::new();
 			let mut i = (a + 1) % n;
 			loop {
@@ -327,49 +316,26 @@ pub fn articulate_with(
 				}
 				i = (i + 1) % n;
 			}
-			ring.extend(chain.iter().copied());
-			ring.push(rim.at(b, rim.along(b, f), 0.0));
-			// Atoms: a corner of the atom inside its room is no meeting point; only corners on
-			// junctions join the group, or else the meeting point nearest the floor corner.
-			let chain_points: Vec<usize> = if atoms {
-				let on: Vec<usize> = chain
-					.iter()
-					.filter_map(|q| nearest_point(*q).filter(|p| length_point(position(*p) - *q) <= weld))
-					.collect();
-				if on.is_empty() { nearest_point(f).into_iter().collect() } else { on }
-			} else {
-				chain.iter().filter_map(|q| nearest_point(*q)).collect()
-			};
+			// A corner of the atom inside its room is no meeting point; only corners on junctions
+			// join the group, or else the meeting point nearest the floor corner.
+			let on: Vec<usize> = chain
+				.iter()
+				.filter_map(|q| nearest_point(*q).filter(|p| length_point(position(*p) - *q) <= weld))
+				.collect();
+			let chain_points = if on.is_empty() { nearest_point(f).into_iter().collect() } else { on };
 			let Some(&first) = chain_points.first() else {
 				continue;
 			};
 			for p in &chain_points {
 				groups.union(first, *p);
 			}
-			if atoms {
-				// The floor corner's outward wedge, between the perpendiculars of its two floor
-				// edges: outside a convex floor, those wedges and the strips along its edges
-				// partition the plane, so the pieces are convex and disjoint.
-				let (da, db) = (rim.edges[a].1, rim.edges[b].1);
-				let wedge = margen_rsp::clip_half_plane(&rim.claim.region, da * -1.0, -dot_point(da, f));
-				let wedge = margen_rsp::clip_half_plane(&wedge, db, dot_point(db, f));
-				pieces.extend(keep(wedge).map(|r| (first, r)));
-				continue;
-			}
-			let ring = simplify_ring(&ring, eps);
-			if ring.len() < 3 || ring_area(&ring) <= eps * eps {
-				continue;
-			}
-			if ring_is_convex(&ring, eps * eps) {
-				pieces.extend(keep(RspRegion { points: ring }).map(|r| (first, r)));
-			} else {
-				for w in 1..ring.len() - 1 {
-					let triangle = vec![ring[0], ring[w], ring[w + 1]];
-					if ring_area(&triangle) > eps * eps {
-						pieces.extend(keep(RspRegion { points: triangle }).map(|r| (first, r)));
-					}
-				}
-			}
+			// The floor corner's outward wedge, between the perpendiculars of its two floor edges:
+			// outside a convex floor, those wedges and the strips along its edges partition the
+			// plane, so the pieces are convex and disjoint.
+			let (da, db) = (rim.edges[a].1, rim.edges[b].1);
+			let wedge = margen_rsp::clip_half_plane(&rim.claim.region, da * -1.0, -dot_point(da, f));
+			let wedge = margen_rsp::clip_half_plane(&wedge, db, dot_point(db, f));
+			pieces.extend(keep(wedge).map(|r| (first, r)));
 		}
 		// Along each floor edge: the rim between wall bodies.
 		for e in 0..n {
@@ -439,7 +405,6 @@ pub fn articulate_with(
 	for (p, region) in pieces {
 		rim_of.entry(groups.find(p)).or_default().push(region);
 	}
-	let parents = node_parents(history);
 	let levels = node_levels(history);
 	let level_owners = margen_rsp_generation::LevelOwners::new(history);
 	for (root, rim) in rim_of {
@@ -452,7 +417,7 @@ pub fn articulate_with(
 		// Owner: the finest split among the lines meeting here (T-corners go to the partition).
 		let owner: Option<RspNodeId> = touching
 			.iter()
-			.map(|j| line_owner(claims, &level_owners, &parents, &levels, junctions.junctions[*j].source))
+			.map(|j| line_owner(claims, &level_owners, &levels, junctions.junctions[*j].source))
 			.max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
 			.and_then(|(o, _)| o);
 		let sides: BTreeSet<RspJunctionOwner> = touching.iter().flat_map(|j| junctions.junctions[*j].owners).collect();
@@ -507,7 +472,6 @@ pub fn articulate_with(
 	}
 
 	// Segments: wall bodies, with openings on connections.
-	let last = &history.graphs[final_level];
 	for &j in &finals {
 		let junction = &junctions.junctions[j];
 		let choice = out.choices[j];
@@ -519,15 +483,8 @@ pub fn articulate_with(
 		}
 		let (from, to) = (position(junction.ends[0]), position(junction.ends[1]));
 		let direction = (to - from) * (1.0 / length_point(to - from));
-		// Atoms: a door wall was chosen for the passage, and the opening sits at its middle.
-		let opening_at = junction.connection.map(|c| {
-			if claims.is_atoms() {
-				return length_point(to - from) * 0.5;
-			}
-			let constraint = &last.constraints[c];
-			let (a, b) = (placement.positions[&constraint.reference], placement.positions[&constraint.subject]);
-			crossing_along(from, direction, a, b).unwrap_or_else(|| dot_point(direction, (a + b) * 0.5 - from))
-		});
+		// A door wall was made for the passage, and the opening sits at its middle.
+		let opening_at = junction.connection.map(|_| length_point(to - from) * 0.5);
 		let context = RspSegmentContext {
 			case: choice.case,
 			from,

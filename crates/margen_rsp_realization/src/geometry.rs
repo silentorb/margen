@@ -1,6 +1,6 @@
 //! Small planar helpers for articulation.
 
-use margen_rsp::{cross_point, dot_point, length_point, RspPoint, RspRegion};
+use margen_rsp::{cross_point, length_point, RspPoint, RspRegion};
 
 /// The unit normal on the left of `direction`.
 pub fn left_normal(direction: RspPoint) -> RspPoint {
@@ -52,18 +52,6 @@ pub fn simplify_ring(ring: &[RspPoint], eps: f64) -> Vec<RspPoint> {
 	}
 }
 
-/// Every turn of a counter-clockwise ring is a left turn.
-pub fn ring_is_convex(ring: &[RspPoint], eps: f64) -> bool {
-	let n = ring.len();
-	n >= 3
-		&& (0..n).all(|i| {
-			let a = ring[i];
-			let b = ring[(i + 1) % n];
-			let c = ring[(i + 2) % n];
-			cross_point(b - a, c - b) >= -eps
-		})
-}
-
 /// The part of segment `a → b` inside a convex counter-clockwise region widened by
 /// `margin`, as a parameter interval within `[0, 1]`.
 pub fn segment_span_in_region(region: &RspRegion, a: RspPoint, b: RspPoint, margin: f64) -> Option<(f64, f64)> {
@@ -95,18 +83,6 @@ pub fn segment_span_in_region(region: &RspRegion, a: RspPoint, b: RspPoint, marg
 	(lo <= hi).then_some((lo, hi))
 }
 
-/// Where segment `a → b` crosses the line through `origin` along unit `direction`: the
-/// distance along the line from `origin`, or `None` when parallel.
-pub fn crossing_along(origin: RspPoint, direction: RspPoint, a: RspPoint, b: RspPoint) -> Option<f64> {
-	let n = left_normal(direction);
-	let (da, db) = (dot_point(n, a - origin), dot_point(n, b - origin));
-	if (da - db).abs() < 1e-12 {
-		return None;
-	}
-	let x = a + (b - a) * (da / (da - db));
-	Some(dot_point(direction, x - origin))
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -116,11 +92,9 @@ mod tests {
 	}
 
 	#[test]
-	fn convexity_of_rings() {
+	fn areas_of_rings() {
 		let l_shape = [p(0.0, 0.0), p(2.0, 0.0), p(2.0, 1.0), p(1.0, 1.0), p(1.0, 2.0), p(0.0, 2.0)];
-		assert!(!ring_is_convex(&l_shape, 1e-12));
 		assert!((ring_area(&l_shape) - 3.0).abs() < 1e-12);
-		assert!(ring_is_convex(&[p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0)], 1e-12));
 	}
 
 	#[test]
@@ -139,6 +113,5 @@ mod tests {
 		let span = segment_span_in_region(&square, p(0.0, -0.0), p(1.0, -0.0), 1e-9).unwrap();
 		assert!((span.0 - 0.0).abs() < 1e-9 && (span.1 - 1.0).abs() < 1e-9);
 		assert_eq!(segment_span_in_region(&square, p(0.0, 2.0), p(1.0, 2.0), 0.0), None);
-		assert_eq!(crossing_along(p(0.0, 0.0), p(1.0, 0.0), p(0.5, -1.0), p(0.5, 1.0)), Some(0.5));
 	}
 }
