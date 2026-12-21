@@ -3,7 +3,8 @@
 //!
 //! The world is divided into small convex **atoms** grown from the hierarchy, and every atom
 //! belongs to exactly one owner:
-//! - a **room** (a final node): a small cluster of atoms around its point;
+//! - a **room** (a final node): a small cluster of atoms around its point, filling its reach
+//!   (`docs/rsp.md`, Reach);
 //! - a **route** ([`RspClaimOwner::Route`]): a chain of atoms joining two connected rooms
 //!   too far apart to share a wall;
 //! - **owned space**: everything else, owned by the split whose spacing stretched it open
@@ -18,13 +19,18 @@
 //!
 //! Small steps, all deterministic for a given dice:
 //! 1. The world outline ([`world_outline`]).
-//! 2. Passages: every connection's atoms along its path, with a door between each neighbouring
-//!    pair (`plan_passages`). They never move, and nothing placed later may cut a door.
-//! 3. Rooms: the atoms facing a room's connections come with their passages; more are added
-//!    between them up to the room's count. All sit at one distance from the room's point and
-//!    nothing else comes within half a gap of it, so they meet there and the room is one piece.
+//! 2. Passages: every connection's atoms along its path, from arm end to arm end where rooms reach
+//!    along it, with a door between each neighbouring pair (`plan_passages`). They never move, and
+//!    nothing placed later may cut a door.
+//! 3. Rooms: the atoms facing a room's connections come with their passages. Each arm is a chain
+//!    of the room's atoms like a path's, and so is each outline edge between two arms at least
+//!    [`LONG_ARM`] long, their walls reserved like doors. The room's point and arm ends are hubs:
+//!    every chain meeting one starts at the same distance from it and nothing else comes within
+//!    half a gap of it, so they meet there. Chains and hubs join every atom of a room into one
+//!    piece. A room's size is its reach, decided in layout ([`crate::RspDistanceConfig`]).
 //! 4. Fill: Poisson-disk sampling outward from those; the spacing grows with the height
-//!    of the node owning each spot.
+//!    of the node owning each spot. Nothing comes within half a gap of a room's outline, and what
+//!    lies deeper inside it belongs to the room.
 //! 5. Relaxation: a few Lloyd rounds, for the fill only.
 //! 6. Owned space for the rest.
 
@@ -40,9 +46,10 @@ use crate::claims::{world_outline, RspClaim, RspClaimOwner, RspClaims, RspEdgeSo
 use crate::distances::RspPlacement;
 use crate::graph_subdivision::RspGraphHistory;
 use crate::passages::{cuts_segment, plan_passages, PassagePlan, PlannedDoor, RspDoorFit, PATH_CLEARANCE};
+use crate::reach::LONG_ARM;
 use crate::separations::node_parents;
 
-/// Atom sizes and counts, in metres.
+/// Atom sizes, in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RspAtomConfig {
 	/// Distance between neighbouring atoms near rooms, except along paths, where it follows from
@@ -52,12 +59,6 @@ pub struct RspAtomConfig {
 	pub coarsening: f64,
 	/// Lloyd rounds after filling.
 	pub relax_rounds: usize,
-	/// Atoms per room: dead ends (one connection), rooms with two or three, and the rest. A room
-	/// always has one facing each of its connections, and fewer than this where a passing path
-	/// leaves no space for more.
-	pub dead_end_atoms: usize,
-	pub room_atoms: usize,
-	pub hub_atoms: usize,
 	/// Narrowest wall a door goes through: an opening plus the wall around it.
 	pub door_span: f64,
 }
@@ -68,9 +69,6 @@ impl Default for RspAtomConfig {
 			spacing: 6.0,
 			coarsening: 0.35,
 			relax_rounds: 2,
-			dead_end_atoms: 5,
-			room_atoms: 3,
-			hub_atoms: 4,
 			door_span: 3.2,
 		}
 	}
@@ -341,19 +339,40 @@ fn drop_tiny_edges(cell: &mut (RspRegion, Vec<RspEdgeSource>), tolerance: f64) {
 	}
 }
 
-/// What later atoms must leave as planned: the space around each room's point, and the doors.
+/// Distance from `p` to the segment `[a, b]`.
+fn segment_distance(p: RspPoint, [a, b]: [RspPoint; 2]) -> f64 {
+	let d = b - a;
+	let t = (dot_point(p - a, d) / dot_point(d, d).max(1e-300)).clamp(0.0, 1.0);
+	length_point(p - (a + d * t))
+}
+
+/// Whether `p` lies strictly inside the triangle `[a, b, c]`, either way round.
+fn in_triangle(p: RspPoint, [a, b, c]: [RspPoint; 3]) -> bool {
+	let side = |u: RspPoint, v: RspPoint| margen_rsp::cross_point(v - u, p - u);
+	let (x, y, z) = (side(a, b), side(b, c), side(c, a));
+	(x > 0.0 && y > 0.0 && z > 0.0) || (x < 0.0 && y < 0.0 && z < 0.0)
+}
+
+/// What later atoms must leave as planned: the space around each room's point, arm ends and
+/// outline, and the doors.
 struct Reserved<'a> {
+	/// Rooms' points and arm ends.
 	rooms: &'a [RspPoint],
+	/// Rooms' arms and outline edges.
+	segments: &'a [[RspPoint; 2]],
 	/// Each door with the site of one of its two atoms.
 	doors: Vec<(PlannedDoor, RspPoint)>,
-	/// Everything here reaches at most half a gap from its point (a room's, or a door's middle).
+	/// Everything here reaches at most half a gap from its point (a room's, or a door's middle),
+	/// or from its segment.
 	reach: f64,
 	room_grid: Grid,
 	door_grid: Grid,
+	/// Each segment in every cell within `reach` of it.
+	segment_cells: BTreeMap<(i64, i64), Vec<usize>>,
 }
 
 impl<'a> Reserved<'a> {
-	fn new(rooms: &'a [RspPoint], doors: &[PlannedDoor], sites: &[RspPoint], gap: f64, origin: RspPoint) -> Self {
+	fn new(rooms: &'a [RspPoint], segments: &'a [[RspPoint; 2]], doors: &[PlannedDoor], sites: &[RspPoint], gap: f64, origin: RspPoint) -> Self {
 		let reach = PATH_CLEARANCE * gap;
 		let (mut room_grid, mut door_grid) = (Grid::new(reach, origin), Grid::new(reach, origin));
 		for (i, p) in rooms.iter().enumerate() {
@@ -362,7 +381,17 @@ impl<'a> Reserved<'a> {
 		for (i, door) in doors.iter().enumerate() {
 			door_grid.insert((door.start + door.end) * 0.5, i);
 		}
-		Self { rooms, doors: doors.iter().map(|door| (*door, sites[door.atoms[0]])).collect(), reach, room_grid, door_grid }
+		let mut segment_cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+		for (i, [a, b]) in segments.iter().enumerate() {
+			let margin = RspPoint::new(reach, reach);
+			let (lo, hi) = (room_grid.key(RspPoint::new(a.x.min(b.x), a.y.min(b.y)) - margin), room_grid.key(RspPoint::new(a.x.max(b.x), a.y.max(b.y)) + margin));
+			for kx in lo.0..=hi.0 {
+				for ky in lo.1..=hi.1 {
+					segment_cells.entry((kx, ky)).or_default().push(i);
+				}
+			}
+		}
+		Self { rooms, segments, doors: doors.iter().map(|door| (*door, sites[door.atoms[0]])).collect(), reach, room_grid, door_grid, segment_cells }
 	}
 
 	fn near(grid: &Grid, p: RspPoint) -> impl Iterator<Item = usize> + '_ {
@@ -377,28 +406,10 @@ impl<'a> Reserved<'a> {
 	}
 
 	fn blocks(&self, p: RspPoint) -> bool {
-		Self::near(&self.room_grid, p).any(|i| length_point(self.rooms[i] - p) < self.reach) || self.cuts_door(p)
+		Self::near(&self.room_grid, p).any(|i| length_point(self.rooms[i] - p) < self.reach)
+			|| self.segment_cells.get(&self.room_grid.key(p)).is_some_and(|list| list.iter().any(|i| segment_distance(p, self.segments[*i]) < self.reach))
+			|| self.cuts_door(p)
 	}
-}
-
-/// `count` directions between those given, sharing out the widest gaps evenly.
-fn directions_between(given: &[f64], count: usize) -> Vec<f64> {
-	let mut sorted: Vec<f64> = given.iter().map(|t| t.rem_euclid(TAU)).collect();
-	sorted.sort_by(f64::total_cmp);
-	let mut gaps: Vec<(f64, f64, usize)> = (0..sorted.len())
-		.map(|i| {
-			let next = sorted.get(i + 1).copied().unwrap_or(sorted[0] + TAU);
-			(sorted[i], next - sorted[i], 0)
-		})
-		.collect();
-	for _ in 0..count {
-		let share = |(_, width, inside): &(f64, f64, usize)| width / (inside + 1) as f64;
-		let widest = (0..gaps.len()).max_by(|a, b| share(&gaps[*a]).total_cmp(&share(&gaps[*b])).then(b.cmp(a)));
-		if let Some(i) = widest {
-			gaps[i].2 += 1;
-		}
-	}
-	gaps.into_iter().flat_map(|(start, width, inside)| (1..=inside).map(move |k| start + width * k as f64 / (inside + 1) as f64)).collect()
 }
 
 /// Ownership (atoms): divide the world into atoms owned by the hierarchy. Reads the final graph's
@@ -416,7 +427,6 @@ pub fn derive_atoms(
 	if ids.is_empty() {
 		return Err(RspAtomsError::NoRooms);
 	}
-	let n = ids.len();
 	let index: BTreeMap<RspNodeId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
 	let parents = parents(history);
 	let final_level = history.graphs.len() - 1;
@@ -446,43 +456,65 @@ pub fn derive_atoms(
 	let radius_at = |p: RspPoint| config.spacing * (1.0 + config.coarsening * height(space_owner(p)) as f64);
 	let max_radius = config.spacing * (1.0 + config.coarsening * final_level as f64);
 
-	// Passages, then the rest of each room around its point.
-	let PassagePlan { mut sites, atoms: passage_atoms, doors } = plan_passages(&connections, &rooms, placement.gap, &fit);
-	let mut owners: Vec<Option<RspClaimOwner>> = vec![None; sites.len()];
-	let mut facing: Vec<Vec<usize>> = vec![Vec::new(); n];
-	for (connection, ([a, b], atoms)) in connections.iter().zip(&passage_atoms).enumerate() {
+	// Passages, from arm end to arm end where rooms reach along them.
+	let ends: Vec<[RspPoint; 2]> = last
+		.constraints
+		.iter()
+		.enumerate()
+		.map(|(k, c)| [c.reference, c.subject].map(|id| placement.edge_end(id, k).unwrap_or(placement.positions[&id])))
+		.collect();
+	let mut plan = plan_passages(&ends, placement.gap, &fit);
+	let mut owners: Vec<Option<RspClaimOwner>> = vec![None; plan.sites.len()];
+	for (connection, ([a, b], atoms)) in connections.iter().zip(&plan.atoms).enumerate() {
 		let (first, last) = (atoms[0], atoms[atoms.len() - 1]);
 		for atom in &atoms[1..atoms.len() - 1] {
 			owners[*atom] = Some(RspClaimOwner::Route { connection });
 		}
 		for (room, atom) in [(*a, first), (*b, last)] {
 			owners[atom] = Some(RspClaimOwner::Node(ids[room]));
-			facing[room].push(atom);
 		}
 	}
-	let reserved = Reserved::new(&rooms, &doors, &sites, placement.gap, min);
-	for (i, facing) in facing.iter().enumerate() {
-		let want = match facing.len() {
-			1 => config.dead_end_atoms,
-			2 | 3 => config.room_atoms,
-			_ => config.hub_atoms,
+	// Each room's reach: chains along its arms and long outline edges; its points and outline
+	// reserved, and the triangles between its point and outline edges for what lies inside.
+	let gap = placement.gap;
+	let mut hubs: Vec<RspPoint> = rooms.clone();
+	let mut segments: Vec<[RspPoint; 2]> = Vec::new();
+	let mut inside: Vec<(RspNodeId, [RspPoint; 3])> = Vec::new();
+	for (i, id) in ids.iter().enumerate() {
+		let arms = placement.arms(*id);
+		let at = rooms[i];
+		let arm_ends: Vec<RspPoint> = arms.iter().map(|arm| arm.end(at, gap)).collect();
+		for (arm, end) in arms.iter().zip(&arm_ends) {
+			let distances = if arm.length >= LONG_ARM { fit.sites(arm.length) } else { fit.arm_sites(arm.length) };
+			let atoms = plan.chain(at, *end, &distances, gap, &fit);
+			owners.extend(atoms.iter().map(|_| Some(RspClaimOwner::Node(*id))));
+			hubs.push(*end);
+			segments.push([at, *end]);
 		}
-		.max(1);
-		let directions: Vec<f64> = facing.iter().map(|atom| sites[*atom] - rooms[i]).map(|d| d.y.atan2(d.x)).collect();
-		let directions = if directions.is_empty() { vec![dice.get_float(TAU as f32) as f64] } else { directions };
-		let more = want.saturating_sub(directions.len());
-		let mut turns = directions_between(&directions, more);
-		if facing.is_empty() {
-			turns.extend(directions);
-		}
-		for t in turns {
-			let site = rooms[i] + RspPoint::new(t.cos(), t.sin()) * (fit.inner * placement.gap);
-			if !reserved.cuts_door(site) {
-				sites.push(site);
-				owners.push(Some(RspClaimOwner::Node(ids[i])));
+		for [a, b] in placement.outline_edges(*id, last) {
+			let (from, to) = (arm_ends[a], arm_ends[b]);
+			segments.push([from, to]);
+			inside.push((*id, [at, from, to]));
+			let length = length_point(to - from) / gap;
+			if arms[a].length >= LONG_ARM && arms[b].length >= LONG_ARM && length >= LONG_ARM {
+				let atoms = plan.chain(from, to, &fit.sites(length), gap, &fit);
+				owners.extend(atoms.iter().map(|_| Some(RspClaimOwner::Node(*id))));
 			}
 		}
 	}
+	let PassagePlan { mut sites, atoms: passage_atoms, doors } = plan;
+	// A room with neither connections nor arms is one atom.
+	let owning: BTreeSet<RspNodeId> = owners.iter().filter_map(|owner| match owner {
+		Some(RspClaimOwner::Node(id)) => Some(*id),
+		_ => None,
+	}).collect();
+	for (i, id) in ids.iter().enumerate() {
+		if !owning.contains(id) {
+			sites.push(rooms[i]);
+			owners.push(Some(RspClaimOwner::Node(*id)));
+		}
+	}
+	let reserved = Reserved::new(&hubs, &segments, &doors, &sites, placement.gap, min);
 	let planned = sites.len();
 	let mut radius = vec![config.spacing; planned];
 
@@ -563,12 +595,13 @@ pub fn derive_atoms(
 		passages.push(RspPassage { doors, route: atoms[1..atoms.len() - 1].to_vec() });
 	}
 
-	// Owned space.
+	// Owned space, apart from what lies inside a room's outline.
+	let inside_room = |p: RspPoint| inside.iter().find(|(_, triangle)| in_triangle(p, *triangle)).map(|(id, _)| RspClaimOwner::Node(*id));
 	let claims = cells
 		.into_iter()
 		.enumerate()
 		.map(|(i, (region, sources))| RspClaim {
-			owner: owners[i].unwrap_or_else(|| space_owner(sites[i])),
+			owner: owners[i].or_else(|| inside_room(sites[i])).unwrap_or_else(|| space_owner(sites[i])),
 			region,
 			sources,
 		})
@@ -750,23 +783,41 @@ mod tests {
 	};
 
 	fn run(design: crate::RspDesign, seed: i32) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
-		run_with(design, seed, 10.0, &RspAtomConfig::default())
+		run_with(design, seed, 10.0, &RspAtomConfig::default(), &RspDistanceConfig::default())
 	}
 
-	fn run_with(design: crate::RspDesign, seed: i32, gap: f64, config: &RspAtomConfig) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
+	fn run_with(
+		design: crate::RspDesign,
+		seed: i32,
+		gap: f64,
+		config: &RspAtomConfig,
+		distance: &RspDistanceConfig,
+	) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
+		let (history, _, atoms) = run_placed(design, seed, gap, config, distance);
+		(history, atoms)
+	}
+
+	/// Lays `design` out with `distance` at the door `config` asks for, then makes atoms.
+	fn run_placed(
+		design: crate::RspDesign,
+		seed: i32,
+		gap: f64,
+		config: &RspAtomConfig,
+		distance: &RspDistanceConfig,
+	) -> (RspGraphHistory, RspPlacement, Result<RspClaims, RspAtomsError>) {
 		let mut dice = Dice::new(seed);
 		let layout = generate_layout(
 			design,
 			&mut dice,
 			DEFAULT_LOOP_WEIGHT,
 			&RspGraphSubdivisionConfig::default(),
-			&RspDistanceConfig { door: config.door_share(gap).expect("the door fits"), ..RspDistanceConfig::default() },
+			&RspDistanceConfig { door: config.door_share(gap).expect("the door fits"), ..*distance },
 		)
 		.expect("layout");
 		let history = layout.history;
 		let placement = apply_absolute_scale(&layout.placement, gap);
 		let atoms = derive_atoms(&history, &placement, config, &mut dice);
-		(history, atoms)
+		(history, placement, atoms)
 	}
 
 	#[test]
@@ -819,18 +870,21 @@ mod tests {
 				for design in crate::test_designs(depth) {
 					for (gap, door_span) in [(3.2 / crate::MAX_DOOR + 1e-9, 3.2), (10.0, 3.2), (10.0, 0.4), (40.0, 3.2)] {
 						for spacing in [0.15 * gap, 6.0 * gap / 10.0, 1.5 * gap] {
-							let atoms = [1, 4, 9][seed as usize % 3];
+							let directions = [0, 4, 9][seed as usize % 3];
 							let config = RspAtomConfig {
 								spacing,
 								door_span,
 								coarsening: [0.0, 0.35, 2.0][seed as usize / 2],
 								relax_rounds: [0, 2, 8][seed as usize % 3],
-								dead_end_atoms: atoms,
-								room_atoms: atoms,
-								hub_atoms: atoms,
 							};
-							let (history, claims) = run_with(design.clone(), seed, gap, &config);
-							let context = || format!("seed {seed} depth {depth} gap {gap} {config:?}");
+							let distance = RspDistanceConfig {
+								dead_end_directions: directions,
+								room_directions: directions,
+								hub_directions: directions,
+								..RspDistanceConfig::default()
+							};
+							let (history, claims) = run_with(design.clone(), seed, gap, &config, &distance);
+							let context = || format!("seed {seed} depth {depth} gap {gap} directions {directions} {config:?}");
 							let claims = claims.unwrap_or_else(|e| panic!("{e:?}: {}", context()));
 							assert_eq!(validate_atoms(&history, &claims), Ok(()), "{}", context());
 						}
@@ -850,13 +904,36 @@ mod tests {
 		assert_eq!(derive_atoms(&history, &placement, &config, &mut Dice::new(1)), Err(RspAtomsError::DoesNotFit));
 	}
 
+	/// Designs asking for reach, over wide settings: every room one piece, every door door-wide,
+	/// and every room owning an atom at each arm's end.
 	#[test]
-	fn directions_share_the_widest_gaps() {
-		let at = |list: &[f64]| list.iter().map(|d: &f64| d.to_radians()).collect::<Vec<_>>();
-		let close = |a: Vec<f64>, b: Vec<f64>| a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-9);
-		assert!(close(directions_between(&at(&[0.0]), 4), at(&[72.0, 144.0, 216.0, 288.0])));
-		assert!(close(directions_between(&at(&[0.0, 90.0]), 2), at(&[180.0, 270.0])));
-		assert!(directions_between(&at(&[0.0, 90.0]), 0).is_empty());
+	fn reach_fills_with_atoms() {
+		let mut failures = Vec::new();
+		for seed in 0..120 {
+			let design = crate::design::tests::random_design(seed);
+			let (gap, door_span) = [(10.0, 3.2), (10.0, 0.4), (3.2 / crate::MAX_DOOR + 1e-9, 3.2), (40.0, 3.2)][seed as usize % 4];
+			let config = RspAtomConfig { door_span, relax_rounds: [0, 2, 8][seed as usize % 3], ..RspAtomConfig::default() };
+			let (history, placement, claims) = run_placed(design, seed, gap, &config, &RspDistanceConfig::default());
+			match claims.and_then(|c| validate_atoms(&history, &c).map(|()| c)) {
+				Ok(c) => {
+					for id in history.graphs.last().unwrap().nodes.keys() {
+						for end in placement.points(*id).into_iter().skip(1) {
+							let depth = |claim: &&RspClaim| margen_rsp::region_depth(&claim.region, end);
+							let holder = c.claims.iter().max_by(|a, b| depth(a).total_cmp(&depth(b))).filter(|claim| depth(claim) > -1e-9 * gap);
+							if holder.is_none_or(|claim| claim.owner != RspClaimOwner::Node(*id)) {
+								failures.push((seed, format!("room {id:?}'s arm end {end:?} lies in {:?}", holder.map(|h| h.owner))));
+							}
+						}
+					}
+					let junctions = crate::derive_junctions(&history, &c);
+					if let Err(e) = crate::validate_junctions(&history, &c, &junctions) {
+						failures.push((seed, format!("{e:?}")));
+					}
+				}
+				Err(e) => failures.push((seed, format!("{e:?}"))),
+			}
+		}
+		assert!(failures.is_empty(), "{} failures: {:?}", failures.len(), &failures[..failures.len().min(20)]);
 	}
 
 	/// Measurements for the docs: `cargo test --release -p margen_rsp_generation report_atoms -- --ignored --nocapture`.

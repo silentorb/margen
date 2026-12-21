@@ -54,8 +54,8 @@ pub struct RspClaims {
 	pub atoms: RspAtomLayout,
 }
 
-/// The world: the hull of every leaf, each widened to a regular octagon whose inscribed circle
-/// has a radius of half the gap, so every leaf lies at least half a gap inside the world. One
+/// The world: the hull of every leaf and its arms' ends, each widened to a regular octagon whose
+/// inscribed circle has a radius of half the gap, so every leaf's reach lies inside the world. One
 /// node, two nodes or collinear nodes still give a proper region.
 pub fn world_outline(history: &RspGraphHistory, placement: &RspPlacement) -> RspRegion {
 	let Some(last) = history.graphs.last() else {
@@ -65,8 +65,8 @@ pub fn world_outline(history: &RspGraphHistory, placement: &RspPlacement) -> Rsp
 	let corners: Vec<RspPoint> = last
 		.nodes
 		.keys()
-		.filter_map(|id| placement.positions.get(id))
-		.flat_map(|p| (0..8).map(move |k| *p + unit_point(PI / 8.0 + f64::from(k) * PI / 4.0) * radius))
+		.flat_map(|id| placement.points(*id))
+		.flat_map(|p| (0..8).map(move |k| p + unit_point(PI / 8.0 + f64::from(k) * PI / 4.0) * radius))
 		.collect();
 	convex_hull(&corners)
 }

@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use crate::clearance::{Moving, Scene, Way};
 use crate::graph_subdivision::{wrap_angle, RspGraphHistory};
 use crate::passages::{RspDoorFit, PATH_CLEARANCE};
+use crate::reach::{outline_edges, RspArm, RspOutlineVertex};
 use crate::separations::{node_parents, parting_sides, RspSeparation};
 
 /// Distance parameters of [`crate::resolve_layout`] (relative units).
@@ -49,6 +50,12 @@ pub struct RspDistanceConfig {
 	/// The width of a door, as a share of the gap: what paths are kept clear for ([`RspDoorFit`]).
 	/// Up to [`crate::MAX_DOOR`].
 	pub door: f64,
+	/// How many directions a room reaches in, its connections included: a dead end, a room with
+	/// two or three connections, and any other. Its free arms ([`crate::RspArm`]) make up the rest,
+	/// one atom long, as many as keep 60° apart ([`crate::reach`]).
+	pub dead_end_directions: usize,
+	pub room_directions: usize,
+	pub hub_directions: usize,
 }
 
 /// Default [`RspDistanceConfig::door`]: a 3.2 m door at a 10 m gap.
@@ -65,11 +72,23 @@ impl Default for RspDistanceConfig {
 			weak_angle_tolerance: DEFAULT_WEAK_ANGLE_TOLERANCE,
 			turns: true,
 			door: DEFAULT_DOOR,
+			dead_end_directions: 5,
+			room_directions: 3,
+			hub_directions: 4,
 		}
 	}
 }
 
 impl RspDistanceConfig {
+	/// How many directions a room with `connections` connections reaches in.
+	pub(crate) fn directions(&self, connections: usize) -> usize {
+		match connections {
+			1 => self.dead_end_directions,
+			2 | 3 => self.room_directions,
+			_ => self.hub_directions,
+		}
+	}
+
 	/// Tolerance of an edge of `priority`: `angle_tolerance` at 1, `weak_angle_tolerance` at 0.
 	pub fn edge_tolerance(&self, priority: f32) -> f64 {
 		let weakness = 1.0 - f64::from(priority.clamp(0.0, 1.0));
@@ -110,6 +129,74 @@ pub struct RspPlacement {
 	/// The gap the placement keeps between the two sides of every separation: layout's
 	/// (relative, usually 1), or metres after absolute scale ([`crate::apply_absolute_scale`]).
 	pub gap: f64,
+	/// Every node's arms, regions' included; a node with none isn't listed. Arm lengths are in
+	/// gaps, and an arm's `toward` is the index of its constraint in the final graph.
+	pub reaches: BTreeMap<RspNodeId, Vec<RspArm>>,
+}
+
+impl RspPlacement {
+	/// A node's arms (none for most).
+	pub fn arms(&self, id: RspNodeId) -> &[RspArm] {
+		self.reaches.get(&id).map_or(&[], Vec::as_slice)
+	}
+
+	/// Where the room's part of constraint `edge` ends at `node`: its arm's end, or its point.
+	pub fn edge_end(&self, node: RspNodeId, edge: usize) -> Option<RspPoint> {
+		let at = *self.positions.get(&node)?;
+		Some(self.arms(node).iter().find(|a| a.toward == Some(edge)).map_or(at, |arm| arm.end(at, self.gap)))
+	}
+
+	/// A node's point and its arms' ends.
+	pub fn points(&self, node: RspNodeId) -> Vec<RspPoint> {
+		let Some(at) = self.positions.get(&node).copied() else {
+			return Vec::new();
+		};
+		std::iter::once(at).chain(self.arms(node).iter().map(|arm| arm.end(at, self.gap))).collect()
+	}
+
+	/// A node's outline as segments: its arms, and the edges between neighbouring arm ends
+	/// ([`Self::outline_edges`]).
+	pub fn outline_segments(&self, node: RspNodeId, graph: &margen_rsp::RspGraph) -> Vec<[RspPoint; 2]> {
+		let Some(at) = self.positions.get(&node).copied() else {
+			return Vec::new();
+		};
+		let arms = self.arms(node);
+		let mut out: Vec<[RspPoint; 2]> = arms.iter().map(|arm| [at, arm.end(at, self.gap)]).collect();
+		out.extend(self.outline_edges(node, graph).into_iter().map(|[a, b]| [arms[a].end(at, self.gap), arms[b].end(at, self.gap)]));
+		out
+	}
+
+	/// The edges of a node's outline between two arms' ends, by arm ([`crate::outline`]): the rest
+	/// of the outline is its arms. `graph` holds its connections.
+	pub fn outline_edges(&self, node: RspNodeId, graph: &margen_rsp::RspGraph) -> Vec<[usize; 2]> {
+		let arms = self.arms(node);
+		if arms.is_empty() {
+			return Vec::new();
+		}
+		let bare: Vec<f64> = graph
+			.constraints
+			.iter()
+			.enumerate()
+			.filter(|(edge, _)| !arms.iter().any(|a| a.toward == Some(*edge)))
+			.filter_map(|(_, c)| {
+				let angle = f64::from(c.angle);
+				if c.reference == node {
+					Some(angle)
+				} else if c.subject == node {
+					Some(angle + std::f64::consts::PI)
+				} else {
+					None
+				}
+			})
+			.collect();
+		outline_edges(arms, &bare)
+			.into_iter()
+			.filter_map(|edge| match edge {
+				[RspOutlineVertex::Arm(a), RspOutlineVertex::Arm(b)] => Some([a, b]),
+				_ => None,
+			})
+			.collect()
+	}
 }
 
 /// A design region as placed: a design room with what hangs from it (`design.rs`). Its id counts
@@ -270,6 +357,7 @@ pub(crate) fn compact_with_turns(
 	gap: f64,
 	fit: &RspDoorFit,
 	search: TurnSearch,
+	rooms: &BTreeMap<RspNodeId, RspNodeId>,
 ) -> Result<(RspBinding, Vec<Turn>), String> {
 	let able: Vec<Turn> = (0..crossings.len()).filter_map(|k| turn_of(members, crossings, k, gap)).collect();
 	let mut best: Option<(RspBinding, Vec<Turn>)> = None;
@@ -280,7 +368,7 @@ pub(crate) fn compact_with_turns(
 		if binding.spacing >= limit {
 			return Ok(false);
 		}
-		let scene = scene(members, crossings, &turns, exits);
+		let scene = scene(members, crossings, &turns, exits, rooms);
 		let Some((spacing, set_by)) = scene.clear_spacing(binding.spacing, limit, gap, fit) else {
 			return Ok(false);
 		};
@@ -349,14 +437,16 @@ fn turn_of(members: &[Member], crossings: &[CrossingInput], k: usize, gap: f64) 
 }
 
 /// The region's nodes and ways as its children move apart, with the edges in `turns` turning.
-fn scene(members: &[Member], crossings: &[CrossingInput], turns: &[Turn], exits: &[(RspNodeId, f64)]) -> Scene {
+/// `rooms` gives the room of each arm's end; every other node is its own.
+fn scene(members: &[Member], crossings: &[CrossingInput], turns: &[Turn], exits: &[(RspNodeId, f64)], rooms: &BTreeMap<RspNodeId, RspNodeId>) -> Scene {
 	let mut nodes: Vec<Moving> = Vec::new();
 	let mut index: BTreeMap<RspNodeId, usize> = BTreeMap::new();
 	let mut inner = Vec::new();
 	for (side, m) in members.iter().enumerate() {
 		for (id, p) in m.subtree {
 			index.insert(*id, nodes.len());
-			nodes.push(Moving { base: *p, velocity: m.direction, side, leaf: *id });
+			let room = rooms.get(id).copied().unwrap_or(*id);
+			nodes.push(Moving { base: *p, velocity: m.direction, side, leaf: room, room: Some(room) });
 		}
 		inner.extend(m.legs.iter().map(|[a, b]| Way::Leg(index[a], index[b])));
 	}
@@ -371,7 +461,7 @@ fn scene(members: &[Member], crossings: &[CrossingInput], turns: &[Turn], exits:
 		let first = nodes.len();
 		for (id, p, leaf) in [(reference_side, turn.points[0], reference), (subject_side, turn.points[1], subject)] {
 			let side = members.iter().position(|m| m.id == *id).expect("crossing edge side is a member");
-			nodes.push(Moving { base: p, velocity: members[side].direction, side, leaf: *leaf });
+			nodes.push(Moving { base: p, velocity: members[side].direction, side, leaf: rooms.get(leaf).copied().unwrap_or(*leaf), room: None });
 		}
 		crossing.extend([Way::Leg(from, first), Way::Leg(first, first + 1), Way::Leg(first + 1, to)]);
 	}
@@ -519,6 +609,7 @@ pub fn validate_placement(
 			.get(id)
 			.ok_or(RspPlacementError::MissingPosition(*id))?;
 		leaves.push((*id, *p));
+		leaves.extend(placement.points(*id).into_iter().skip(1).map(|end| (*id, end)));
 	}
 	let extent = leaves
 		.iter()
@@ -551,7 +642,8 @@ pub fn validate_placement(
 		}
 	}
 	for (edge, c) in last.constraints.iter().enumerate() {
-		let d = placement.positions[&c.subject] - placement.positions[&c.reference];
+		let end = |node: RspNodeId| placement.edge_end(node, edge).ok_or(RspPlacementError::MissingPosition(node));
+		let d = end(c.subject)? - end(c.reference)?;
 		if length_point(d) <= eps {
 			return Err(RspPlacementError::EdgeOutOfTolerance { edge });
 		}
@@ -564,37 +656,76 @@ pub fn validate_placement(
 }
 
 /// Independent check that every edge of the final graph has room for its doors
-/// ([`RspDoorFit`]): no node closer to it than the path clearance, no edge crossing it, and no
-/// edge beside it at a node at a smaller angle than the doors allow. Holds for every layout with
+/// ([`RspDoorFit`]). An edge runs between its rooms' ends of it (an arm's end, or the room's
+/// point). No other room's point, arm or outline comes closer to it than the path clearance; no
+/// edge crosses it or an outline; and where it starts beside its own room's arms, outline edges or
+/// another edge, it leaves at no smaller angle than the doors allow. Holds for every layout with
 /// [`RspDistanceConfig::turns`].
 pub fn validate_clear_paths(history: &RspGraphHistory, placement: &RspPlacement, config: &RspDistanceConfig) -> Result<(), RspPlacementError> {
 	let (Some(last), Some(fit)) = (history.graphs.last(), RspDoorFit::new(config.door)) else {
 		return Ok(());
 	};
-	let at = |id: RspNodeId| placement.positions.get(&id).copied().ok_or(RspPlacementError::MissingPosition(id));
-	let extent = placement.positions.values().map(|p| p.x.abs().max(p.y.abs())).fold(placement.gap, f64::max);
+	let end = |node: RspNodeId, edge: usize| placement.edge_end(node, edge).ok_or(RspPlacementError::MissingPosition(node));
+	let extent = placement
+		.positions
+		.keys()
+		.flat_map(|id| placement.points(*id))
+		.map(|p| p.x.abs().max(p.y.abs()))
+		.fold(placement.gap, f64::max);
 	let eps = 1e-8 * extent;
+	let clearance = PATH_CLEARANCE * placement.gap - eps;
+	let side = |from: RspPoint, to: RspPoint, x: RspPoint| cross_point(to - from, x - from);
+	let crosses = |a: RspPoint, b: RspPoint, p: RspPoint, q: RspPoint| side(a, b, p) * side(a, b, q) < 0.0 && side(p, q, a) * side(p, q, b) < 0.0;
+	let angle_at = |from: RspPoint, u: RspPoint, v: RspPoint| {
+		let (u, v) = (u - from, v - from);
+		cross_point(u, v).abs().atan2(dot_point(u, v))
+	};
+	let near = |x: RspPoint, y: RspPoint| length_point(x - y) <= eps;
 	for (edge, c) in last.constraints.iter().enumerate() {
-		let (a, b) = (at(c.reference)?, at(c.subject)?);
-		for node in last.nodes.keys().filter(|n| **n != c.reference && **n != c.subject) {
-			if distance_to_segment(at(*node)?, a, b) < PATH_CLEARANCE * placement.gap - eps {
-				return Err(RspPlacementError::EdgeNotClear { edge, node: *node });
+		let (a, b) = (end(c.reference, edge)?, end(c.subject, edge)?);
+		for node in last.nodes.keys() {
+			if *node == c.reference || *node == c.subject {
+				// Its own room: nothing of it crosses the edge, and what meets it where it starts does so
+				// at a wide enough angle.
+				let start = if *node == c.reference { a } else { b };
+				let other = if *node == c.reference { b } else { a };
+				for [p, q] in placement.outline_segments(*node, last) {
+					let meets = if near(p, start) { Some(q) } else if near(q, start) { Some(p) } else { None };
+					match meets {
+						Some(far) if !near(far, start) && angle_at(start, other, far) < fit.angle - 1e-7 => {
+							return Err(RspPlacementError::EdgeNotClear { edge, node: *node });
+						}
+						Some(_) => {}
+						None if crosses(a, b, p, q) => return Err(RspPlacementError::EdgeNotClear { edge, node: *node }),
+						None => {}
+					}
+				}
+				continue;
+			}
+			for p in placement.points(*node) {
+				if distance_to_segment(p, a, b) < clearance {
+					return Err(RspPlacementError::EdgeNotClear { edge, node: *node });
+				}
+			}
+			for [p, q] in placement.outline_segments(*node, last) {
+				if crosses(a, b, p, q) || distance_to_segment(a, p, q) < clearance || distance_to_segment(b, p, q) < clearance {
+					return Err(RspPlacementError::EdgeNotClear { edge, node: *node });
+				}
 			}
 		}
 		for (other, d) in last.constraints.iter().enumerate().skip(edge + 1) {
-			let (p, q) = (at(d.reference)?, at(d.subject)?);
-			let shared = [c.reference, c.subject].into_iter().find(|n| *n == d.reference || *n == d.subject);
+			let (p, q) = (end(d.reference, other)?, end(d.subject, other)?);
+			// Two edges meet where they start at the same point of one room.
+			let shared = [(c.reference, a), (c.subject, b)]
+				.into_iter()
+				.find(|(n, x)| [(d.reference, p), (d.subject, q)].iter().any(|(m, y)| m == n && near(*x, *y)));
 			let close = match shared {
-				Some(node) => {
-					let from = at(node)?;
-					let u = if node == c.reference { b - from } else { a - from };
-					let v = if node == d.reference { q - from } else { p - from };
-					cross_point(u, v).abs().atan2(dot_point(u, v)) < fit.angle - 1e-7
+				Some((_, from)) => {
+					let u = if near(from, a) { b } else { a };
+					let v = if near(from, p) { q } else { p };
+					angle_at(from, u, v) < fit.angle - 1e-7
 				}
-				None => {
-					let side = |from: RspPoint, to: RspPoint, x: RspPoint| cross_point(to - from, x - from);
-					side(a, b, p) * side(a, b, q) < 0.0 && side(p, q, a) * side(p, q, b) < 0.0
-				}
+				None => crosses(a, b, p, q),
 			};
 			if close {
 				return Err(RspPlacementError::EdgesTooClose { a: edge, b: other });
@@ -662,14 +793,19 @@ mod tests {
 		[5.0_f64.to_radians(), 20.0_f64.to_radians(), 45.0_f64.to_radians()]
 	}
 
-	/// Every edge straight.
+	/// Every edge straight, and rooms with no arms: what the plain loop below handles.
 	fn config(angle_tolerance: f64) -> RspDistanceConfig {
 		RspDistanceConfig {
 			gap: 1.0,
 			angle_tolerance,
 			turns: false,
-			..RspDistanceConfig::default()
+			..bare()
 		}
+	}
+
+	/// Rooms with no arms: each a point that keeps half a gap all round.
+	fn bare() -> RspDistanceConfig {
+		RspDistanceConfig { dead_end_directions: 0, room_directions: 0, hub_directions: 0, ..RspDistanceConfig::default() }
 	}
 
 	/// Compaction as a plain bottom-up loop over separations derived beforehand, as it was before
@@ -771,7 +907,7 @@ mod tests {
 		};
 
 		let regions: Vec<RspDesignRegion> = regions.iter().map(|r| RspDesignRegion { spacing: design_spacing, ..r.clone() }).collect();
-		let placement = RspPlacement { positions: place_from_spacings(history, &regions, &spacings), spacings, design: regions, gap: config.gap };
+		let placement = RspPlacement { positions: place_from_spacings(history, &regions, &spacings), spacings, design: regions, gap: config.gap, reaches: BTreeMap::new() };
 		Ok((placement, bindings))
 	}
 
@@ -1099,7 +1235,7 @@ mod tests {
 
 	#[test]
 	fn small_cases() {
-		let config = RspDistanceConfig::default();
+		let config = bare();
 		let resolve = |case: &Case| case.layout(&config).placement;
 
 		let single = resolve(&case(single_node_design(0), 1, DEFAULT_LOOP_WEIGHT));
@@ -1190,7 +1326,7 @@ mod tests {
 			Member { id: right, direction: at(0.5, 0.0), subtree: &b, legs: &[] },
 		];
 		let crossing = (left, right, reference, subject, offset, 0.0, 20.0_f64.to_radians().tan());
-		compact_with_turns(&members, &BTreeMap::from([((left, right), 0.0)]), &[crossing], &[], 1.0, &RspDoorFit::new(DEFAULT_DOOR).unwrap(), TurnSearch::Every)
+		compact_with_turns(&members, &BTreeMap::from([((left, right), 0.0)]), &[crossing], &[], 1.0, &RspDoorFit::new(DEFAULT_DOOR).unwrap(), TurnSearch::Every, &BTreeMap::new())
 	}
 
 	#[test]

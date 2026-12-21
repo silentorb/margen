@@ -1,6 +1,6 @@
 # RSP generation flow
 
-RSP generation as a sequence of **data models** and the **transitions** between them, from the design to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Designs through articulation and a baseline realization are built, including priority and the nodes layout adds where a connection turns; room and connection kinds, sizing and footprints are designed but not yet built.
+RSP generation as a sequence of **data models** and the **transitions** between them, from the design to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Designs through articulation and a baseline realization are built, including priority, the nodes layout adds where a connection turns, and sizing in layout (reach); room and connection kinds, and footprints are designed but not yet built.
 
 Detail on each built stage lives in [rsp.md](rsp.md). The direction for everything after layout (ownership, features, junctions and output) is in [rsp-realization.md](rsp-realization.md). The flow was agreed in [task 0004](../tasks/0004-rsp-target-flow.md) and replaced the [previous flow](#previous-flow-removed).
 
@@ -26,7 +26,15 @@ This is the spirit of RSP, *Relative* Space Partitioning: defer absolutes as lat
 
 - **Layout only adds.** No layout decision removes a node, and what it adds is bounded: a connection turns at most once, through two nodes.
 - **Nothing removes nodes between stages either.** The former yield phase dropped weak nodes after each level. It was removed before any stage starts adding nodes ([comparison](journal/2026-12-16-rsp-drops-yield.md)).
-- **Room and connection kinds** stay a separate stage.
+- **Sizing belongs to layout** (built, [rsp.md](rsp.md#reach)). Layout used to have one loose size, the gap: every room was a point that paths kept half a gap from and other rooms a gap from, so every room was in effect a disc one gap across. Atoms then gave rooms a count of their own, which layout didn't reserve, so a room lost atoms where a path passed too close. Room size can't come from available space after layout: by then a room's space is what its atoms grew to, and a later stage could only shrink it.
+  - **Reach** is the term for a room's size in RSP: how far the room extends in a given direction, in gaps, as a minimum. A room has a reach in every direction, never one radius, so sizing is never disc-based; "size" names only the general idea. It is made of **arms**, each a direction and a length: along a connection, so one room keeps different gaps from different neighbours, or free. The room reaches out to the outline through its arms' ends. Rooms are rough convex polygons, such as a long hall or a room deep on one side, not discs.
+  - **Every node has one, regions included.** A region's reach is known before it splits, and each arm passes at full length to the child facing it, down to a room.
+  - **The gap between two rooms** is how far each reaches towards the other: along the connection for connected rooms, along the separation's direction otherwise.
+  - **Layout takes it without new machinery.** A separation counts each room's point plus its reach in the separation's direction, so each split's smallest spacing keeps its closed form. Clear paths keep clear of a room's reach towards the path, and a turn's added nodes sit beyond every reach on their side. A reach is only a minimum, so moving children apart still always clears the way.
+  - **Atoms fill each room out to its reach**, so its atom count follows from its shape and no passing path cuts into it.
+  - **Reaches come from** reach requirements in the design, with their priority (a weaker one giving way), and for every room from today's sizes: short free arms in the widest gaps between its connections. Patterns giving the rooms they make a shape by role (a deep dead end, a long narrow room) remain an idea ([ideas](../tasks/ideas.md)). Reaches can arrive at any time, like other minimums.
+  - **Limit:** a reach per direction describes only convex shapes. A room that wraps around something (an L or a U) is several nodes, made by subdivision or a room kind.
+- **Room and connection kinds** stay a separate stage. Where it belongs is open: some kinds, such as a wide opening, change articulation and perhaps layout.
 
 ## Data models and transitions
 
@@ -34,16 +42,15 @@ Stages are named, never numbered or lettered in prose: the flow is meant to chan
 
 | Order | Stage | Model | Introduces | Randomness | Status |
 |---|---|---|---|---|---|
-| 1 | Design (`RspDesign`, `sample_design`) | Prioritized requirements: rooms, connections and directions, and a depth | The design's vision | — (designed), or bounded when generated | Built ([rsp.md](rsp.md#designs)) |
-| 2 | Layout (`resolve_layout`; the design's requirements, its arrangement, primary and secondary constraints and the forces rule, decided through the [resolution system](resolution.md)) | Hierarchical intent graph (`RspGraphHistory`: the arranged design, then one `RspGraph` per level, plus each level's splits): every edge has a frozen direction, every node a priority. `RspSeparation` per pair of design rooms and per child pair of every split, applying to whole subtrees (a relative BSP tree). `RspPlacement`: a position for every node in relative units, plus each split's and design region's spacing. The final graph gains two nodes for each connection that turns. The requirements that gave way | Which requirements hold; the design's arrangement (loop shapes, free directions, connections joining parts); children, sibling edges, loops and priorities; which child carries each edge, and where it passes the region's side; sidedness; relative distance; nodes where a connection turns; clear ways for every path | Free directions of the arrangement; bounded pattern orientation jitter; where each level's form sequence starts | Built ([rsp.md](rsp.md#layout)) |
+| 1 | Design (`RspDesign`, `sample_design`) | Prioritized requirements: rooms, connections, directions and reach, and a depth | The design's vision | — (designed), or bounded when generated | Built ([rsp.md](rsp.md#designs)) |
+| 2 | Layout (`resolve_layout`; the design's requirements, its arrangement, primary and secondary constraints and the forces rule, decided through the [resolution system](resolution.md)) | Hierarchical intent graph (`RspGraphHistory`: the arranged design, then one `RspGraph` per level, plus each level's splits): every edge has a frozen direction, every node a priority. `RspSeparation` per pair of design rooms and per child pair of every split, applying to whole subtrees (a relative BSP tree). `RspPlacement`: a position for every node in relative units, plus each split's and design region's spacing. Every node's reach (`RspPlacement::reaches`). The final graph gains two nodes for each connection that turns. The requirements that gave way | Which requirements hold; the design's arrangement (loop shapes, free directions, connections joining parts); children, sibling edges, loops and priorities; which child carries each edge, and where it passes the region's side; every node's reach; sidedness; relative distance; nodes where a connection turns; clear ways for every path | Free directions of the arrangement; bounded pattern orientation jitter; where each level's form sequence starts | Built ([rsp.md](rsp.md#layout)) |
 | 3 | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 10), applied once | — | Built ([rsp.md](rsp.md#absolute-scale)) |
-| 4 | Ownership: atoms | The world divided into convex atoms grown from the hierarchy (`RspClaims`), each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open ([rsp-realization.md](rsp-realization.md#ownership)) | Every connection's doors and the atoms along its path, then the atoms around them (points → boundaries); not final shape | Bounded (filling, from the generation dice) | Built (`derive_atoms`, [rsp.md](rsp.md#atoms)) |
+| 4 | Ownership: atoms | The world divided into convex atoms grown from the hierarchy (`RspClaims`), each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open ([rsp-realization.md](rsp-realization.md#ownership)) | Every connection's doors and the atoms along its path, each room's atoms filling its reach, then the atoms around them (points → boundaries); not final shape | Bounded (filling, from the generation dice) | Built (`derive_atoms`, [rsp.md](rsp.md#atoms)) |
 | 5 | Junction topology | Per level: junctions where two owners (or an owner and the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
 | 6 | Articulation | Per side: roles and capabilities; per junction of every level: case, owner and articulation, chosen top-down; final level: forms (walls, posts, lintels, cover forms) and contracts (floors, openings) ([rsp-realization.md](rsp-realization.md#articulation)) | What happens where owners meet | — (choices are deterministic until alternatives exist) | Built, baseline only (`articulate`, [rsp.md](rsp.md#articulation-baseline)) |
-| 7 | Room and connection kinds | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned |
-| 8 | Sizing | Room sizes | Room size (from available space) | Bounded variation | Planned |
-| 9 | Footprints | Floor plan, fitted at the fixed scale by construction | Footprints | — | Planned |
-| 10 | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
+| 7 | Room and connection kinds | Room kind per node, connection kind per edge (corridor, merged/composite, wide opening, …) | How the space between nodes is used ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)) | Bounded, by context | Planned; position open |
+| 8 | Footprints | Floor plan inside each room's atoms, fitted at the fixed scale by construction | Footprints | — | Planned |
+| 9 | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
 
 ```text
 RspDesign (requirements)
@@ -80,13 +87,13 @@ Layout resolves the forces rule by hierarchical compaction:
 
 This mirrors compaction in graph drawing's topology → shape → metrics pipeline.
 
-Entry point: `margen_generate_rsp_graph` runs the whole flow for a sample design (layout through `generate_layout`) and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (CompuQuest's `scenes/rsp_graph_debug.tscn`) draws any level, sizes each node by its priority and colours each edge by how far its drawn direction is from its intended one, relative to its own tolerance.
+Entry point: `margen_generate_rsp_graph` runs the whole flow for a sample design (layout through `generate_layout`) and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (CompuQuest's `scenes/rsp_graph_debug.tscn`) draws any level with each node's reach outline, sizes each node by its priority and colours each edge by how far its drawn direction is from its intended one, relative to its own tolerance.
 
 ## Open questions
 
 - Rooms' priorities come from the requirements naming them, and children's from the off-route fraction in patterns. How should priority weigh constraints of different kinds against each other?
 - How should a game write its designs? Hosts choose among sample designs for now.
-- Deep worlds are still mostly unowned space (77% at depth 5). Nodes along long connections and in leftover space are to fill it ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
+- Deep worlds are still mostly unowned space (79% at depth 5). Nodes along long connections and in leftover space are to fill it ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
 - Should a turn have to save some minimum distance? A connection now turns for any saving, however small.
 - Interlocking: packing each level loosely and only the last level precisely, so subtrees can nest into each other's gaps ([brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md#prototype-results)). It needs leaf spacing that suits atoms first.
 - Loops are regular polygons, loops at a room add up to at most 180°, and loops must make one convex shape ([rsp.md](rsp.md#arrangement)). Uneven loops, and arrangements such as grids and hubs, would each be one more kind of shape.
@@ -97,8 +104,8 @@ Entry point: `margen_generate_rsp_graph` runs the whole flow for a sample design
 
 Each is a later task.
 
-1. **Room and connection kinds, and sizing** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)).
-2. **Footprints:** constructive fit at a fixed scale.
+1. **Room and connection kinds** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)), and where they belong in the flow.
+2. **Footprints:** constructive fit inside each room's atoms at a fixed scale.
 3. **Realization:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
 
 ## Previous flow (removed)
@@ -121,5 +128,5 @@ Why it was replaced ([journal review](journal/2026-12-06-rsp-guideline-review.md
 | 1 seed cell | Designs as prioritized requirements |
 | 2 cell subdivision | Graph subdivision and layout; ownership derives the polygons (atoms) |
 | 3 metric layout, 4 re-centring | Layout, then absolute scale. No relaxation, clamp, clearance scale-up or re-centring |
-| 5 floor-plan fit | To become room and connection kinds (including composites), sizing (radii no longer in subdivision) and footprints (constructive fit at a fixed scale) |
+| 5 floor-plan fit | To become room and connection kinds (including composites), sizing in layout (radii no longer in subdivision) and footprints (constructive fit at a fixed scale) |
 | 6–8 skinning, C ABI | Graph ABI replaced (`margen_generate_rsp_graph`); skinning replaced by realization, and its crate removed (last at `9ccd9a7`) |

@@ -50,7 +50,7 @@ Agreed 2026-12-11 ([round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-b
 ## Ownership
 
 **The world is divided into small convex atoms** grown from the hierarchy ([rsp.md](rsp.md#atoms)), and every atom has one owner:
-- **a room:** a cluster of atoms around the room's point (dead ends get more, so they end in larger rooms);
+- **a room:** a cluster of atoms filling its reach ([rsp.md](rsp.md#reach)) around the room's point;
 - **a route:** the atoms along the path between two connected rooms too far apart to share a wall, owned by the connection under the rooms' lowest common ancestor;
 - **owned space:** the rest, owned by the split whose spacing stretched it open (the lowest common ancestor of the two nearest rooms), or by the design between design nodes. It is mass until the room and connection kinds stage fills it.
 

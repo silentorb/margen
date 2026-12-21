@@ -1,7 +1,8 @@
 //! Passages by construction: the space a door needs, and where every connection's doors go
 //! (`docs/rsp.md`, Passages).
 //!
-//! A connection's path is a straight leg between two nodes. Its atoms are planned before any
+//! A connection's path is a straight leg between two nodes, from their arms' ends where they reach
+//! along it (`docs/rsp.md`, Reach). Its atoms are planned before any
 //! other: **sites** along the leg, with a **door** on the bisector of each neighbouring pair. A
 //! door is real when nothing else cuts it ([`cuts_segment`]), which takes two things from layout,
 //! both in [`RspDoorFit`]: a distance between a leg and everything it doesn't join, and an angle
@@ -67,7 +68,21 @@ impl RspDoorFit {
 
 	/// The sites along a leg of `length` (in gaps, at least 1), as distances from its start.
 	pub(crate) fn sites(&self, length: f64) -> Vec<f64> {
-		let between = length - 2.0 * self.inner;
+		self.steps(length - 2.0 * self.inner)
+	}
+
+	/// The sites along an arm shorter than a leg, whose end no leg leaves: the first at `inner`
+	/// like every leg's, then on to the arm's end where it is at least a step further.
+	pub(crate) fn arm_sites(&self, length: f64) -> Vec<f64> {
+		if length - self.inner < MIN_STEP * self.spacing {
+			return vec![self.inner];
+		}
+		self.steps(length - self.inner)
+	}
+
+	/// Sites from `inner` on over `between`, divided into steps between `MIN_STEP` and `MAX_STEP`
+	/// times the spacing (one step when it is shorter).
+	fn steps(&self, between: f64) -> Vec<f64> {
 		let steps = (between / self.spacing).round().max(1.0) as usize;
 		(0..=steps).map(|i| self.inner + between * i as f64 / steps as f64).collect()
 	}
@@ -96,21 +111,29 @@ pub(crate) struct PassagePlan {
 	pub doors: Vec<PlannedDoor>,
 }
 
-/// Plan the passages of `connections`, each between two of the `points`.
-pub(crate) fn plan_passages(connections: &[[usize; 2]], points: &[RspPoint], gap: f64, fit: &RspDoorFit) -> PassagePlan {
-	let mut plan = PassagePlan { sites: Vec::new(), atoms: Vec::with_capacity(connections.len()), doors: Vec::new() };
-	for [a, b] in connections {
-		let across = points[*b] - points[*a];
-		let length = length_point(across);
-		let along = across * (1.0 / length);
+impl PassagePlan {
+	/// Sites at `distances` (in gaps) from `start` toward `toward`, with a door between each
+	/// neighbouring pair. Returns the new sites' indices.
+	pub(crate) fn chain(&mut self, start: RspPoint, toward: RspPoint, distances: &[f64], gap: f64, fit: &RspDoorFit) -> Vec<usize> {
+		let across = toward - start;
+		let along = across * (1.0 / length_point(across));
 		let half = RspPoint::new(-along.y, along.x) * (fit.half * gap);
-		let first = plan.sites.len();
-		plan.sites.extend(fit.sites(length / gap).into_iter().map(|at| points[*a] + along * (at * gap)));
-		let atoms: Vec<usize> = (first..plan.sites.len()).collect();
+		let first = self.sites.len();
+		self.sites.extend(distances.iter().map(|at| start + along * (at * gap)));
+		let atoms: Vec<usize> = (first..self.sites.len()).collect();
 		for pair in atoms.windows(2) {
-			let middle = (plan.sites[pair[0]] + plan.sites[pair[1]]) * 0.5;
-			plan.doors.push(PlannedDoor { atoms: [pair[0], pair[1]], start: middle - half, end: middle + half });
+			let middle = (self.sites[pair[0]] + self.sites[pair[1]]) * 0.5;
+			self.doors.push(PlannedDoor { atoms: [pair[0], pair[1]], start: middle - half, end: middle + half });
 		}
+		atoms
+	}
+}
+
+/// Plan the passages of connections running between the given ends.
+pub(crate) fn plan_passages(ends: &[[RspPoint; 2]], gap: f64, fit: &RspDoorFit) -> PassagePlan {
+	let mut plan = PassagePlan { sites: Vec::new(), atoms: Vec::with_capacity(ends.len()), doors: Vec::new() };
+	for [a, b] in ends {
+		let atoms = plan.chain(*a, *b, &fit.sites(length_point(*b - *a) / gap), gap, fit);
 		plan.atoms.push(atoms);
 	}
 	plan
@@ -140,11 +163,15 @@ mod tests {
 		for (door, fit) in doors() {
 			for i in 0..4000 {
 				let length = 1.0 + f64::from(i) * 0.002;
-				let sites = fit.sites(length);
-				for pair in sites.windows(2) {
-					let step = (pair[1] - pair[0]) / fit.spacing;
-					assert!((MIN_STEP - 1e-9..=MAX_STEP + 1e-9).contains(&step), "door {door} length {length}: step {step}");
+				let short = fit.inner + f64::from(i) * (1.0 - fit.inner) / 4000.0;
+				for sites in [fit.sites(length), fit.arm_sites(short)] {
+					assert!((sites[0] - fit.inner).abs() < 1e-12, "door {door}: first site at {}", sites[0]);
+					for pair in sites.windows(2) {
+						let step = (pair[1] - pair[0]) / fit.spacing;
+						assert!((MIN_STEP - 1e-9..=MAX_STEP + 1e-9).contains(&step), "door {door} length {length}: step {step}");
+					}
 				}
+				assert!(short - fit.arm_sites(short).last().unwrap() < MIN_STEP * fit.spacing, "door {door}: arm {short}");
 			}
 		}
 	}

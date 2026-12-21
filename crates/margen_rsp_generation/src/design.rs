@@ -29,6 +29,7 @@ use margen_rsp::{RspPoint, unit_point};
 use mythic_dice::Dice;
 
 use crate::arcs::{angle_between, norm, Arcs, ANGLE_EPS};
+use crate::reach::RspArm;
 
 /// A design room. Its node is `RspNodeId(room)`.
 pub type RspRoom = u32;
@@ -51,6 +52,19 @@ pub enum RspRequirementKind {
 	/// The connection from `from` to `to` leads in direction `angle` (radians, 0 = +x,
 	/// counter-clockwise).
 	Direction { from: RspRoom, to: RspRoom, angle: f64 },
+	/// The room reaches `length` gaps beyond its point toward `toward` (`docs/rsp.md`, Reach): along
+	/// its connection to a room, or in a direction with no connection (a free arm), which keeps
+	/// [`MIN_CONNECTION_ANGLE`] from its connections and other free arms.
+	Reach { room: RspRoom, toward: RspReachToward, length: f64 },
+}
+
+/// Where a reach leads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RspReachToward {
+	/// Along the connection to this room.
+	Room(RspRoom),
+	/// In this direction (radians, 0 = +x, counter-clockwise), where no connection leads.
+	Angle(f64),
 }
 
 /// A requirement and its priority, from 0 to 1: the order requirements enter in, and which gives
@@ -103,6 +117,16 @@ impl RspDesign {
 	pub fn direction(self, from: RspRoom, to: RspRoom, angle: f64, priority: f32) -> Self {
 		self.with(RspRequirementKind::Direction { from, to, angle }, priority)
 	}
+
+	/// `room` reaches `length` gaps along its connection to `to`.
+	pub fn reach_to(self, room: RspRoom, to: RspRoom, length: f64, priority: f32) -> Self {
+		self.with(RspRequirementKind::Reach { room, toward: RspReachToward::Room(to), length }, priority)
+	}
+
+	/// `room` reaches `length` gaps in direction `angle`, where no connection leads.
+	pub fn reach_at(self, room: RspRoom, angle: f64, length: f64, priority: f32) -> Self {
+		self.with(RspRequirementKind::Reach { room, toward: RspReachToward::Angle(angle), length }, priority)
+	}
 }
 
 /// One room at `depth`.
@@ -116,7 +140,7 @@ pub fn start_end_design(depth: i32) -> RspDesign {
 }
 
 /// The sample designs hosts offer, by index: their names.
-pub const SAMPLE_DESIGNS: [&str; 6] = ["single", "start_end", "branching", "loop", "loops", "conflict"];
+pub const SAMPLE_DESIGNS: [&str; 7] = ["single", "start_end", "branching", "loop", "loops", "conflict", "sizes"];
 
 /// Sample design `index` of [`SAMPLE_DESIGNS`] at `depth`, if there is one:
 /// - `single`: one room.
@@ -126,6 +150,9 @@ pub const SAMPLE_DESIGNS: [&str; 6] = ["single", "start_end", "branching", "loop
 /// - `loops`: two squares sharing a side (rooms 0 to 5), a triangle at room 5, and an entrance.
 /// - `conflict`: the start and the end, with a weaker requirement that the end lie west and
 ///   another that there be one room; both give way.
+/// - `sizes`: room 0 with rooms 1 east, 2 north and 3 west, asking for reach: room 1 a long hall
+///   from room 0 eastward, room 2 deep to the north, and room 0 further toward room 3 than
+///   toward the others.
 pub fn sample_design(index: u32, depth: i32) -> Option<RspDesign> {
 	let design = RspDesign::new(depth);
 	Some(match index {
@@ -146,6 +173,17 @@ pub fn sample_design(index: u32, depth: i32) -> Option<RspDesign> {
 			.cycle(&[1, 2, 5, 4], 0.9)
 			.cycle(&[5, 6, 7], 0.7),
 		5 => start_end_design(depth).direction(0, 1, PI, 0.5).rooms(1, 0.4),
+		6 => design
+			.connect(0, 1, 1.0)
+			.direction(0, 1, 0.0, 1.0)
+			.connect(0, 2, 1.0)
+			.direction(0, 2, PI / 2.0, 1.0)
+			.connect(0, 3, 0.9)
+			.direction(0, 3, PI, 0.9)
+			.reach_to(1, 0, 1.5, 0.8)
+			.reach_at(1, 0.0, 1.5, 0.8)
+			.reach_at(2, PI / 2.0, 3.0, 0.8)
+			.reach_to(0, 3, 2.5, 0.7),
 		_ => return None,
 	})
 }
@@ -168,6 +206,9 @@ pub(crate) struct DesignModel {
 	order: Vec<RspRoom>,
 	/// Each named room's priority: the highest of the requirements naming it.
 	priorities: BTreeMap<RspRoom, f32>,
+	/// Each room's reaches along its connections (by connection) and in free directions.
+	reach_along: BTreeMap<(RspRoom, usize), f64>,
+	free_arms: BTreeMap<RspRoom, Vec<(f64, f64)>>,
 }
 
 impl DesignModel {
@@ -257,6 +298,36 @@ impl DesignModel {
 					};
 				}
 				next.directions.insert(c, norm(along));
+			}
+			RspRequirementKind::Reach { room, toward, length } => {
+				if !(length.is_finite() && length > 0.0) {
+					return Err("a reach is a positive length".into());
+				}
+				self.check_room(room)?;
+				next.name(room, priority);
+				match toward {
+					RspReachToward::Room(to) => {
+						self.check_room(to)?;
+						let Some(c) = self.connection(room, to).filter(|_| room != to) else {
+							return Err(format!("rooms {room} and {to} aren't connected"));
+						};
+						if let Some(existing) = self.reach_along.get(&(room, c)) {
+							return if (existing - length).abs() <= 1e-9 {
+								Ok(next)
+							} else {
+								Err(format!("a stronger requirement already sets room {room}'s reach toward room {to}"))
+							};
+						}
+						next.reach_along.insert((room, c), length);
+						return Ok(next);
+					}
+					RspReachToward::Angle(angle) => {
+						if !angle.is_finite() {
+							return Err("a direction is a finite angle".into());
+						}
+						next.free_arms.entry(room).or_default().push((norm(angle), length));
+					}
+				}
 			}
 		}
 		Structure::build(&next)?.fits()?;
@@ -712,6 +783,8 @@ impl Rooted {
 				};
 				Slot { width: width(structure, u, *item), allowed: set }
 			})
+			// Free arms: fixed directions that take no width, after the items they keep clear of.
+			.chain(structure.model.free_arms.get(&u).into_iter().flatten().map(|(angle, _)| Slot { width: 0.0, allowed: Arcs::point(*angle) }))
 			.collect()
 	}
 
@@ -991,6 +1064,8 @@ pub(crate) struct RspArrangement {
 	pub room_group: Vec<Option<usize>>,
 	/// The design region each room has in its middle, if anything hangs from it.
 	pub own_group: Vec<Option<usize>>,
+	/// Each room's arms: its reaches, `toward` naming the connection by index.
+	pub arms: Vec<Vec<RspArm>>,
 }
 
 impl RspArrangement {
@@ -1032,6 +1107,7 @@ pub(crate) fn arrange(model: &DesignModel, dice: &mut Dice) -> Result<RspArrange
 				}
 				taken.extend(joins.iter().filter(|(h, _, _)| h == host).map(|(_, _, angle)| (*angle, 0.0)));
 				taken.extend(joins.iter().filter(|(_, r, _)| r == host).map(|(_, _, angle)| (norm(angle + PI), 0.0)));
+				taken.extend(model.free_arms.get(host).into_iter().flatten().map(|(angle, _)| (*angle, 0.0)));
 				let mut free = Arcs::full();
 				for (s, w) in &taken {
 					free = free.without(s - GAP, w + 2.0 * GAP);
@@ -1152,7 +1228,16 @@ pub(crate) fn arrange(model: &DesignModel, dice: &mut Dice) -> Result<RspArrange
 		}
 	}
 	let priorities = (0..n as RspRoom).map(|r| model.priority(r)).collect();
-	Ok(RspArrangement { rooms: n, priorities, connections, groups, room_group, own_group })
+	let mut arms: Vec<Vec<RspArm>> = vec![Vec::new(); n];
+	for ((room, c), length) in &model.reach_along {
+		let connection = &connections[*c];
+		let angle = if connection.reference == *room { connection.angle } else { norm(connection.angle + PI) };
+		arms[*room as usize].push(RspArm { angle, length: *length, toward: Some(*c) });
+	}
+	for (room, free) in &model.free_arms {
+		arms[*room as usize].extend(free.iter().map(|(angle, length)| RspArm { angle: *angle, length: *length, toward: None }));
+	}
+	Ok(RspArrangement { rooms: n, priorities, connections, groups, room_group, own_group, arms })
 }
 
 fn rotate(p: RspPoint, angle: f64) -> RspPoint {
@@ -1161,7 +1246,7 @@ fn rotate(p: RspPoint, angle: f64) -> RspPoint {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 	use crate::{
 		resolve_layout, validate_clear_paths, validate_placement, validate_priorities, RspDistanceConfig, RspGraphSubdivisionConfig,
@@ -1215,6 +1300,17 @@ mod tests {
 					let actual = between(from, to).expect("connected");
 					assert!(wrap_angle(actual - angle).abs() < 1e-5, "{context}: {from}→{to} at {actual}, not {angle}");
 				}
+				RspRequirementKind::Reach { room, toward, length } => {
+					let angle = match toward {
+						RspReachToward::Room(to) => between(room, to).expect("connected"),
+						RspReachToward::Angle(angle) => angle,
+					};
+					let arms = layout.placement.arms(margen_rsp::RspNodeId(room));
+					assert!(
+						arms.iter().any(|arm| wrap_angle(arm.angle - angle).abs() < 1e-5 && arm.length >= length - 1e-9),
+						"{context}: room {room} doesn't reach {length} at {angle}: {arms:?}"
+					);
+				}
 			}
 		}
 		assert_eq!(layout.dropped.len(), design.requirements.len() - in_force(&layout).len(), "{context}");
@@ -1249,7 +1345,7 @@ mod tests {
 			id.0
 		};
 		let (mut lo, mut hi) = (RspPoint::new(f64::MAX, f64::MAX), RspPoint::new(f64::MIN, f64::MIN));
-		for p in positions.values() {
+		for p in positions.keys().flat_map(|id| layout.placement.points(*id)) {
 			lo = RspPoint::new(lo.x.min(p.x), lo.y.min(p.y));
 			hi = RspPoint::new(hi.x.max(p.x), hi.y.max(p.y));
 		}
@@ -1266,6 +1362,12 @@ mod tests {
 		for c in &last.constraints {
 			let ((x1, y1), (x2, y2)) = (at(positions[&c.reference]), at(positions[&c.subject]));
 			out += &format!("<line x1='{x1:.1}' y1='{y1:.1}' x2='{x2:.1}' y2='{y2:.1}' stroke='#333' stroke-width='1.5'/>\n");
+		}
+		for id in last.nodes.keys() {
+			for [a, b] in layout.placement.outline_segments(*id, last) {
+				let ((x1, y1), (x2, y2)) = (at(a), at(b));
+				out += &format!("<line x1='{x1:.1}' y1='{y1:.1}' x2='{x2:.1}' y2='{y2:.1}' stroke='{}' stroke-width='3' opacity='0.5'/>\n", colour(room_of(*id)));
+			}
 		}
 		for id in last.nodes.keys() {
 			let (x, y) = at(positions[id]);
@@ -1294,7 +1396,7 @@ mod tests {
 
 	/// A design of up to 12 rooms: branches, loops, loops sharing sides and loops at loops, with
 	/// requirements that may conflict.
-	fn random_design(seed: i32) -> RspDesign {
+	pub(crate) fn random_design(seed: i32) -> RspDesign {
 		let mut dice = Dice::new(seed);
 		let mut design = RspDesign::new(dice.get_int_range(0, 2));
 		let target = dice.get_int_range(1, 12) as u32;
@@ -1328,11 +1430,17 @@ mod tests {
 				}
 			}
 		}
-		for _ in 0..dice.get_int(3) {
+		for _ in 0..dice.get_int(4) {
 			let (a, b) = (dice.get_int_range(0, rooms as i32 - 1) as u32, dice.get_int_range(0, rooms as i32 - 1) as u32);
 			let p = priority(&mut dice);
-			design = match dice.get_int(3) {
+			let length = f64::from(dice.get_float_range(0.1, 3.0));
+			design = match dice.get_int(5) {
 				0 => design.connect(a, b, p),
+				4 => {
+					let (a, b) = if connections.is_empty() { (a, b) } else { dice.from_slice(&connections) };
+					design.reach_to(a, b, length, p)
+				}
+				5 => design.reach_at(a, f64::from(dice.get_float_range(0.0, 6.3)), length, p),
 				1 => {
 					let (a, b) = if connections.is_empty() { (a, b) } else { dice.from_slice(&connections) };
 					design.direction(a, b, f64::from(dice.get_float_range(0.0, 6.3)), p)
@@ -1358,6 +1466,46 @@ mod tests {
 		}
 		eprintln!("rooms {rooms}, loops {loops}, dropped {dropped}");
 		assert!(loops > 100 && dropped > 20, "{loops} {dropped}");
+	}
+
+	/// Rooms with today's sizes as arms: every room reaches in up to five directions.
+	fn sized() -> RspDistanceConfig {
+		RspDistanceConfig { dead_end_directions: 5, room_directions: 3, hub_directions: 4, ..RspDistanceConfig::default() }
+	}
+
+	#[test]
+	fn any_design_with_reach_lays_out() {
+		let (mut arms, mut reaches) = (0, 0);
+		for seed in 0..300 {
+			let design = random_design(seed);
+			let layout = check(&design, seed, &sized());
+			arms += layout.placement.reaches.values().map(Vec::len).sum::<usize>();
+			// A region's arms pass down at full length: some room under it reaches as far.
+			let parents: BTreeMap<_, _> = layout.history.graphs.iter().flat_map(|g| g.nodes.values().map(|n| (n.id, n.parent))).collect();
+			let under = |leaf: margen_rsp::RspNodeId, region: margen_rsp::RspNodeId| {
+				let mut at = Some(leaf);
+				while let Some(id) = at {
+					if id == region {
+						return true;
+					}
+					at = parents.get(&id).copied().flatten();
+				}
+				false
+			};
+			let rooms = layout.history.graphs.last().unwrap().nodes.keys();
+			for (region, region_arms) in &layout.placement.reaches {
+				let longest = rooms
+					.clone()
+					.filter(|room| under(**room, *region))
+					.flat_map(|room| layout.placement.arms(*room).iter().map(|arm| arm.length))
+					.fold(0.0, f64::max);
+				for arm in region_arms {
+					assert!(longest >= arm.length - 1e-9, "seed {seed}: region {region:?} reaches {} but its rooms only {longest}", arm.length);
+				}
+			}
+			reaches += in_force(&layout).iter().filter(|(_, r)| matches!(r.kind, RspRequirementKind::Reach { .. })).count();
+		}
+		assert!(arms > 1000 && reaches > 50, "{arms} {reaches}");
 	}
 
 	/// The requirements of `design` dropped, by index.
@@ -1468,6 +1616,7 @@ mod tests {
 				weak_angle_tolerance: weak.to_radians(),
 				turns: i % 5 != 0,
 				door: [0.02, crate::DEFAULT_DOOR, crate::MAX_DOOR][(i / 2) % 3],
+				..RspDistanceConfig::default()
 			};
 			let loop_weight = [0.0, 0.5, 1.0][(i / 4) % 3];
 			let layout = resolve_layout(&design, &mut Dice::new(seed), loop_weight, &subdivision, &config)

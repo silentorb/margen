@@ -48,6 +48,7 @@ use crate::graph_subdivision::{
 };
 use crate::layout::RspLayoutError;
 use crate::passages::RspDoorFit;
+use crate::reach::{outline_edges, pass_arms, spread_arms, RspArm, RspOutlineVertex, LONG_ARM};
 use crate::separations::{derive_separations, separations_of_split, RspSeparation};
 use crate::FormSequence;
 
@@ -102,6 +103,9 @@ pub enum RspLayoutStatement {
 	/// Known: an edge turns at two added nodes, its reference's side first. The spacing decided
 	/// with it places them. `split` is the region the edge crosses.
 	AddedNodes { edge: usize, split: RspNodeId, nodes: [RspNodeId; 2] },
+	/// Known: a region's arms (`docs/rsp.md`, Reach), from the design or its parent's, and a room's
+	/// free arms that make up its size. An arm's `toward` is an edge number.
+	Reach { node: RspNodeId, arms: Vec<RspArm> },
 }
 
 /// A question layout answers.
@@ -140,7 +144,20 @@ struct LayoutContext<'a> {
 	/// there could be, so that turning an edge renumbers nothing else.
 	next_child: u32,
 	next_added: u32,
+	/// Every region's arms so far, `toward` by edge number.
+	arms: BTreeMap<RspNodeId, Vec<RspArm>>,
+	/// The point at each arm's end of a room, parallel to its arms. Layout places them as leaves of
+	/// the room's own contents; they are numbered down from below the design regions' ids.
+	arm_ends: BTreeMap<RspNodeId, Vec<RspNodeId>>,
+	/// The room of each arm's end.
+	arm_rooms: BTreeMap<RspNodeId, RspNodeId>,
+	/// Each room's arms and outline edges, as legs between its point and its arms' ends.
+	arm_legs: BTreeMap<RspNodeId, Vec<[RspNodeId; 2]>>,
+	next_arm: u32,
 }
+
+/// The id of the first arm's end: below every design region's, counting down.
+const FIRST_ARM_END: u32 = u32::MAX - MAX_DESIGN_ROOMS as u32;
 
 enum LayoutDecision {
 	Arrangement(RspArrangement),
@@ -240,6 +257,11 @@ pub fn resolve_layout(
 		ends: Vec::new(),
 		next_child: 0,
 		next_added: 0,
+		arms: BTreeMap::new(),
+		arm_ends: BTreeMap::new(),
+		arm_rooms: BTreeMap::new(),
+		arm_legs: BTreeMap::new(),
+		next_arm: FIRST_ARM_END,
 	};
 	let state = resolve(layout_problem(design), &rules, &mut context).map_err(|_| RspLayoutError::Unresolved)?;
 
@@ -264,8 +286,10 @@ pub fn resolve_layout(
 		positions.extend(turn.nodes.iter().zip(turn.offsets).map(|(node, offset)| (*node, anchor + offset)));
 	}
 	let region_ids: Vec<RspNodeId> = design_regions.iter().map(|r| r.id).collect();
+	let before = history.graphs.last().map_or(0, |g| g.constraints.len());
+	let reaches = final_reaches(&context.arms, &edges, &turns, &history, before);
 	let history = with_added_nodes(&history, &turns, &positions, &region_ids);
-	let placement = RspPlacement { positions, spacings, design: design_regions, gap: distance.gap };
+	let placement = RspPlacement { positions, spacings, design: design_regions, gap: distance.gap, reaches };
 	let dropped = state
 		.entered
 		.iter()
@@ -277,6 +301,83 @@ pub fn resolve_layout(
 	Ok(RspLayoutDecisions { history, separations, placement, edges, dropped, state })
 }
 
+/// Every node's arms with `toward` as the index of its constraint in the final graph: `edges` maps
+/// edge numbers, and an edge that turns leaves its subject from the third of its three
+/// constraints, appended after the `before` the final graph had.
+fn final_reaches(
+	arms: &BTreeMap<RspNodeId, Vec<RspArm>>,
+	edges: &[usize],
+	turns: &[DecidedTurn],
+	history: &RspGraphHistory,
+	before: usize,
+) -> BTreeMap<RspNodeId, Vec<RspArm>> {
+	let last = history.graphs.last();
+	arms.iter()
+		.filter(|(_, arms)| !arms.is_empty())
+		.map(|(node, arms)| {
+			let arms = arms
+				.iter()
+				.map(|arm| {
+					let toward = arm.toward.map(|e| {
+						let index = edges[e];
+						let turned = turns.iter().position(|t| t.edge == index);
+						match (turned, last.map(|g| g.constraints[index].subject)) {
+							(Some(k), Some(subject)) if subject == *node => before + 2 * k + 1,
+							_ => index,
+						}
+					});
+					RspArm { toward, ..*arm }
+				})
+				.collect();
+			(*node, arms)
+		})
+		.collect()
+}
+
+/// A region's arms from the design or its parent; a room (level 0) also gets free arms up to its
+/// size ([`RspDistanceConfig::directions`]), one atom long, and its arms along connections are at
+/// least [`LONG_ARM`]. A room's arm ends are numbered.
+/// `connections` are the region's edges with the direction each leaves it in.
+fn settle_arms(node: &RspNode, mut arms: Vec<RspArm>, connections: &[(usize, f64)], context: &mut LayoutContext) -> Option<RspLayoutStatement> {
+	if node.level == 0 {
+		for arm in arms.iter_mut().filter(|a| a.toward.is_some()) {
+			arm.length = arm.length.max(LONG_ARM);
+		}
+		let free = arms.iter().filter(|a| a.toward.is_none()).count();
+		let wanted = context.distance.directions(connections.len()).saturating_sub(connections.len() + free);
+		if wanted > 0 {
+			let length = RspDoorFit::new(context.distance.door).map_or(0.0, |fit| fit.inner);
+			let directions: Vec<f64> = connections.iter().map(|(_, a)| *a).chain(arms.iter().filter(|a| a.toward.is_none()).map(|a| a.angle)).collect();
+			arms.extend(spread_arms(&directions, wanted, length, 0.0));
+		}
+		let ends: Vec<RspNodeId> = arms
+			.iter()
+			.map(|_| {
+				let id = RspNodeId(context.next_arm);
+				context.next_arm -= 1;
+				context.arm_rooms.insert(id, node.id);
+				id
+			})
+			.collect();
+		if !ends.is_empty() {
+			let bare: Vec<f64> = connections.iter().filter(|(edge, _)| !arms.iter().any(|a| a.toward == Some(*edge))).map(|(_, angle)| *angle).collect();
+			let vertex = |v: RspOutlineVertex| match v {
+				RspOutlineVertex::Point => node.id,
+				RspOutlineVertex::Arm(k) => ends[k],
+			};
+			let mut legs: Vec<[RspNodeId; 2]> = ends.iter().map(|id| [node.id, *id]).collect();
+			legs.extend(outline_edges(&arms, &bare).into_iter().map(|[a, b]| [vertex(a), vertex(b)]));
+			context.arm_legs.insert(node.id, legs);
+			context.arm_ends.insert(node.id, ends);
+		}
+	}
+	if arms.is_empty() {
+		return None;
+	}
+	context.arms.insert(node.id, arms.clone());
+	Some(RspLayoutStatement::Reach { node: node.id, arms })
+}
+
 /// The most rooms `design` can have: those it counts or names, up to [`MAX_DESIGN_ROOMS`].
 fn most_rooms(design: &RspDesign) -> usize {
 	use crate::design::RspRequirementKind as K;
@@ -286,6 +387,8 @@ fn most_rooms(design: &RspDesign) -> usize {
 		.map(|r| match r.kind {
 			K::Rooms(n) => n,
 			K::Connected(a, b) | K::Direction { from: a, to: b, .. } => a.max(b) as usize + 1,
+			K::Reach { room, toward: crate::design::RspReachToward::Room(to), .. } => room.max(to) as usize + 1,
+			K::Reach { room, .. } => room as usize + 1,
 		})
 		.max()
 		.unwrap_or(1);
@@ -525,9 +628,9 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 	};
 	let relevant = || task.relevant.iter().map(|s| &task.state.statements[*s].requirement);
 	let (members, carriers, search) = relevant().find_map(members_of).ok_or("nothing says how its nodes are arranged")?;
-	let contents = child_contents(relevant());
+	let contents = child_contents(relevant(), &context.arms, &context.arm_ends, &context.arm_legs, context.distance.gap);
 	let member_list: Vec<Member> =
-		members.iter().map(|(id, direction)| Member { id: *id, direction: *direction, subtree: &contents[id].subtree, legs: contents[id].legs }).collect();
+		members.iter().map(|(id, direction)| Member { id: *id, direction: *direction, subtree: &contents[id].subtree, legs: &contents[id].legs }).collect();
 	let separations: BTreeMap<(RspNodeId, RspNodeId), f64> = relevant()
 		.filter_map(|s| match s {
 			RspLayoutStatement::Separation { separation: s, .. } => Some(((s.reference, s.subject), f64::from(s.angle))),
@@ -563,13 +666,17 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 		})
 		.collect();
 	let gap = context.distance.gap;
-	let (binding, turns) = if context.distance.turns {
+	let (mut binding, turns) = if context.distance.turns {
 		let fit = RspDoorFit::new(context.distance.door).ok_or("the door doesn't fit the gap")?;
-		compact_with_turns(&member_list, &separations, &crossings, &exits, gap, &fit, search)?
+		compact_with_turns(&member_list, &separations, &crossings, &exits, gap, &fit, search, &context.arm_rooms)?
 	} else {
 		(compact(&member_list, &separations, &crossings, gap)?, Vec::new())
 	};
-	let mut legs: Vec<[RspNodeId; 2]> = contents.values().flat_map(|c| c.legs).copied().collect();
+	// A binding names rooms, not their arms' ends.
+	for leaf in &mut binding.leaves {
+		*leaf = context.arm_rooms.get(leaf).copied().unwrap_or(*leaf);
+	}
+	let mut legs: Vec<[RspNodeId; 2]> = contents.values().flat_map(|c| c.legs.iter()).copied().collect();
 	for (k, (_, _, reference, subject, ..)) in crossings.iter().enumerate() {
 		if !turns.iter().any(|turn| turn.crossing == k) {
 			legs.push([*reference, *subject]);
@@ -616,29 +723,45 @@ fn members_of(statement: &RspLayoutStatement) -> Option<(Members, Vec<(usize, Rs
 struct Contents<'a> {
 	node: RspNode,
 	subtree: Cow<'a, Subtree>,
-	ends: &'a [(usize, RspNodeId, f32)],
-	legs: &'a [[RspNodeId; 2]],
+	ends: Cow<'a, [(usize, RspNodeId, f32)]>,
+	legs: Cow<'a, [[RspNodeId; 2]]>,
 }
 
 impl Contents<'_> {
-	/// The leaf at the end of one of the child's edges, with its priority. A leaf is its own end.
+	/// The leaf at the end of one of the child's edges, with its priority: a room's arm's end where
+	/// an arm leads along the edge. A room is otherwise its own end.
 	fn end(&self, edge: usize) -> (RspNodeId, f32) {
 		self.ends.iter().find(|(e, ..)| *e == edge).map_or((self.node.id, self.node.priority), |(_, leaf, priority)| (*leaf, *priority))
 	}
 }
 
-/// What each child holds: what its spacing placed, or just itself at its own anchor.
-fn child_contents<'a>(statements: impl Iterator<Item = &'a RspLayoutStatement>) -> BTreeMap<RspNodeId, Contents<'a>> {
+/// What each child holds: what its spacing placed, or a room at its own anchor with its arms' ends
+/// around it and its arms and outline as legs.
+fn child_contents<'a>(
+	statements: impl Iterator<Item = &'a RspLayoutStatement>,
+	arms: &BTreeMap<RspNodeId, Vec<RspArm>>,
+	arm_ends: &BTreeMap<RspNodeId, Vec<RspNodeId>>,
+	arm_legs: &BTreeMap<RspNodeId, Vec<[RspNodeId; 2]>>,
+	gap: f64,
+) -> BTreeMap<RspNodeId, Contents<'a>> {
 	let mut out: BTreeMap<RspNodeId, Contents> = BTreeMap::new();
 	for s in statements {
 		match s {
 			RspLayoutStatement::Region(node) => {
-				out.insert(node.id, Contents { node: *node, subtree: Cow::Owned(vec![(node.id, RspPoint::default())]), ends: &[], legs: &[] });
+				let mut contents = Contents { node: *node, subtree: Cow::Owned(vec![(node.id, RspPoint::default())]), ends: Cow::Borrowed(&[]), legs: Cow::Borrowed(&[]) };
+				if let (Some(arms), Some(ids), Some(legs)) = (arms.get(&node.id), arm_ends.get(&node.id), arm_legs.get(&node.id)) {
+					let mut subtree = vec![(node.id, RspPoint::default())];
+					subtree.extend(arms.iter().zip(ids).map(|(arm, id)| (*id, arm.end(RspPoint::default(), gap))));
+					let legs = legs.clone();
+					let ends: Vec<(usize, RspNodeId, f32)> = arms.iter().zip(ids).filter_map(|(arm, id)| Some((arm.toward?, *id, node.priority))).collect();
+					contents = Contents { subtree: Cow::Owned(subtree), ends: Cow::Owned(ends), legs: Cow::Owned(legs), ..contents };
+				}
+				out.insert(node.id, contents);
 			}
 			// Always later in the store than its region.
 			RspLayoutStatement::Spacing { split: id, subtree, ends, legs, .. } => {
 				if let Some(child) = out.get_mut(id) {
-					(child.subtree, child.ends, child.legs) = (Cow::Borrowed(subtree), ends, legs);
+					(child.subtree, child.ends, child.legs) = (Cow::Borrowed(subtree), Cow::Borrowed(ends.as_slice()), Cow::Borrowed(legs.as_slice()));
 				}
 			}
 			_ => {}
@@ -686,6 +809,23 @@ fn convert_arrangement(arrangement: &RspArrangement, state: &RspLayoutState, con
 		let within = arrangement.room_group[room.id.0 as usize].map(group_id);
 		let node = RspNode { parent: within, ..*room };
 		statements.push(added(RspLayoutStatement::Region(node), room.priority, node_scope([room.id].into_iter().chain(within))));
+		let leaving: Vec<(usize, f64)> = connections
+			.iter()
+			.enumerate()
+			.filter_map(|(edge, c)| {
+				let angle = f64::from(c.angle);
+				if c.reference == room.id {
+					Some((edge, angle))
+				} else if c.subject == room.id {
+					Some((edge, angle + PI))
+				} else {
+					None
+				}
+			})
+			.collect();
+		if let Some(reach) = settle_arms(room, arrangement.arms[room.id.0 as usize].clone(), &leaving, context) {
+			statements.push(added(reach, room.priority, node_scope([room.id])));
+		}
 	}
 	for region in &regions {
 		statements.push(added(RspLayoutStatement::Region(*region), region.priority, node_scope([region.id].into_iter().chain(region.parent))));
@@ -781,6 +921,30 @@ fn convert_split(id: UnknownId, decision: &SplitDecision, state: &RspLayoutState
 		context.ends.push(ends);
 		let priority = ends[0].priority.min(ends[1].priority);
 		statements.extend(edge_statements(*edge, within, c, priority).map(|(requirement, priority, scope)| added(requirement, priority, scope)));
+	}
+
+	// Each child's connections, with the direction each leaves it in; then its arms.
+	let mut leaving: BTreeMap<RspNodeId, Vec<(usize, f64)>> = BTreeMap::new();
+	for (edge, c) in siblings.iter().zip(&split.sibling_edges) {
+		let angle = f64::from(c.angle);
+		leaving.entry(c.reference).or_default().push((*edge, angle));
+		leaving.entry(c.subject).or_default().push((*edge, angle + PI));
+	}
+	for &(edge, angle, is_reference) in exits {
+		leaving.entry(split.exit_children[&edge]).or_default().push((edge, if is_reference { angle } else { angle + PI }));
+	}
+	let child_order: Vec<(RspNodeId, f64)> = split.child_directions().collect();
+	let inputs: Vec<(f64, Vec<(usize, f64)>)> = child_order.iter().map(|(child, direction)| (*direction, leaving.get(child).cloned().unwrap_or_default())).collect();
+	let parent_arms = context.arms.get(&parent.id).cloned().unwrap_or_default();
+	let passed = pass_arms(&parent_arms, &inputs, |edge| {
+		let carrier = split.exit_children.get(&edge)?;
+		child_order.iter().position(|(child, _)| child == carrier)
+	});
+	for ((child, _), (arms, (_, connections))) in child_order.iter().zip(passed.into_iter().zip(&inputs)) {
+		let node = children[child];
+		if let Some(reach) = settle_arms(&node, arms, connections, context) {
+			statements.push(added(reach, node.priority, node_scope([node.id])));
+		}
 	}
 
 	let directions: BTreeMap<RspNodeId, f64> = split.child_directions().collect();
@@ -947,6 +1111,10 @@ fn describe_requirement(requirement: &RspRequirement) -> String {
 		K::Rooms(n) => format!("requires {n} rooms"),
 		K::Connected(a, b) => format!("requires rooms {a} and {b} connected"),
 		K::Direction { from, to, angle } => format!("requires room {to} at {:.0}° from room {from}", angle.to_degrees()),
+		K::Reach { room, toward: crate::design::RspReachToward::Room(to), length } => format!("requires room {room} to reach {length:.2} gaps toward room {to}"),
+		K::Reach { room, toward: crate::design::RspReachToward::Angle(angle), length } => {
+			format!("requires room {room} to reach {length:.2} gaps at {:.0}°", angle.to_degrees())
+		}
 	}
 }
 
@@ -979,6 +1147,16 @@ fn describe_statement(statement: &RspLayoutStatement) -> String {
 			format!("{}: {:.2}, {} leaves placed", describe_unknown(&RspLayoutUnknown::Spacing(*split)), binding.spacing, subtree.len())
 		}
 		RspLayoutStatement::AddedNodes { edge, nodes: [a, b], .. } => format!("edge [{edge}] turns at added nodes {} and {}", a.0, b.0),
+		RspLayoutStatement::Reach { node, arms } => {
+			let arms: Vec<String> = arms
+				.iter()
+				.map(|arm| match arm.toward {
+					Some(edge) => format!("{:.2} along edge [{edge}]", arm.length),
+					None => format!("{:.2} at {:.0}°", arm.length, arm.angle.to_degrees()),
+				})
+				.collect();
+			format!("region {} reaches {}", describe_node(*node), arms.join(", "))
+		}
 	}
 }
 

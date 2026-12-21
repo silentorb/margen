@@ -23,6 +23,7 @@ mod junctions;
 mod layout;
 mod layout_decisions;
 mod passages;
+mod reach;
 mod scale;
 mod separations;
 
@@ -32,7 +33,7 @@ pub use atoms::{
 };
 pub use claims::{source_distance, world_outline, RspClaim, RspClaimOwner, RspClaims, RspEdgeSource};
 pub use design::{
-	sample_design, sample_designs, single_node_design, start_end_design, RspDesign, RspRequirement, RspRequirementKind, RspRoom, MAX_DESIGN_ROOMS, MIN_CONNECTION_ANGLE,
+	sample_design, sample_designs, single_node_design, start_end_design, RspDesign, RspReachToward, RspRequirement, RspRequirementKind, RspRoom, MAX_DESIGN_ROOMS, MIN_CONNECTION_ANGLE,
 	SAMPLE_DESIGNS,
 };
 pub use distances::{
@@ -56,6 +57,7 @@ pub use layout_decisions::{
 	layout_decisions_markdown, resolve_layout, RspLayoutDecisions, RspLayoutState, RspLayoutStatement, RspLayoutUnknown,
 };
 pub use passages::{RspDoorFit, MAX_DOOR};
+pub use reach::{outline, outline_edges, reach_beyond, RspArm, RspOutlineVertex, LONG_ARM};
 pub use scale::apply_absolute_scale;
 pub use separations::{
 	index_separations, separating_direction, separations_of_split, RspSeparation, RspSeparationIndex,

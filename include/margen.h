@@ -243,8 +243,8 @@ typedef struct MargenRspConstraint {
 
 /*
  * design: one of margen's sample designs (docs/rsp.md, Designs): 0 = single room,
- * 1 = start -> end (end east of start), 2 = branching, 3 = loop, 4 = loops, 5 = conflict;
- * anything else is MARGEN_ERR_INVALID_ARGUMENT. Requirements that conflict with stronger ones
+ * 1 = start -> end (end east of start), 2 = branching, 3 = loop, 4 = loops, 5 = conflict,
+ * 6 = sizes; anything else is MARGEN_ERR_INVALID_ARGUMENT. Requirements that conflict with stronger ones
  * give way (margen_rsp_graph_dropped_requirements). subdivisions: level of the design rooms
  * (clamped >= 0).
  * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
@@ -299,6 +299,21 @@ MargenStatus margen_rsp_graph_node_priorities(
 	const MargenRspGraph *handle,
 	const float **out_priorities,
 	size_t *out_count);
+
+/*
+ * Each node's reach outline (docs/rsp.md, Reach), parallel to margen_rsp_graph_nodes: its
+ * vertices in order, in metres, at reach_points[offsets[i] .. + counts[i]]. It runs through its
+ * arms' ends, and through the node's own point where a connection without an arm leaves or
+ * neighbouring arms are half a turn or more apart; the node reaches half a gap beyond it. A node
+ * without arms has none: it reaches half a gap round its point. Pointers valid until
+ * margen_rsp_graph_free.
+ */
+MargenStatus margen_rsp_graph_reach(
+	const MargenRspGraph *handle,
+	const uint32_t **out_offsets,
+	const uint32_t **out_counts,
+	const MargenVec2 **out_points,
+	size_t *out_node_count);
 
 /* How many of the design's requirements gave way to stronger ones they conflict with. */
 MargenStatus margen_rsp_graph_dropped_requirements(

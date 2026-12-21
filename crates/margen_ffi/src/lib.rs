@@ -19,7 +19,7 @@ use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
 	apply_absolute_scale, clamp_off_route_priority, derive_atoms, generate_layout, sample_design, validate_atoms,
 	validate_clear_paths, validate_junctions, validate_placement, validate_priorities, RspAtomConfig, derive_junctions, RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig,
-	RspJunctionOwner, DEFAULT_LOOP_WEIGHT, SAMPLE_DESIGNS,
+	RspJunctionOwner, outline, RspOutlineVertex, RspPlacement, DEFAULT_LOOP_WEIGHT, SAMPLE_DESIGNS,
 };
 use margen_rsp_realization::{
 	articulate, baseline_modules, baseline_pool, realize_scene, validate_articulation, validate_scene,
@@ -921,7 +921,7 @@ pub struct MargenRspMeetingPoint {
 ///
 /// - `design`: a sample design, by its index in [`margen_rsp_generation::SAMPLE_DESIGNS`]: 0 =
 ///   a single room, 1 = start → end (the end east of the start), 2 = branching, 3 = loop,
-///   4 = loops, 5 = conflict; anything else is an error.
+///   4 = loops, 5 = conflict, 6 = sizes; anything else is an error.
 /// - `subdivisions`: level of the design rooms (clamped to `>= 0`).
 /// - `loop_weight`: TernaryClosed share of each per-level form pool (default 2/3).
 /// - `orientation_jitter`: largest random pattern turn, radians (default 15°, `>= 0`).
@@ -956,6 +956,10 @@ pub struct MargenRspGraph {
 	positions: Vec<MargenVec2>,
 	/// Parallel to `node_ids`: each node's priority (0–1).
 	priorities: Vec<f32>,
+	/// Parallel to `node_ids`: ranges into `reach_points`, each node's reach outline.
+	reach_offsets: Vec<u32>,
+	reach_counts: Vec<u32>,
+	reach_points: Vec<MargenVec2>,
 	/// Per level (design first, leaves last): ranges into `layer_node_ids`.
 	layer_node_offsets: Vec<u32>,
 	layer_node_counts: Vec<u32>,
@@ -1141,9 +1145,11 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	debug_assert_eq!(validate_scene(&articulation, &scene, &articulation_config), Ok(()));
 
 	let mut nodes: std::collections::BTreeMap<u32, (u32, i32, f32)> = std::collections::BTreeMap::new();
+	let mut outlines: std::collections::BTreeMap<u32, Vec<RspPoint>> = std::collections::BTreeMap::new();
 	for graph in &history.graphs {
 		for node in graph.nodes.values() {
 			nodes.insert(node.id.0, (node.parent.map_or(RSP_NO_PARENT, |p| p.0), node.level, node.priority));
+			outlines.insert(node.id.0, reach_outline(&placement, graph, node.id));
 		}
 	}
 	let mut target = MargenRspGraph {
@@ -1152,6 +1158,9 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		levels: Vec::with_capacity(nodes.len()),
 		positions: Vec::with_capacity(nodes.len()),
 		priorities: Vec::with_capacity(nodes.len()),
+		reach_offsets: Vec::with_capacity(nodes.len()),
+		reach_counts: Vec::with_capacity(nodes.len()),
+		reach_points: Vec::new(),
 		dropped_requirements,
 		layer_node_offsets: Vec::new(),
 		layer_node_counts: Vec::new(),
@@ -1289,6 +1298,10 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		target.levels.push(*level);
 		target.priorities.push(*priority);
 		target.positions.push(rsp_vec2(placement.positions[&RspNodeId(*id)]));
+		let outline = outlines.get(id).map_or(&[][..], Vec::as_slice);
+		target.reach_offsets.push(target.reach_points.len() as u32);
+		target.reach_counts.push(outline.len() as u32);
+		target.reach_points.extend(outline.iter().map(|p| rsp_vec2(*p)));
 	}
 	for graph in &history.graphs {
 		target.layer_node_offsets.push(target.layer_node_ids.len() as u32);
@@ -1303,6 +1316,36 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		}));
 	}
 	Ok(target)
+}
+
+/// A node's reach outline in metres ([`margen_rsp_generation::outline`]): empty without arms.
+/// Its connections without an arm are those of its level whose direction no arm takes.
+fn reach_outline(placement: &RspPlacement, graph: &margen_rsp::RspGraph, node: RspNodeId) -> Vec<RspPoint> {
+	let arms = placement.arms(node);
+	let Some(at) = placement.positions.get(&node).copied() else {
+		return Vec::new();
+	};
+	let takes = |angle: f64| arms.iter().any(|arm| arm.toward.is_some() && (angle - arm.angle).rem_euclid(std::f64::consts::TAU).min((arm.angle - angle).rem_euclid(std::f64::consts::TAU)) < 1e-6);
+	let bare: Vec<f64> = graph
+		.constraints
+		.iter()
+		.filter_map(|c| {
+			let angle = f64::from(c.angle);
+			match (c.reference == node, c.subject == node) {
+				(true, _) => Some(angle),
+				(_, true) => Some(angle + std::f64::consts::PI),
+				_ => None,
+			}
+		})
+		.filter(|angle| !takes(*angle))
+		.collect();
+	outline(arms, &bare)
+		.into_iter()
+		.map(|vertex| match vertex {
+			RspOutlineVertex::Point => at,
+			RspOutlineVertex::Arm(k) => arms[k].end(at, placement.gap),
+		})
+		.collect()
 }
 
 /// RSP graph: design input → graph subdivision → separations → distance
@@ -1390,6 +1433,33 @@ pub unsafe extern "C" fn margen_rsp_graph_node_priorities(
 	let target = &*handle;
 	*out_priorities = target.priorities.as_ptr();
 	*out_count = target.priorities.len();
+	MARGEN_OK
+}
+
+/// Each node's reach outline (`docs/rsp.md`, Reach), parallel to [`margen_rsp_graph_nodes`]:
+/// its vertices in order, in metres, at `reach_points[offsets[i] .. + counts[i]]`. It runs
+/// through its arms' ends, and through the node's own point where a connection without an arm
+/// leaves or neighbouring arms are half a turn or more apart; the node reaches half a gap beyond
+/// it. A node without arms has none: it reaches half a gap round its point. Pointers valid until
+/// `margen_rsp_graph_free`.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_reach(
+	handle: *const MargenRspGraph,
+	out_offsets: *mut *const u32,
+	out_counts: *mut *const u32,
+	out_points: *mut *const MargenVec2,
+	out_node_count: *mut usize,
+) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null() || out_offsets.is_null() || out_counts.is_null() || out_points.is_null() || out_node_count.is_null() {
+		set_last_error("null pointer in margen_rsp_graph_reach");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	let target = &*handle;
+	*out_offsets = target.reach_offsets.as_ptr();
+	*out_counts = target.reach_counts.as_ptr();
+	*out_points = target.reach_points.as_ptr();
+	*out_node_count = target.reach_offsets.len();
 	MARGEN_OK
 }
 
@@ -1697,6 +1767,21 @@ mod tests {
 				if design < 2 {
 					assert!(parents.iter().zip(priorities).filter(|(p, _)| **p == RSP_NO_PARENT).all(|(_, q)| *q == 1.0));
 				}
+
+				let (mut offsets, mut counts, mut points): (*const u32, *const u32, *const MargenVec2) = (ptr::null(), ptr::null(), ptr::null());
+				let mut reach_count = 0usize;
+				assert_eq!(margen_rsp_graph_reach(handle, &mut offsets, &mut counts, &mut points, &mut reach_count), MARGEN_OK);
+				assert_eq!(reach_count, count);
+				let (offsets, counts) = (slice::from_raw_parts(offsets, count), slice::from_raw_parts(counts, count));
+				let total = counts.iter().sum::<u32>() as usize;
+				let points = slice::from_raw_parts(points, total);
+				assert!(offsets.iter().zip(counts).all(|(o, c)| (*o + *c) as usize <= total));
+				assert!(points.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+				// Every room has today's size as arms; the sizes design's rooms reach from the top.
+				assert!(levels.iter().zip(counts).any(|(l, c)| *l == 0 && *c > 0));
+				if SAMPLE_DESIGNS[design as usize] == "sizes" {
+					assert!(parents.iter().zip(counts).any(|(p, c)| *p == RSP_NO_PARENT && *c > 0));
+				}
 				let mut dropped = usize::MAX;
 				assert_eq!(margen_rsp_graph_dropped_requirements(handle, &mut dropped), MARGEN_OK);
 				assert_eq!(dropped, if SAMPLE_DESIGNS[design as usize] == "conflict" { 2 } else { 0 });
@@ -1723,7 +1808,7 @@ mod tests {
 					MARGEN_OK
 				);
 				assert_eq!(layer_count, 4);
-				assert_eq!(*node_counts, [1, 2, 7, 8, 9, 2][design as usize], "rooms of design {design}");
+				assert_eq!(*node_counts, [1, 2, 7, 8, 9, 2, 4][design as usize], "rooms of design {design}");
 				let node_offsets = slice::from_raw_parts(node_offsets, layer_count);
 				let node_counts = slice::from_raw_parts(node_counts, layer_count);
 				let constraint_offsets = slice::from_raw_parts(constraint_offsets, layer_count);

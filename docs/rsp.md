@@ -36,9 +36,10 @@ An `RspConstraint` means **subject lies at `angle` relative to reference**. Conn
 ## C ABI
 
 Design input through ownership, junctions, articulation and the scene ([rsp-flow.md](rsp-flow.md)). Every output is in metres:
-- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs a [sample design](#designs) (`design`: 0 = single, 1 = start → end, 2 = branching, 3 = loop, 4 = loops, 5 = conflict), layout at gap 1 (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°), absolute scale (`gap` metres, `<= 0` for the default of 10), atoms and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
+- `margen_generate_rsp_graph(seed, MargenRspGraphConfig*, out_handle)` runs a [sample design](#designs) (`design`: 0 = single, 1 = start → end, 2 = branching, 3 = loop, 4 = loops, 5 = conflict, 6 = sizes), layout at gap 1 (`generate_layout`, with `off_route_priority`, default 0.6, and `weak_angle_tolerance`, default 60°), absolute scale (`gap` metres, `<= 0` for the default of 10), atoms and everything after. Invalid numbers fall back to defaults; an unknown design is `MARGEN_ERR_INVALID_ARGUMENT`.
 - `margen_rsp_graph_nodes`: every node of every level (sorted ids, parents with `UINT32_MAX` for design rooms, levels, positions in metres). Nodes layout added where a connection [turns](#turns) have the split it crosses as their parent, or `UINT32_MAX` for a connection between design rooms.
 - `margen_rsp_graph_node_priorities`: each node's priority, parallel to `margen_rsp_graph_nodes`.
+- `margen_rsp_graph_reach`: each node's [reach](#reach) outline in metres (its arms' ends in order, with its point where the outline passes through it), parallel to `margen_rsp_graph_nodes`, as offsets and counts; none for a node without arms.
 - `margen_rsp_graph_dropped_requirements`: how many of the design's requirements gave way.
 - `margen_rsp_graph_layers`: each level's node ids and constraints (intended angles), as offsets and counts. Only the last level holds added nodes.
 - `margen_rsp_graph_claims`: the world outline, then every claim (one per atom) with its owner (`MARGEN_RSP_CLAIM_NODE` + node id, `_GAP` + split id, `_ROUTE` + connection index, or `_DESIGN`) and its points, as offsets and counts.
@@ -56,6 +57,7 @@ What a world is asked to be, in `design.rs`. A design (`RspDesign`) is a list of
 | `Rooms(n)` | The design has n rooms. Rooms that other requirements name exist without it |
 | `Connected(a, b)` | Rooms a and b are connected. Chains and loops are lists of these (`RspDesign::chain`, `RspDesign::cycle`) |
 | `Direction { from, to, angle }` | The connection from `from` to `to` leads at `angle`. Its connection must be in force first |
+| `Reach { room, toward, length }` | The room [reaches](#reach) at least `length` gaps toward a room it is connected to (`RspReachToward::Room`, an arm along that connection) or in a direction (`RspReachToward::Angle`, a free arm). Builders `reach_to` and `reach_at` |
 
 **Priority** (0 to 1) is the order requirements enter in, strongest first (ties in the order given), and so which one gives way. A room's priority is the highest of the requirements naming it, and a room that is only counted takes the count's. From there it works as [before](#priority): it orders decisions, and a weak connection's direction may bend further.
 
@@ -64,7 +66,8 @@ What a world is asked to be, in `design.rs`. A design (`RspDesign`) is a list of
 - it names a room beyond the count in force, or a count leaves out a room already named;
 - it connects a room to itself;
 - it gives a direction that isn't a finite angle, to rooms that aren't connected, or that differs from one in force;
-- a room's connections would no longer fit round it at least 60° apart (`MIN_CONNECTION_ANGLE`), so a room has at most six;
+- a room's connections and free arms would no longer fit round it at least 60° apart (`MIN_CONNECTION_ANGLE`), so a room has at most six directions;
+- it asks for a reach that isn't a finite positive length, toward a room that isn't connected, or a different length along a connection than one in force, or in a direction that isn't a finite angle;
 - loops would no longer make one convex shape (below), or directions around a loop don't fit its shape.
 
 The dropped requirements are in `RspLayout::dropped` (and the decision log's first table). Every other requirement holds in the world (tested over random designs).
@@ -102,8 +105,9 @@ Every choice is a direction at a room: which way a branch leaves, and how a loop
 | 3 | `loop` | An entrance from the west into a ring of five rooms, with two branches off it |
 | 4 | `loops` | Two squares sharing a side, a triangle at room 5, and an entrance |
 | 5 | `conflict` | The start and the end, with a weaker requirement that the end lie west, and another that there be one room. Both give way |
+| 6 | `sizes` | Room 0 with rooms 1 east, 2 north and 3 west, asking for reach: room 1 a long hall from room 0 eastward, room 2 deep to the north, and room 0 further toward room 3 than toward the others |
 
-`single` and `start_end` lay out exactly as they did before designs took requirements.
+Free arms take part in the arrangement as directions at their room, like connections, so they keep 60° from everything there.
 
 ## Graph subdivision
 
@@ -154,6 +158,7 @@ Part of the [flow](rsp-flow.md), in `layout_decisions.rs` (`resolve_layout`; `ge
 | Its **exits** | the split that made each connection | A connection leaves in this direction |
 | A **place** on its side | whichever of the two regions splits first | Where along the side a connection passes |
 | Its **contents** | its split | Its children, the sides between them, and which child carries each exit |
+| Its **reach** | the design, or its parent's split | How far it extends in each direction, as a minimum ([reach](#reach)) |
 | Its **distances** | its spacing | How far apart its children sit, which connections turn, and that every exit's way out is clear |
 
 No decision states a largest distance: every fact is a direction, a place or a minimum. So a region can always be completed, whatever is already known about it, by sitting further out.
@@ -164,7 +169,7 @@ No decision states a largest distance: every fact is a direction, a place or a m
 | Unknown **arrangement** | how the design's rooms lie around each other. Solver `design-arrangement` ([arrangement](#arrangement)): it adds the rooms as regions, the design regions with their members and separations, and the connections |
 | Unknown **split** | what a room or region is made of. Solver `pattern-split` ([graph subdivision](#graph-subdivision)) |
 | Unknown **spacing** | how far apart a region's children (or a design region's members) sit. Solver `compaction`: the [bounds](#spacings), [clear paths](#clear-paths), and which edges [turn](#turns) |
-| Knowns added by a split | the children as regions, their separations and edges, which child carries each exit, and each crossing's place for the region at its other end |
+| Knowns added by a split | the children as regions, their separations and edges, which child carries each exit, each crossing's place for the region at its other end, and each child's reach |
 | Knowns added by a spacing | the spacing, what bound it, and where it puts the leaves and paths inside around the anchor; for each edge that turns, its two added nodes |
 
 - **Order:** regions split in priority order, whatever their level: a strong region may be split to the bottom while a weak one hasn't started. A spacing waits for its region's whole contents but lends them no priority (`lends: false`), so distances never decide what is split first. Distances are decided as soon as they can be, not in a phase of their own.
@@ -173,6 +178,30 @@ No decision states a largest distance: every fact is a direction, a place or a m
 - **Randomness:** the arrangement's and graph subdivision's.
 
 A test keeps compaction as a plain bottom-up loop, over separations derived beforehand, and checks that the spacings match it exactly when no edge may turn.
+
+<a id="reach"></a>
+
+### Reach
+
+Size is layout's (`reach.rs`). Every node keeps half a gap all round, as it always has; beyond that its **reach** says how far it extends in each direction, in gaps, as a minimum, never as one radius. A reach is a set of **arms** (`RspArm { angle, length, toward }`):
+- **toward a connection:** the connection leaves the node exactly in its intended direction as far as the arm's end, and runs on to the other room from there. That stretch of the path is the room's, so one room keeps different gaps from different neighbours;
+- **free:** a direction with no connection, such as a long hall or a room deep on one side.
+
+A node's arms and connections keep at least 60° apart, so it has at most six directions. Its **outline** (`outline`, `outline_edges`) runs through its arms' ends in order of direction, and through its own point where a connection without an arm leaves it or where two neighbouring arms are half a turn or more apart. The node reaches half a gap beyond that outline: rooms are convex shapes, and a room that wraps around something (an L or a U) is several nodes.
+
+**Where arms come from:**
+- **The design** ([`Reach`](#designs) requirements): the arrangement gives each design room its arms.
+- **The parent.** When a region splits, each of its arms passes at full length to the child facing it (`pass_arms`): an arm toward a connection to the child carrying that connection, a free arm to the child whose direction is closest. On the child it keeps its direction where that leaves 60° from everything there, and otherwise joins the nearest connection or arm, which keeps the longer length. A region therefore always reaches at least as far as its arms.
+- **Today's sizes** for every room: free arms one atom long (the door fit's `inner`), spread evenly through the widest gaps between its connections and arms while they keep 60°, up to a count by connections (`RspDistanceConfig::{dead_end_directions, room_directions, hub_directions}`: 5 for a dead end, 3 for two or three connections, 4 otherwise, counting connections and arms). Where fewer fit, the room has fewer; that is the rule, not a fallback.
+- A room's arm toward a connection is at least `LONG_ARM` (one gap): its end is where a path starts, and [atoms](#atoms) need a leg's length between it and the room's point. A reach is a minimum, so a shorter one asked for is met.
+
+**Layout makes room for it with the machinery it has.** A room's arms' ends are points of its contents, and its arms and outline edges are paths inside it, so every bound counts them as it counts any leaf and path:
+- [separations](#separations) take the furthest arm's end on each side;
+- [crossing edges](#spacings) are measured between their arms' ends;
+- [clear paths](#clear-paths) keep every path half a gap from other rooms' arms' ends and outlines, and a path leaving an arm's end leaves it at the door's angle from the room's outline;
+- [turns](#turns) go one gap beyond every arm's end on their side.
+
+A reach is only a minimum, so moving children apart still always clears the way, and layout still always succeeds. `RspPlacement::reaches` holds every node's arms, with `toward` as an index into the final graph's constraints (`edge_end`, `points`, `outline_segments`, `outline_edges` read them).
 
 <a id="separation-constraints"></a>
 
@@ -207,7 +236,7 @@ How `compaction` decides distances (`distances.rs`).
 2. **Bottom-up spacing:** each split's spacing is decided after its children's.
    - Each subtree is already laid out relative to its own anchor.
    - A split places its children's subtrees at `s · u_k`, where `u_k = unit(rotation + offset_k)` are the pattern directions. `s` is the smallest value satisfying both kinds of bound below.
-   - **Separations**, for each pair of children with its separation normal `n`: `s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q`.
+   - **Separations**, for each pair of children with its separation normal `n`: `s · n·(u_j − u_i) ≥ gap + max_{p∈i} n·p + max_{q∈j} −n·q`, where `p` and `q` range over the leaves and their arms' ends ([reach](#reach)).
    - **Crossing edges**, for each edge parting at the split, with `D = u_b − u_a`, `w` = its endpoints' offset inside their subtrees, `t̂ = unit(θ)` and `T = tan(tolerance)` for the edge's own tolerance: `d = s·D + w` must lie within the tolerance of θ. That is two linear bounds, `s ≥ (b⊥ − T·b∥) / (T·a∥ − a⊥)` and `s ≥ (−b⊥ − T·b∥) / (T·a∥ + a⊥)`, where `a∥ = D·t̂`, `a⊥ = t̂ × D`, `b∥ = w·t̂` and `b⊥ = t̂ × w`.
 3. **Design regions** are compacted the same way, with each member at `s` times its offset in the arrangement (the room in the middle at the anchor); a design of one room sits at the origin.
 4. **Top-down positions** (`place_from_spacings`): design regions first (`design_anchors`), then each child at its parent's anchor plus `s · u_k`. Every node gets a position: leaves are their point, and split nodes are their pattern centre. Coarse layers can therefore be drawn too. Added nodes follow, from their split's anchor.
@@ -225,6 +254,7 @@ How `compaction` decides distances (`distances.rs`).
 - `weak_angle_tolerance = 60°`: the tolerance of a priority-0 edge. An edge's priority is the lower of its endpoints' (`edge_priority`), and its tolerance widens linearly between the two (`edge_tolerance`).
 - `turns = true`: whether edges may [turn](#turns). Off, edges run straight and nothing keeps paths clear, so doors may not fit: only for comparing layouts.
 - `door = 0.32`: the width of a door as a share of the gap, up to `MAX_DOOR` (0.44). It sets how much space [clear paths](#clear-paths) need.
+- `dead_end_directions = 5`, `room_directions = 3`, `hub_directions = 4`: how many directions a room with one connection, two or three, or more (or none) has, counting connections and arms; the rest are free arms one atom long ([reach](#reach)).
 
 **Check:** `validate_placement` independently verifies every separation on the final nodes (with `gap`) and every final edge's direction (within its own tolerance). `validate_clear_paths` verifies the [clear paths](#clear-paths).
 
@@ -247,9 +277,9 @@ Keeping a direction can stretch a layout badly: when an edge's endpoints sit far
 ### Clear paths
 
 Every connection needs doors, so layout keeps the space for them (`clearance.rs`, `passages.rs`). When a region's distances are decided, its children's nodes and paths are in place, and so are its exits and their directions. The spacing grows until:
-- every path that crosses between the children, and every **way out** (an exit's straight line away from the region), keeps half a gap from each node it doesn't join;
-- none of them cross each other or a path inside a child;
-- two of them leaving one node do so at a wide enough angle for both doors (47° at the default door, always under 60°);
+- every path that crosses between the children, and every **way out** (an exit's straight line away from the region), keeps half a gap from each node it doesn't join: from its point, its arms' ends and its outline ([reach](#reach));
+- none of them cross each other or a path inside a child, including rooms' arms and outline edges;
+- two of them leaving one node or arm's end do so at a wide enough angle for both doors (47° at the default door, always under 60°), and so does a path and the outline of the room it leaves;
 - added nodes stay a gap apart.
 
 **Why a spacing always exists:**
@@ -283,14 +313,14 @@ Part of the [flow](rsp-flow.md): set in graph subdivision, used by layout, from 
 
 | Depth | Off-route priority | m² per room | Unowned space | Rooms | Added nodes | Longest connection | Worst bend |
 |---|---|---|---|---|---|---|---|
-| 3 | 1 | 317 | 54% | 34.8 | 2.7 | 50 m | 20° |
-| 3 | **0.6** | 248 | 50% | 34.8 | 0.6 | 35 m | 36° |
-| 4 | 1 | 543 | 71% | 96.7 | 12.1 | 129 m | 20° |
-| 4 | **0.6** | 399 | 65% | 96.7 | 5.5 | 73 m | 46° |
-| 5 | 1 | 927 | 81% | 271.8 | 39.2 | 354 m | 20° |
-| 5 | **0.6** | 616 | 77% | 271.8 | 17.6 | 166 m | 51° |
+| 3 | 1 | 384 | 61% | 34.8 | 3.2 | 53 m | 20° |
+| 3 | **0.6** | 301 | 56% | 34.8 | 0.7 | 40 m | 46° |
+| 4 | 1 | 628 | 74% | 96.7 | 13.4 | 139 m | 20° |
+| 4 | **0.6** | 464 | 69% | 96.7 | 5.9 | 77 m | 47° |
+| 5 | 1 | 1 029 | 82% | 271.8 | 43.8 | 295 m | 20° |
+| 5 | **0.6** | 678 | 79% | 271.8 | 19.3 | 170 m | 51° |
 
-Bold is the default. Rooms, and area per room, count only the rooms subdivision made. Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design).
+Bold is the default. Rooms keep today's sizes as [reach](#reach), so they sit a little further apart than when layout didn't reserve them (about a fifth more area per room). Rooms, and area per room, count only the rooms subdivision made. Unowned space is space owned by neither a room nor a route (atoms owned by a split or the design).
 
 **Randomness:** none.
 
@@ -310,11 +340,11 @@ Part of the [flow](rsp-flow.md), in `scale.rs`: **the one place relative becomes
 Ownership, in `atoms.rs`: **the world divided into small convex atoms grown from the hierarchy**, every atom owned by exactly one owner ([rsp-realization.md](rsp-realization.md#ownership), [round rooms brainstorm](journal/2026-12-11-rsp-round-rooms-brainstorm.md)). Rooms are concave clusters of convex atoms, with organic, low-resolution outlines like hex clusters but no grid.
 
 **Steps** (`derive_atoms(history, placement, config, dice)`; `RspAtomConfig`, metres):
-1. **World** (`world_outline`): the convex hull of every room's point, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. One node, two nodes or collinear nodes still give a proper region.
-2. **Passages** (`plan_passages`), one per final connection, before anything random. Atoms are placed along the path, evenly, with a **door** 3.2 m wide (a 2.4 m opening plus wall) between each neighbouring pair. The first and last belong to the two rooms; any between are the connection's **route** (`RspClaimOwner::Route { connection }`). Close rooms have none and share one door. [Clear paths](#clear-paths) guarantee that no passage cuts another's door.
-3. **Rooms:** a room has an atom facing each of its connections, from step 2. More are added in the widest directions between them, up to 5 for dead ends (so they end in larger rooms), 3 for two or three connections, and 4 otherwise. One that would cut a passing path's door is left out. All of a room's atoms sit at one distance from its point, and nothing else may come within half a gap of it, so they meet there and the room is always one piece.
-4. **Fill:** Poisson-disk sampling (Bridson) outward from those. The spacing at a spot is 6 m near rooms and 35 % larger per level the spot's owner sits above the rooms' parents, so space owned high up has coarser atoms. A spot that would cut a door or crowd a room's point isn't used.
-5. **Relaxation:** two Lloyd rounds, enough to remove sharp corners without evening the atoms into a grid. Only the fill moves, and an atom stays put if its move would cut a door or crowd a room's point. Cells are Voronoi cells clipped to the world, each edge tagged with the neighbour it separates (`RspEdgeSource::Atom(wall)`) or the world edge it lies on, so junctions are found from provenance.
+1. **World** (`world_outline`): the convex hull of every room's point and arms' ends, each widened to a regular octagon whose inscribed circle has radius `gap / 2`. One node, two nodes or collinear nodes still give a proper region.
+2. **Passages** (`plan_passages`), one per final connection, before anything random. Atoms are placed along the path, from arm's end to arm's end where its rooms [reach](#reach) along it, evenly, with a **door** 3.2 m wide (a 2.4 m opening plus wall) between each neighbouring pair. The first and last belong to the two rooms; any between are the connection's **route** (`RspClaimOwner::Route { connection }`). Close rooms have none and share one door. [Clear paths](#clear-paths) guarantee that no passage cuts another's door.
+3. **Rooms fill their reach.** Each arm is a chain of the room's atoms, planned like a path's, and so is each outline edge between two arms at least `LONG_ARM` long; the walls between neighbouring atoms of a chain are reserved like doors. An arm shorter than that has its first atom where every path's first atom sits, and one at its end when that is a step further out (`RspDoorFit::arm_sites`); today's sizes are one atom per arm. A room with neither connections nor arms is one atom at its point. **One piece by construction:** the room's point and its long arms' ends are **hubs**: every chain or path meeting one has its first atom the same distance from it, and nothing else comes within half a gap of it, so those atoms meet around it. Along a chain, neighbouring atoms share a reserved wall. Chains meet at hubs, so every atom of a room is joined to the rest. Paths leave hubs at the door's angle from the room's outline, so [the same argument](#clear-paths) as for two paths keeps their doors. `reach_fills_with_atoms` runs this over random designs asking for reach, at wide settings.
+4. **Fill:** Poisson-disk sampling (Bridson) outward from those. The spacing at a spot is 6 m near rooms and 35 % larger per level the spot's owner sits above the rooms' parents, so space owned high up has coarser atoms. A spot that would cut a door or a reserved wall, or come within half a gap of a room's point, arm's end or outline, isn't used. A spot deeper inside a room's outline belongs to the room.
+5. **Relaxation:** two Lloyd rounds, enough to remove sharp corners without evening the atoms into a grid. Only the fill moves, and an atom stays put if its move would break the same rules. Cells are Voronoi cells clipped to the world, each edge tagged with the neighbour it separates (`RspEdgeSource::Atom(wall)`) or the world edge it lies on, so junctions are found from provenance.
 6. **Owned space:** every other atom belongs to the lowest common ancestor of the two nearest rooms, the split whose spacing stretched it open (`RspClaimOwner::Gap { split }`), or to the design between design rooms (`RspClaimOwner::Design`). It is mass until the room and connection kinds stage.
 
 **Shared pieces:** `atom_walls(cells, sites)` (the walls between cells, retagging each cell's edges with wall indices) is the wall step of `derive_atoms`, public so other layouts that decide atoms their own way write the same model.
@@ -329,17 +359,17 @@ Ownership, in `atoms.rs`: **the world divided into small convex atoms grown from
 
 | | Depth 3 | Depth 4 | Depth 5 |
 |---|---|---|---|
-| Atoms per map (median) | 133 | 484 | 2 169 |
-| Rooms / routes / owned space (area) | 41 % / 6 % / 53 % | 27 % / 5 % / 68 % | 18 % / 4 % / 78 % |
-| Neighbours per atom (p10 / median / p90) | 3 / 5 / 7 | 4 / 5 / 7 | 4 / 6 / 7 |
-| Atom corners under 60° / under 90° | 3.0 % / 21 % | 2.1 % / 16 % | 1.5 % / 12 % |
-| Atoms over 2:1 | 15 % | 15 % | 12 % |
-| Connections through a shared wall / a route | 1 861 / 416 | 5 481 / 1 322 | 15 267 / 3 788 |
-| Route length in atoms (median / p90 / max) | 1 / 3 / 6 | 1 / 4 / 16 | 1 / 5 / 33 |
+| Atoms per map (median) | 160 | 548 | 2 395 |
+| Rooms / routes / owned space (area) | 36 % / 7 % / 57 % | 24 % / 6 % / 70 % | 16 % / 5 % / 79 % |
+| Neighbours per atom (p10 / median / p90) | 4 / 5 / 7 | 4 / 5 / 7 | 4 / 6 / 7 |
+| Atom corners under 60° / under 90° | 2.6 % / 19 % | 2.0 % / 15 % | 1.5 % / 12 % |
+| Atoms over 2:1 | 15 % | 14 % | 12 % |
+| Connections through a shared wall / a route | 1 632 / 647 | 4 835 / 1 988 | 13 582 / 5 549 |
+| Route length in atoms (median / p90 / max) | 1 / 3 / 7 | 1 / 3 / 17 | 1 / 4 / 36 |
 
-Atoms are less even than when every one was free to move: atoms along a path are thin slabs, and a room's atoms are wedges meeting at its point. Every door is at least 3.2 m wide, so every opening is the full 2.4 m. Owned space grows with depth: it is solid until the room and connection kinds stage fills it.
+With today's sizes reserved as reach, rooms keep their size but sit a little further apart, so more connections pass through a route. Atoms are less even than when every one was free to move: atoms along a path are thin slabs, and a room's atoms are wedges meeting at its point. Every door is at least 3.2 m wide, so every opening is the full 2.4 m. Owned space grows with depth: it is solid until the room and connection kinds stage fills it.
 
-**Randomness:** bounded: how rooms without connections are turned, and the fill, from the generation dice after subdivision.
+**Randomness:** bounded: the fill, from the generation dice after subdivision.
 
 ## Junctions
 

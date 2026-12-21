@@ -4,7 +4,7 @@
 use crate::distances::{RspDesignRegion, RspPlacement};
 
 /// Scale `placement` so its gap becomes `gap` (metres): every position and spacing (the design
-/// regions' too) grow by the same factor. Layout is linear in the gap, so this
+/// regions' too) grow by the same factor; arm lengths are in gaps, so they keep. Layout is linear in the gap, so this
 /// equals resolving at that gap. A `gap` that isn't finite and positive changes nothing.
 pub fn apply_absolute_scale(placement: &RspPlacement, gap: f64) -> RspPlacement {
 	if !(gap.is_finite() && gap > 0.0 && placement.gap > 0.0) {
@@ -16,6 +16,7 @@ pub fn apply_absolute_scale(placement: &RspPlacement, gap: f64) -> RspPlacement 
 		spacings: placement.spacings.iter().map(|(id, s)| (*id, s * factor)).collect(),
 		design: placement.design.iter().map(|r| RspDesignRegion { spacing: r.spacing * factor, ..r.clone() }).collect(),
 		gap,
+		reaches: placement.reaches.clone(),
 	}
 }
 

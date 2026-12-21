@@ -20,8 +20,12 @@ pub(crate) struct Moving {
 	pub velocity: RspPoint,
 	/// Which child it moves with.
 	pub side: usize,
-	/// What to call it when it decides a spacing: itself, or the end of its edge for an added node.
+	/// What to call it when it decides a spacing: itself, its room for an arm's end, or the end of
+	/// its edge for an added node.
 	pub leaf: RspNodeId,
+	/// The room it is part of: its own point or one of its arms' ends. A way that starts at a room
+	/// keeps clear of everything but that room.
+	pub room: Option<RspNodeId>,
 }
 
 impl Moving {
@@ -178,7 +182,15 @@ impl Scene {
 		let new: Vec<Way> = self.crossing.iter().chain(&self.exits).copied().collect();
 		for way in &new {
 			let own_side = |node: usize| matches!(way, Way::Exit(a, _) if node < self.added && self.nodes[*a].side == self.nodes[node].side);
-			out.extend(nodes.clone().filter(|node| !way.joins(*node) && !own_side(*node)).map(|node| Blocker::Near(node, *way)));
+			let own_room = |node: usize| {
+				let room = self.nodes[node].room;
+				let ends = match *way {
+					Way::Leg(a, b) => [a, b],
+					Way::Exit(a, _) => [a, a],
+				};
+				room.is_some() && ends.iter().any(|e| self.nodes[*e].room == room)
+			};
+			out.extend(nodes.clone().filter(|node| !way.joins(*node) && !own_side(*node) && !own_room(*node)).map(|node| Blocker::Near(node, *way)));
 		}
 		for (i, a) in new.iter().enumerate() {
 			for b in new[i + 1..].iter().chain(&self.inner) {
