@@ -1,7 +1,7 @@
 ---
 id: 14
 title: Consolidate RSP and the prototype, with one layout stage on the resolution system
-status: in-progress
+status: done
 area: rsp-layout
 created: 2026-12-16
 related:
@@ -48,12 +48,12 @@ One plan each.
 | 3 | **Yield is settled**, outside the merge: worlds with and without it were compared, and it was **dropped** | Yes | Done 2026-12-16 |
 | 4 | **Added nodes for paths that can't run straight:** a connection may turn through two added nodes instead of pushing its sides apart | Yes | Done 2026-12-16 |
 | 5 | **Graph subdivision** joins: splits are unknowns beside the rest, and a region's boundary is defined one aspect at a time | Yes | Done 2026-12-20 |
-| 6 | **Sizing** joins, as minimum extents only | Yes | Next |
-| 7 | **Designs as requirements:** room counts, chains, loops, directions and minimum distances, with more than two design nodes, and the weaker side of a conflict giving way | New designs only | |
-| 8 | **Approach angles:** winding paths that arrive from the side or behind | New designs only | |
+| 6 | **Sizing** joins, as minimum extents only | Yes | Moved to [ideas](ideas.md) |
+| 7 | **Designs as requirements:** room counts, chains, loops, directions and minimum distances, with more than two design nodes, and the weaker side of a conflict giving way | New designs only | Done 2026-12-21, without minimum distances |
+| 8 | **Approach angles:** winding paths that arrive from the side or behind | New designs only | Moved to [ideas](ideas.md) |
 | 9 | **Passages by construction** ([task 0010](0010-rsp-passages-by-construction.md)): every path's doors have their space kept by layout, and atoms are built around them | Yes | Done 2026-12-20 |
-| 10 | **The prototype is retired** | No | |
-| 11 | Refinement: added nodes for **long connections** and for **leftover space**, each with a fixed limit on how many, and sharp turn angles if they prove a problem | Yes | |
+| 10 | **The prototype is retired** | No | Done 2026-12-21 |
+| 11 | Refinement: added nodes for **long connections** and for **leftover space**, each with a fixed limit on how many, and sharp turn angles if they prove a problem | Yes | Moved to [ideas](ideas.md) |
 
 Steps 5 and 6 finish the single layout step; step 5 also brings in the prototype's mixed decisions. Steps 7–10 finish merging the two iterations. Long connections and leftover space were steps 5 and 6 until 2026-12-19. They moved last because they refine worlds without consolidating anything, and would have been built on the bottom-up order that step 5 replaces.
 
@@ -92,3 +92,4 @@ Yield was settled before step 4 because it removed nodes between levels: layout 
 - 2026-12-20: step 9 done ([task 0010](0010-rsp-passages-by-construction.md)). Clear paths now hold over the whole layout by construction.
 - 2026-12-20: line-cut claims were retired. They needed strict, straight edges, which layout no longer makes by default, and every further step would have had to support both.
 - 2026-12-20: layout, subdivision included, takes 0.3, 0.9 and 2.9 ms at depths 3, 4 and 5.
+- 2026-12-21: **closed.** Consolidation is done on both axes. Layout takes the design's requirements (rooms, connections and directions, with priorities), and the weaker side of a conflict gives way as requirements enter. The world is one region: the design's arrangement splits it into its rooms, with loops as convex shapes of regular polygons ([rsp.md](../docs/rsp.md#designs)), and everything below works as before. `single_node_design` and `start_end_design` give exactly the worlds they gave before (the same graphs, positions and separations at depths 0–5). The prototype crate and its doc were deleted. Sizing (step 6), approach angles (step 8), the refinements (step 11) and the prototype's minimum distances weren't needed to consolidate; they are in [ideas.md](ideas.md), not planned. Next steps are chosen from what the user asks for, not from this table.

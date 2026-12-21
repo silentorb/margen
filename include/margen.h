@@ -242,8 +242,11 @@ typedef struct MargenRspConstraint {
  * output is in metres. */
 
 /*
- * design: 0 = single node, 1 = start -> end (end east of start); anything else is
- * MARGEN_ERR_INVALID_ARGUMENT. subdivisions: level of the design nodes (clamped >= 0).
+ * design: one of margen's sample designs (docs/rsp.md, Designs): 0 = single room,
+ * 1 = start -> end (end east of start), 2 = branching, 3 = loop, 4 = loops, 5 = conflict;
+ * anything else is MARGEN_ERR_INVALID_ARGUMENT. Requirements that conflict with stronger ones
+ * give way (margen_rsp_graph_dropped_requirements). subdivisions: level of the design rooms
+ * (clamped >= 0).
  * Values that are not finite or out of range fall back to defaults: loop_weight 2/3
  * (clamped to [0, 1]), orientation_jitter 15 degrees (radians, >= 0), gap (metres
  * between the two sides of every separation, > 0; absolute scale; default 10;
@@ -277,8 +280,8 @@ void margen_rsp_graph_free(MargenRspGraph *handle);
  * design nodes), levels and positions (metres, margen XY, +Y north). Split nodes
  * sit at the anchor their children are placed around. Layout may add nodes
  * where a connection turns: only the last layer holds them, and their parent is the split
- * the connection crosses (UINT32_MAX for the design's connection). Pointers valid until
- * margen_rsp_graph_free.
+ * the connection crosses (UINT32_MAX for a connection between design rooms). Pointers valid
+ * until margen_rsp_graph_free.
  */
 MargenStatus margen_rsp_graph_nodes(
 	const MargenRspGraph *handle,
@@ -295,6 +298,11 @@ MargenStatus margen_rsp_graph_nodes(
 MargenStatus margen_rsp_graph_node_priorities(
 	const MargenRspGraph *handle,
 	const float **out_priorities,
+	size_t *out_count);
+
+/* How many of the design's requirements gave way to stronger ones they conflict with. */
+MargenStatus margen_rsp_graph_dropped_requirements(
+	const MargenRspGraph *handle,
 	size_t *out_count);
 
 /*
@@ -318,7 +326,7 @@ MargenStatus margen_rsp_graph_layers(
 #define MARGEN_RSP_CLAIM_NODE 0u /* owner id = node id (any level) */
 #define MARGEN_RSP_CLAIM_GAP 1u  /* owner id = id of the split whose spacing left the space */
 #define MARGEN_RSP_CLAIM_ROUTE 3u  /* owner id = final-layer constraint index the route realizes */
-#define MARGEN_RSP_CLAIM_DESIGN 4u /* space between design nodes; owner id = 0 */
+#define MARGEN_RSP_CLAIM_DESIGN 4u /* space between design rooms; owner id = 0 */
 
 /*
  * Claims (docs/rsp.md, Atoms): the convex world outline (counter-clockwise,

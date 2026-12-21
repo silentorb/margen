@@ -8,7 +8,8 @@
 //! Layout decides when each region splits (`layout_decisions.rs`); this module holds the split
 //! itself ([`split_exits`]) and the history of levels rebuilt from decided splits.
 //!
-//! **Priority** (`RspNode::priority`) comes only from design: design nodes have 1, and each
+//! **Priority** (`RspNode::priority`) comes only from design: design nodes take theirs from
+//! the requirements naming them, and each
 //! pattern gives its children a priority capped by the parent's. The first rule: a child
 //! that carries one of the parent's connections keeps the parent's priority (chains of
 //! these are the red routes), the others get `off_route_priority` × the parent's.
@@ -56,42 +57,6 @@ pub struct RspPattern {
 	/// Sibling edges `(i, j)`: child `j` (subject) relative to child `i` (reference).
 	/// Ternary Open lists all three sides; [`open_drop`] removes one per split.
 	pub sibling_edges: Vec<(usize, usize)>,
-}
-
-/// Design input: one node at `level` and no edges (the current flow's seed, as a graph).
-pub fn single_node_design(level: i32) -> RspGraph {
-	let id = RspNodeId(0);
-	RspGraph {
-		nodes: BTreeMap::from([(id, RspNode {
-			id,
-			level: level.max(0),
-			parent: None,
-			priority: 1.0,
-		})]),
-		constraints: Vec::new(),
-	}
-}
-
-/// Design input: the start (node 0) and the end (node 1) of a level, both at `level`, with the
-/// end lying east of the start.
-pub fn start_end_design(level: i32) -> RspGraph {
-	let level = level.max(0);
-	let node = |id: u32| {
-		(RspNodeId(id), RspNode {
-			id: RspNodeId(id),
-			level,
-			parent: None,
-			priority: 1.0,
-		})
-	};
-	RspGraph {
-		nodes: BTreeMap::from([node(0), node(1)]),
-		constraints: vec![RspConstraint {
-			subject: RspNodeId(1),
-			angle: 0.0,
-			reference: RspNodeId(0),
-		}],
-	}
 }
 
 /// Pattern of a form: Binary children face each other along one axis; Ternary children sit
@@ -496,7 +461,7 @@ pub fn inherited_direction_drift<'a>(graphs: impl IntoIterator<Item = &'a RspGra
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::{resolve_layout, RspDistanceConfig, DEFAULT_LOOP_WEIGHT};
+	use crate::{resolve_layout, single_node_design, start_end_design, RspDesign, RspDistanceConfig, DEFAULT_LOOP_WEIGHT};
 	use std::collections::BTreeSet;
 
 	const EPS: f64 = 1e-9;
@@ -506,7 +471,7 @@ mod tests {
 	}
 
 	/// Every level of a world, with its edges straight so that no node is added.
-	fn history(design: &RspGraph, seed: i32, loop_weight: f32, config: &RspGraphSubdivisionConfig) -> RspGraphHistory {
+	fn history(design: &RspDesign, seed: i32, loop_weight: f32, config: &RspGraphSubdivisionConfig) -> RspGraphHistory {
 		let straight = RspDistanceConfig { turns: false, ..RspDistanceConfig::default() };
 		resolve_layout(design, &mut Dice::new(seed), loop_weight, config, &straight).unwrap().history
 	}
@@ -550,7 +515,7 @@ mod tests {
 
 	#[test]
 	fn start_end_design_has_one_eastward_edge() {
-		let design = start_end_design(3);
+		let design = history(&start_end_design(3), 0, DEFAULT_LOOP_WEIGHT, &config()).graphs.swap_remove(0);
 		assert_eq!(design.nodes.len(), 2);
 		assert!(design.nodes.values().all(|n| n.level == 3 && n.parent.is_none()));
 		assert_eq!(design.constraints, vec![RspConstraint {
@@ -674,7 +639,7 @@ mod tests {
 		for seed in 0..40 {
 			for levels in 0..=3 {
 				for loop_weight in [0.0, 0.5, DEFAULT_LOOP_WEIGHT, 1.0] {
-					for design in [single_node_design(levels), start_end_design(levels)] {
+					for design in crate::test_designs(levels) {
 						let graphs = history(&design, seed, loop_weight, &config()).graphs;
 						assert_eq!(graphs.len(), levels as usize + 1);
 						let last = graphs.last().unwrap();
@@ -686,7 +651,7 @@ mod tests {
 						// Every leaf descends from a design node.
 						let parents = parents(&graphs);
 						for id in last.nodes.keys() {
-							assert!(design.nodes.contains_key(&root_of(&parents, *id)));
+							assert!(graphs[0].nodes.contains_key(&root_of(&parents, *id)));
 						}
 					}
 				}
@@ -697,8 +662,8 @@ mod tests {
 	#[test]
 	fn pass_counts_match_forms() {
 		for seed in 0..40 {
-			let before = start_end_design(2);
-			let after = history(&before, seed, DEFAULT_LOOP_WEIGHT, &config()).graphs.swap_remove(1);
+			let mut graphs = history(&start_end_design(2), seed, DEFAULT_LOOP_WEIGHT, &config()).graphs;
+			let (after, before) = (graphs.swap_remove(1), graphs.swap_remove(0));
 			let mut expected_nodes = 0;
 			let mut expected_siblings = 0;
 			for parent in before.nodes.keys() {
@@ -745,7 +710,7 @@ mod tests {
 			orientation_jitter: 0.0,
 			..RspGraphSubdivisionConfig::default()
 		};
-		let design = start_end_design(1);
+		let design = history(&start_end_design(1), 0, DEFAULT_LOOP_WEIGHT, &config()).graphs.swap_remove(0);
 		let split = |seed: i32, form: RspSplitForm| {
 			let mut next_id = 2;
 			split_graph_node(&design, RspNodeId(0), form, &mut next_id, &mut Dice::new(seed), &still)
@@ -757,7 +722,7 @@ mod tests {
 
 	#[test]
 	fn drift_of_a_handmade_history() {
-		let before = start_end_design(1);
+		let before = history(&start_end_design(1), 0, DEFAULT_LOOP_WEIGHT, &config()).graphs.swap_remove(0);
 		let mut after = before.clone();
 		after.constraints[0].angle = 0.5;
 		after.constraints.push(RspConstraint {

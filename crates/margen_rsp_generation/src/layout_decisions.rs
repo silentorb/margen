@@ -1,21 +1,25 @@
 //! Layout (`docs/rsp-flow.md`): turns a design into a placed graph, by decisions in the
 //! resolution system (`margen_resolution`, `docs/resolution.md`).
 //!
-//! RSP's layout stages merge into this one, one at a time (task 0014). Graph subdivision,
-//! separations and distances have. A region is defined by relative facts that arrive in any
-//! order, and its distances come last:
-//! - **Split** (unknown): a region's contents. It can be decided as soon as the region exists, at
-//!   the region's priority, so regions split in priority order whatever their level. It adds the
-//!   children, the sides between them (separations), the edges that cross those sides, and which
-//!   child carries each of the region's own connections.
+//! The design's requirements ([`RspRequirement`]) enter first, strongest first; one that conflicts
+//! with those already in force is dropped. Then the world is one region like any other, defined
+//! by relative facts that arrive in any order, its distances last:
+//! - **Arrangement** (unknown): how the design's rooms lie around each other (`design.rs`). It
+//!   adds the rooms, the design regions above them (a room with what hangs from it), the sides
+//!   between each design region's members, and the connections that cross them.
+//! - **Split** (unknown): a room's or region's contents. It can be decided as soon as the region
+//!   exists, at the region's priority, so regions split in priority order whatever their level. It
+//!   adds the children, the sides between them (separations), the edges that cross those sides,
+//!   and which child carries each of the region's own connections.
 //! - **Place** (known): where along the side between two regions their connection passes
 //!   ([`crossing_place`]). It is a piece of both regions' boundary. Whichever splits first
 //!   decides it, and the other turns its pattern to fit.
-//! - **Spacing** (unknown): how far apart a region's children sit. It waits for its region's whole
-//!   contents but lends them no priority. Solved by `compaction`, the smallest spacing that keeps
-//!   its separations, its directions, and every path and way out of the region clear, deciding with
-//!   it which of the edges that part there turn ([`compact_with_turns`]).
-//!   Each edge that turns adds two nodes, which are leaves of that region from then on.
+//! - **Spacing** (unknown): how far apart a region's children (or a design region's members) sit.
+//!   It waits for its region's whole contents but lends them no priority. Solved by `compaction`,
+//!   the smallest spacing that keeps its separations, its directions, and every path and way out
+//!   of the region clear, deciding with it which of the edges that part there turn
+//!   ([`compact_with_turns`]). Each edge that turns adds two nodes, which are leaves of that region
+//!   from then on.
 //!
 //! No decision states a largest distance: every fact is a direction, a place or a minimum. So a
 //! region can always be completed, whatever is already known about it, by sitting further out.
@@ -27,15 +31,16 @@ use margen_resolution::{
 	columns_key, decisions_markdown, key_markdown, resolve, solvers_key, statements_markdown, Conflict, Origin, Outcome, Problem, Rules, Scope, Solver,
 	State, Statement, StatementId, Status, Task, Unknown, UnknownId,
 };
-use margen_rsp::{RspConstraint, RspGraph, RspNode, RspNodeId, RspPoint};
+use margen_rsp::{RspAngle, RspConstraint, RspGraph, RspNode, RspNodeId, RspPoint};
 use mythic_dice::Dice;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use crate::design::{arrange, DesignModel, RspArrangement, RspDesign, RspGroupMember, RspRequirement, MAX_DESIGN_ROOMS};
 use crate::distances::{
-	compact, compact_with_turns, design_directions, design_pair_directions, edge_priority, place_from_spacings, relative, unit, CrossingInput, Member,
-	RspBinding, RspBound, RspDistanceConfig, RspPlacement, Subtree,
+	compact, compact_with_turns, design_anchors, edge_priority, place_from_spacings, relative, unit, CrossingInput, Member, RspBinding, RspBound,
+	RspDesignRegion, RspDistanceConfig, RspPlacement, Subtree, TurnSearch,
 };
 use crate::graph_subdivision::{
 	clamp_off_route_priority, crossing_place, history_from_splits, split_exits, RspAim, RspExit, RspGraphHistory, RspGraphSplit,
@@ -43,26 +48,32 @@ use crate::graph_subdivision::{
 };
 use crate::layout::RspLayoutError;
 use crate::passages::RspDoorFit;
-use crate::separations::{derive_separations, design_separation, separations_of_split, RspSeparation};
+use crate::separations::{derive_separations, separations_of_split, RspSeparation};
 use crate::FormSequence;
 
 /// One entry of the layout store: a requirement, or a known decided from them.
 ///
 /// Edges are numbered in the order they are made: the design's first, then each split's.
 /// [`RspLayoutDecisions::edges`] gives each one's index in the final graph. `within` is the region
-/// a fact lies inside (`None`: the design).
+/// a fact lies inside: a design region, or the room or region that split.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RspLayoutStatement {
-	/// The two design nodes lie along the edge joining them. Entering adds their separation.
-	Design(RspSeparation),
-	/// A region exists: a design node, or a split's child.
+	/// Given: what the design asks for.
+	Requirement(RspRequirement),
+	/// Known: the design as arranged, its rooms and its connections with their directions. The
+	/// last `joins` connections join rooms that nothing else joined.
+	Design { rooms: Vec<RspNode>, connections: Vec<RspConstraint>, joins: usize },
+	/// A region exists: a design room, a design region, or a split's child.
 	Region(RspNode),
+	/// Known: a design region's members (rooms or design regions), each with its offset from the
+	/// region's anchor, and the member carrying each of its exits.
+	DesignRegion { region: RspNodeId, members: Vec<(RspNodeId, RspPoint)>, exits: Vec<(usize, RspNodeId)> },
 	/// Two regions are connected, the subject at `angle` from the reference. The edge keeps within
 	/// its tolerance of it: all of it, or where it leaves and arrives when it turns
 	/// ([`RspLayoutStatement::AddedNodes`]).
 	Edge {
 		edge: usize,
-		within: Option<RspNodeId>,
+		within: RspNodeId,
 		reference: RspNodeId,
 		subject: RspNodeId,
 		angle: f64,
@@ -76,12 +87,12 @@ pub enum RspLayoutStatement {
 	/// `siblings` numbers the split's own edges. Separations between its children refine it.
 	Split { parent: RspNodeId, split: RspGraphSplit, siblings: Vec<usize> },
 	/// Everything under `subject` lies at least the gap beyond everything under `reference`.
-	Separation { within: Option<RspNodeId>, separation: RspSeparation },
+	Separation { within: RspNodeId, separation: RspSeparation },
 	/// Known: the spacing of a region's children, where it puts the leaves under it relative to its
 	/// anchor, the leaf at the end of each of its exits with its priority, and the legs of every
 	/// path inside it, by their two nodes. `within` is the region around it.
 	Spacing {
-		split: Option<RspNodeId>,
+		split: RspNodeId,
 		within: Option<RspNodeId>,
 		binding: RspBinding,
 		subtree: Vec<(RspNodeId, RspPoint)>,
@@ -90,23 +101,26 @@ pub enum RspLayoutStatement {
 	},
 	/// Known: an edge turns at two added nodes, its reference's side first. The spacing decided
 	/// with it places them. `split` is the region the edge crosses.
-	AddedNodes { edge: usize, split: Option<RspNodeId>, nodes: [RspNodeId; 2] },
+	AddedNodes { edge: usize, split: RspNodeId, nodes: [RspNodeId; 2] },
 }
 
 /// A question layout answers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RspLayoutUnknown {
+	/// How the design's rooms lie around each other.
+	Arrangement,
 	/// What a region is made of.
 	Split(RspNodeId),
-	/// How far a region's children sit from its anchor (`None`: how far apart the design nodes sit).
-	Spacing(Option<RspNodeId>),
+	/// How far a region's children (or a design region's members) sit from its anchor.
+	Spacing(RspNodeId),
 }
 
 /// A finished or stopped layout resolution: its requirements, knowns, unknowns and log.
 pub type RspLayoutState = State<RspLayoutStatement, RspLayoutUnknown>;
 
-/// The children of a split (or the design nodes), each with its direction from the anchor.
-type Arrangement = Vec<(RspNodeId, RspPoint)>;
+/// The children of a split (or the members of a design region), each with its offset from the
+/// anchor at spacing 1.
+type Members = Vec<(RspNodeId, RspPoint)>;
 
 /// What solvers and conversion use besides the store.
 struct LayoutContext<'a> {
@@ -114,6 +128,10 @@ struct LayoutContext<'a> {
 	loop_weight: f32,
 	subdivision: &'a RspGraphSubdivisionConfig,
 	distance: &'a RspDistanceConfig,
+	/// How many times each design room subdivides.
+	depth: i32,
+	/// The design's requirements in force so far.
+	model: DesignModel,
 	/// The forms still to deal, by level.
 	forms: BTreeMap<i32, FormSequence>,
 	/// The regions at each edge's two ends so far (reference, subject), by edge.
@@ -125,6 +143,7 @@ struct LayoutContext<'a> {
 }
 
 enum LayoutDecision {
+	Arrangement(RspArrangement),
 	Split(SplitDecision),
 	Spacing(SpacingDecision),
 }
@@ -141,7 +160,7 @@ struct SplitDecision {
 }
 
 struct SpacingDecision {
-	split: Option<RspNodeId>,
+	split: RspNodeId,
 	/// The region around the split.
 	within: Option<RspNodeId>,
 	binding: RspBinding,
@@ -168,68 +187,109 @@ type LayoutOutcome = Outcome<RspLayoutStatement, RspLayoutUnknown>;
 /// Layout's output, with the decisions behind it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RspLayoutDecisions {
-	/// Every level, with layout's added nodes in the final graph ([`with_added_nodes`]).
+	/// Every level, with layout's added nodes in the final graph ([`with_added_nodes`]). The first
+	/// is the design as arranged.
 	pub history: RspGraphHistory,
-	/// The design's separation, then each split's, in pass order.
+	/// The design's separations (one per pair of rooms), then each split's, in pass order.
 	pub separations: Vec<RspSeparation>,
 	pub placement: RspPlacement,
 	/// Each edge's index in the final graph, by its number in the store.
 	pub edges: Vec<usize>,
+	/// The requirements dropped, by their index in the design, each with the conflict that
+	/// dropped it.
+	pub dropped: Vec<(usize, String)>,
 	/// The resolution's store and log ([`layout_decisions_markdown`]).
 	pub state: RspLayoutState,
 }
 
-/// Layout: `design` subdivided until every node is at level 0, with every node as close to its
+/// The id of design region `g`: counted down from the top, so no room, child or added node ever
+/// takes it.
+fn group_id(g: usize) -> RspNodeId {
+	RspNodeId(u32::MAX - g as u32)
+}
+
+/// Layout: `design`'s requirements in force (the weaker side of each conflict dropped), its rooms
+/// arranged and subdivided until every node is at level 0, with every node as close to its
 /// neighbours as the separations (with `distance.gap`) and each edge's direction tolerance allow,
 /// in relative units. With `distance.turns`, an edge may turn through two added nodes instead of
 /// pushing its sides apart.
 pub fn resolve_layout(
-	design: &RspGraph,
+	design: &RspDesign,
 	dice: &mut Dice,
 	loop_weight: f32,
 	subdivision: &RspGraphSubdivisionConfig,
 	distance: &RspDistanceConfig,
 ) -> Result<RspLayoutDecisions, RspLayoutError> {
-	let separation = design_separation(design)?;
-	if !distance.is_valid() {
+	if !distance.is_valid() || design.requirements.iter().any(|r| !(0.0..=1.0).contains(&r.priority)) {
 		return Err(RspLayoutError::InvalidConfig);
 	}
-	let problem = layout_problem(design, separation);
-	let most_splits = design.nodes.values().map(|n| most_splits(n.level)).fold(0u32, u32::saturating_add);
-	let rules = layout_rules((most_splits as usize).saturating_mul(2).saturating_add(1));
-	let first_child = design.nodes.keys().last().map_or(0, |id| id.0.saturating_add(1));
-	let levels = design.nodes.values().map(|n| n.level).max().unwrap_or(0);
-	let forms = (1..=levels).map(|level| (level, FormSequence::new(dice))).collect();
+	let depth = design.depth.max(0);
+	let rooms = most_rooms(design) as u32;
+	let splits = most_splits(depth);
+	let max_decisions = (rooms as usize).saturating_mul((splits as usize).saturating_mul(2).saturating_add(1)).saturating_add(1);
+	let rules = layout_rules(max_decisions);
+	let forms = (1..=depth).map(|level| (level, FormSequence::new(dice))).collect();
 	let mut context = LayoutContext {
 		dice,
 		loop_weight,
 		subdivision,
 		distance,
+		depth,
+		model: DesignModel::default(),
 		forms,
-		ends: design.constraints.iter().map(|c| [design.nodes[&c.reference], design.nodes[&c.subject]]).collect(),
-		next_child: first_child,
-		next_added: first_child.saturating_add(most_splits.saturating_mul(3)),
+		ends: Vec::new(),
+		next_child: 0,
+		next_added: 0,
 	};
-	let state = resolve(problem, &rules, &mut context).map_err(|_| RspLayoutError::Unresolved)?;
+	let state = resolve(layout_problem(design), &rules, &mut context).map_err(|_| RspLayoutError::Unresolved)?;
 
-	let (history, final_edges) = history_from_splits(design, &decided_splits(&state), clamp_off_route_priority(subdivision.off_route_priority));
+	let arranged = state.statements.iter().find_map(|s| match &s.requirement {
+		RspLayoutStatement::Design { rooms, connections, .. } => Some(RspGraph { nodes: rooms.iter().map(|n| (n.id, *n)).collect(), constraints: connections.clone() }),
+		_ => None,
+	});
+	let arranged = arranged.ok_or(RspLayoutError::Unresolved)?;
+	let (history, final_edges) = history_from_splits(&arranged, &decided_splits(&state), clamp_off_route_priority(subdivision.off_route_priority));
 	let mut edges = vec![0; final_edges.len()];
 	for (index, edge) in final_edges.into_iter().enumerate() {
 		edges[edge] = index;
 	}
-	let separations = derive_separations(&history)?;
-	let decided = decided_spacings(&state);
-	let spacings: BTreeMap<RspNodeId, f64> = decided.iter().filter_map(|(split, spacing)| split.map(|id| (id, *spacing))).collect();
-	let design_spacing = decided.get(&None).copied().unwrap_or(0.0);
-	let mut positions = place_from_spacings(&history, &design_directions(&history, separation.as_ref()), design_spacing, &spacings);
+	let design_regions = decided_design_regions(&state);
+	let separations = derive_separations(&history, &design_separations(&state, &design_regions));
+	let spacings: BTreeMap<RspNodeId, f64> = decided_spacings(&state).into_iter().filter(|(id, _)| !design_regions.iter().any(|r| r.id == *id)).collect();
+	let mut positions = place_from_spacings(&history, &design_regions, &spacings);
+	let anchors = design_anchors(&design_regions);
 	let turns = decided_turns(&state, &edges);
 	for turn in &turns {
-		let anchor = turn.split.map_or_else(RspPoint::default, |split| positions[&split]);
+		let anchor = positions.get(&turn.split).or_else(|| anchors.get(&turn.split)).copied().unwrap_or_default();
 		positions.extend(turn.nodes.iter().zip(turn.offsets).map(|(node, offset)| (*node, anchor + offset)));
 	}
-	let history = with_added_nodes(&history, &turns, &positions);
-	let placement = RspPlacement { positions, spacings, design_spacing, gap: distance.gap };
-	Ok(RspLayoutDecisions { history, separations, placement, edges, state })
+	let region_ids: Vec<RspNodeId> = design_regions.iter().map(|r| r.id).collect();
+	let history = with_added_nodes(&history, &turns, &positions, &region_ids);
+	let placement = RspPlacement { positions, spacings, design: design_regions, gap: distance.gap };
+	let dropped = state
+		.entered
+		.iter()
+		.filter_map(|e| match (&e.conflict, state.statements[e.statement].origin) {
+			(Some(conflict), Origin::Given(index)) => Some((index, conflict.clone())),
+			_ => None,
+		})
+		.collect();
+	Ok(RspLayoutDecisions { history, separations, placement, edges, dropped, state })
+}
+
+/// The most rooms `design` can have: those it counts or names, up to [`MAX_DESIGN_ROOMS`].
+fn most_rooms(design: &RspDesign) -> usize {
+	use crate::design::RspRequirementKind as K;
+	let most = design
+		.requirements
+		.iter()
+		.map(|r| match r.kind {
+			K::Rooms(n) => n,
+			K::Connected(a, b) | K::Direction { from: a, to: b, .. } => a.max(b) as usize + 1,
+		})
+		.max()
+		.unwrap_or(1);
+	most.clamp(1, MAX_DESIGN_ROOMS)
 }
 
 /// The most splits a node of `level` can lead to: three children each time, down to level 0.
@@ -237,18 +297,18 @@ fn most_splits(level: i32) -> u32 {
 	(0..level.max(0)).try_fold(0u32, |splits, _| splits.checked_mul(3)?.checked_add(1)).unwrap_or(u32::MAX)
 }
 
-/// A decided turn: its edge (by index in the final graph), the split it crosses, and its added nodes with their offsets from
-/// that split's anchor.
+/// A decided turn: its edge (by index in the final graph), the region it crosses, and its added
+/// nodes with their offsets from that region's anchor.
 struct DecidedTurn {
 	edge: usize,
-	split: Option<RspNodeId>,
+	split: RspNodeId,
 	nodes: [RspNodeId; 2],
 	offsets: [RspPoint; 2],
 }
 
 /// Every decided turn, in the order their nodes were added.
 fn decided_turns(state: &RspLayoutState, edges: &[usize]) -> Vec<DecidedTurn> {
-	let subtrees: BTreeMap<Option<RspNodeId>, &Subtree> = state
+	let subtrees: BTreeMap<RspNodeId, &Subtree> = state
 		.statements
 		.iter()
 		.filter_map(|s| match &s.requirement {
@@ -272,17 +332,23 @@ fn decided_turns(state: &RspLayoutState, edges: &[usize]) -> Vec<DecidedTurn> {
 /// nodes. The first keeps the edge's index; the other two are appended. The outer two keep the
 /// edge's intended direction, and the middle one's is the direction it runs in.
 ///
-/// An added node has the edge's priority, and its parent is the split the edge crosses (none for
-/// the design's). Only the final graph holds it: no split made it, so `splits` stays as it was.
-fn with_added_nodes(history: &RspGraphHistory, turns: &[DecidedTurn], positions: &BTreeMap<RspNodeId, RspPoint>) -> RspGraphHistory {
+/// An added node has the edge's priority, and its parent is the split the edge crosses (none for a
+/// design region's). Only the final graph holds it: no split made it, so `splits` stays as it was.
+fn with_added_nodes(
+	history: &RspGraphHistory,
+	turns: &[DecidedTurn],
+	positions: &BTreeMap<RspNodeId, RspPoint>,
+	design_regions: &[RspNodeId],
+) -> RspGraphHistory {
 	let mut history = history.clone();
 	if let Some(last) = history.graphs.last_mut() {
 		for turn in turns {
 			let c = last.constraints[turn.edge];
 			let priority = edge_priority(last, &c);
 			let [first, second] = turn.nodes;
+			let parent = (!design_regions.contains(&turn.split)).then_some(turn.split);
 			for id in turn.nodes {
-				last.nodes.insert(id, RspNode { id, level: 0, parent: turn.split, priority });
+				last.nodes.insert(id, RspNode { id, level: 0, parent, priority });
 			}
 			let across = positions[&second] - positions[&first];
 			last.constraints[turn.edge].subject = first;
@@ -293,36 +359,24 @@ fn with_added_nodes(history: &RspGraphHistory, turns: &[DecidedTurn], positions:
 	history
 }
 
-/// The design as requirements, and what to decide about each of its nodes. The design's spacing
-/// waits for theirs.
-fn layout_problem(design: &RspGraph, separation: Option<RspSeparation>) -> Problem<RspLayoutStatement, RspLayoutUnknown> {
-	let mut requirements: Vec<(RspLayoutStatement, f32, Scope)> =
-		separation.iter().map(|s| (RspLayoutStatement::Design(*s), 1.0, node_scope([s.reference, s.subject]))).collect();
-	requirements.extend(design.nodes.values().map(|n| (RspLayoutStatement::Region(*n), n.priority, node_scope([n.id]))));
-	for (edge, c) in design.constraints.iter().enumerate() {
-		requirements.extend(edge_statements(edge, None, c, edge_priority(design, c)));
-	}
-	let statements = requirements
-		.into_iter()
+/// The design's requirements, waiting to enter, and the one question to start from: how its
+/// rooms are arranged.
+fn layout_problem(design: &RspDesign) -> Problem<RspLayoutStatement, RspLayoutUnknown> {
+	let statements = design
+		.requirements
+		.iter()
 		.enumerate()
-		.map(|(i, (requirement, priority, scope))| Statement { requirement, priority, origin: Origin::Given(i), parent: None, scope, status: Status::Waiting })
+		.map(|(i, r)| Statement {
+			requirement: RspLayoutStatement::Requirement(r.clone()),
+			priority: r.priority,
+			origin: Origin::Given(i),
+			parent: None,
+			scope: Scope::World,
+			status: Status::Waiting,
+		})
 		.collect();
-
-	let mut unknowns = Vec::new();
-	let mut contents = Vec::new();
-	for node in design.nodes.values().filter(|n| n.level > 0) {
-		contents.push(vec![post_region(node, unknowns.len(), &mut unknowns)]);
-	}
-	if let Some(s) = separation {
-		unknowns.push(Unknown {
-			kind: RspLayoutUnknown::Spacing(None),
-			priority: 1.0,
-			scope: node_scope([s.reference, s.subject]),
-			prerequisites: contents,
-			lends: false,
-		});
-	}
-	Problem { statements, unknowns }
+	let arrangement = Unknown { kind: RspLayoutUnknown::Arrangement, priority: 1.0, scope: Scope::World, prerequisites: Vec::new(), lends: true };
+	Problem { statements, unknowns: vec![arrangement] }
 }
 
 /// What to decide about a region: its split, and its spacing, which waits for the split (and then
@@ -331,19 +385,19 @@ fn layout_problem(design: &RspGraph, separation: Option<RspSeparation>) -> Probl
 fn post_region(region: &RspNode, next: UnknownId, unknowns: &mut Vec<Unknown<RspLayoutUnknown>>) -> UnknownId {
 	let unknown = |kind, prerequisites, lends| Unknown { kind, priority: region.priority, scope: node_scope([region.id]), prerequisites, lends };
 	unknowns.push(unknown(RspLayoutUnknown::Split(region.id), Vec::new(), true));
-	unknowns.push(unknown(RspLayoutUnknown::Spacing(Some(region.id)), vec![vec![next]], false));
+	unknowns.push(unknown(RspLayoutUnknown::Spacing(region.id), vec![vec![next]], false));
 	next + 1
 }
 
 /// A new edge, and where it leaves the two regions it joins.
-fn edge_statements(edge: usize, within: Option<RspNodeId>, c: &RspConstraint, priority: f32) -> [(RspLayoutStatement, f32, Scope); 3] {
+fn edge_statements(edge: usize, within: RspNodeId, c: &RspConstraint, priority: f32) -> [(RspLayoutStatement, f32, Scope); 3] {
 	let angle = f64::from(c.angle);
 	let exit = |region, is_reference| (RspLayoutStatement::Exit { edge, region, angle, is_reference }, priority, node_scope([region]));
 	[
 		(
 			RspLayoutStatement::Edge { edge, within, reference: c.reference, subject: c.subject, angle },
 			priority,
-			node_scope([c.reference, c.subject].into_iter().chain(within)),
+			node_scope([c.reference, c.subject, within]),
 		),
 		exit(c.reference, true),
 		exit(c.subject, false),
@@ -358,35 +412,35 @@ fn layout_rules<'a>(max_decisions: usize) -> LayoutRules<'a> {
 	Rules { solvers: solver_table(), relevant, convert, enter, describe: describe_decision, max_decisions }
 }
 
-/// A split sees its region and what is known of its boundary; a spacing sees what lies directly
-/// inside its region.
+/// The arrangement sees the requirements in force; a split sees its region and what is known of
+/// its boundary; a spacing sees what lies directly inside its region.
 fn relevant(unknown: &Unknown<RspLayoutUnknown>, statement: &Statement<RspLayoutStatement>) -> bool {
 	match unknown.kind {
+		RspLayoutUnknown::Arrangement => matches!(statement.requirement, RspLayoutStatement::Requirement(_)),
 		RspLayoutUnknown::Split(id) => match &statement.requirement {
 			RspLayoutStatement::Region(node) => node.id == id,
 			RspLayoutStatement::Exit { region, .. } | RspLayoutStatement::Place { region, .. } => *region == id,
 			_ => false,
 		},
 		RspLayoutUnknown::Spacing(id) => match &statement.requirement {
-			RspLayoutStatement::Design(_) => id.is_none(),
-			RspLayoutStatement::Region(node) => node.parent == id || Some(node.id) == id,
-			RspLayoutStatement::Exit { region, .. } => Some(*region) == id,
-			RspLayoutStatement::Split { parent, .. } => Some(*parent) == id,
+			RspLayoutStatement::Region(node) => node.parent == Some(id) || node.id == id,
+			RspLayoutStatement::Exit { region, .. } => *region == id,
+			RspLayoutStatement::Split { parent, .. } => *parent == id,
+			RspLayoutStatement::DesignRegion { region, .. } => *region == id,
 			RspLayoutStatement::Separation { within, .. } | RspLayoutStatement::Edge { within, .. } => *within == id,
-			RspLayoutStatement::Spacing { split, within, .. } => split.is_some() && *within == id,
+			RspLayoutStatement::Spacing { within, .. } => *within == Some(id),
 			_ => false,
 		},
 	}
 }
 
-/// A requirement comes into force; the design adds its separation.
-fn enter(id: StatementId, state: &RspLayoutState, _: &mut LayoutContext) -> Result<LayoutOutcome, Conflict> {
+/// A requirement comes into force, unless it conflicts with those already in force.
+fn enter(id: StatementId, state: &RspLayoutState, context: &mut LayoutContext) -> Result<LayoutOutcome, Conflict> {
 	let entering = &state.statements[id];
-	let statements = match &entering.requirement {
-		RspLayoutStatement::Design(separation) => vec![separation_statement(None, *separation, entering.priority, id)],
-		_ => Vec::new(),
-	};
-	Ok(Outcome { statements, ..Outcome::default() })
+	if let RspLayoutStatement::Requirement(requirement) = &entering.requirement {
+		context.model = context.model.enter(&requirement.kind, entering.priority)?;
+	}
+	Ok(Outcome::default())
 }
 
 /// A statement added by an entry or a decision: the system sets its origin.
@@ -394,13 +448,19 @@ fn added(requirement: RspLayoutStatement, priority: f32, scope: Scope) -> Statem
 	Statement { requirement, priority, origin: Origin::Decided(0), parent: None, scope, status: Status::Active }
 }
 
-fn separation_statement(within: Option<RspNodeId>, separation: RspSeparation, priority: f32, source: StatementId) -> Statement<RspLayoutStatement> {
-	let scope = node_scope([separation.reference, separation.subject].into_iter().chain(within));
+fn separation_statement(within: RspNodeId, separation: RspSeparation, priority: f32, source: StatementId) -> Statement<RspLayoutStatement> {
+	let scope = node_scope([separation.reference, separation.subject, within]);
 	Statement { parent: Some(source), ..added(RspLayoutStatement::Separation { within, separation }, priority, scope) }
 }
 
 fn solver_table<'a>() -> Vec<LayoutSolver<'a>> {
 	vec![
+		Solver {
+			name: "design-arrangement",
+			description: "Arrangement: every loop group a convex shape of regular loops, every other connection a branch, at least 60° apart at every room; directions the requirements leave free chosen from the seed within what still fits, and each part nothing joins joined to the rest where there is room.",
+			applies: |task| matches!(task.unknown.kind, RspLayoutUnknown::Arrangement),
+			solve: solve_arrangement,
+		},
 		Solver {
 			name: "pattern-split",
 			description: "Split: the level's next form, turned to face the region's exits. Where the region at the other end of a connection has split already, the pattern turns within its limit to pass the strongest such connection at the same place; otherwise it takes a small random turn.",
@@ -414,6 +474,10 @@ fn solver_table<'a>() -> Vec<LayoutSolver<'a>> {
 			solve: solve_compaction,
 		},
 	]
+}
+
+fn solve_arrangement(_: &Task<RspLayoutStatement, RspLayoutUnknown>, context: &mut LayoutContext) -> Result<LayoutDecision, String> {
+	Ok(LayoutDecision::Arrangement(arrange(&context.model, context.dice)?))
 }
 
 fn solve_split(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: &mut LayoutContext) -> Result<LayoutDecision, String> {
@@ -460,10 +524,10 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 		return Err("not a spacing".into());
 	};
 	let relevant = || task.relevant.iter().map(|s| &task.state.statements[*s].requirement);
-	let arrangement = relevant().find_map(arrangement_of).ok_or("nothing says how its nodes are arranged")?;
+	let (members, carriers, search) = relevant().find_map(members_of).ok_or("nothing says how its nodes are arranged")?;
 	let contents = child_contents(relevant());
-	let members: Vec<Member> =
-		arrangement.iter().map(|(id, direction)| Member { id: *id, direction: *direction, subtree: &contents[id].subtree, legs: contents[id].legs }).collect();
+	let member_list: Vec<Member> =
+		members.iter().map(|(id, direction)| Member { id: *id, direction: *direction, subtree: &contents[id].subtree, legs: contents[id].legs }).collect();
 	let separations: BTreeMap<(RspNodeId, RspNodeId), f64> = relevant()
 		.filter_map(|s| match s {
 			RspLayoutStatement::Separation { separation: s, .. } => Some(((s.reference, s.subject), f64::from(s.angle))),
@@ -482,13 +546,8 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 			crossings.push((*reference_side, *subject_side, reference, subject, offset, *angle, context.distance.edge_tolerance(priority).tan()));
 		}
 	}
-	let ends: Vec<(usize, RspNodeId, f32)> = relevant()
-		.find_map(|s| match s {
-			RspLayoutStatement::Split { split, .. } => Some(&split.exit_children),
-			_ => None,
-		})
-		.into_iter()
-		.flatten()
+	let ends: Vec<(usize, RspNodeId, f32)> = carriers
+		.iter()
 		.map(|(edge, child)| {
 			let (leaf, priority) = contents[child].end(*edge);
 			(*edge, leaf, priority)
@@ -506,9 +565,9 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 	let gap = context.distance.gap;
 	let (binding, turns) = if context.distance.turns {
 		let fit = RspDoorFit::new(context.distance.door).ok_or("the door doesn't fit the gap")?;
-		compact_with_turns(&members, &separations, &crossings, &exits, gap, &fit)?
+		compact_with_turns(&member_list, &separations, &crossings, &exits, gap, &fit, search)?
 	} else {
-		(compact(&members, &separations, &crossings, gap)?, Vec::new())
+		(compact(&member_list, &separations, &crossings, gap)?, Vec::new())
 	};
 	let mut legs: Vec<[RspNodeId; 2]> = contents.values().flat_map(|c| c.legs).copied().collect();
 	for (k, (_, _, reference, subject, ..)) in crossings.iter().enumerate() {
@@ -525,22 +584,29 @@ fn solve_compaction(task: &Task<RspLayoutStatement, RspLayoutUnknown>, context: 
 		})
 		.collect();
 	let mut subtree: Subtree = Vec::new();
-	for (child, direction) in &arrangement {
+	for (child, direction) in &members {
 		let shift = *direction * binding.spacing;
 		subtree.extend(contents[child].subtree.iter().map(|(leaf, p)| (*leaf, *p + shift)));
 	}
 	let within = relevant().find_map(|s| match s {
-		RspLayoutStatement::Region(node) if Some(node.id) == split => node.parent,
+		RspLayoutStatement::Region(node) if node.id == split => Some(node.parent),
 		_ => None,
 	});
-	Ok(LayoutDecision::Spacing(SpacingDecision { split, within, binding, subtree, ends, legs, turns }))
+	Ok(LayoutDecision::Spacing(SpacingDecision { split, within: within.flatten(), binding, subtree, ends, legs, turns }))
 }
 
-/// The nodes a split or the design arranges, each with its unit direction from the anchor.
-fn arrangement_of(statement: &RspLayoutStatement) -> Option<Arrangement> {
+/// The members a split or a design region places, each with its offset from the anchor at
+/// spacing 1; the member carrying each of its exits; and how to search for the edges that turn.
+/// A pattern has few edges, so every choice is tried; a design region may have many, so turns are
+/// added one at a time while each makes the spacing smaller.
+fn members_of(statement: &RspLayoutStatement) -> Option<(Members, Vec<(usize, RspNodeId)>, TurnSearch)> {
 	match statement {
-		RspLayoutStatement::Design(s) => Some(design_pair_directions(s)),
-		RspLayoutStatement::Split { split, .. } => Some(split.child_directions().map(|(child, direction)| (child, unit(direction))).collect()),
+		RspLayoutStatement::DesignRegion { members, exits, .. } => Some((members.clone(), exits.clone(), TurnSearch::OneAtATime)),
+		RspLayoutStatement::Split { split, .. } => Some((
+			split.child_directions().map(|(child, direction)| (child, unit(direction))).collect(),
+			split.exit_children.iter().map(|(edge, child)| (*edge, *child)).collect(),
+			TurnSearch::Every,
+		)),
 		_ => None,
 	}
 }
@@ -570,7 +636,7 @@ fn child_contents<'a>(statements: impl Iterator<Item = &'a RspLayoutStatement>) 
 				out.insert(node.id, Contents { node: *node, subtree: Cow::Owned(vec![(node.id, RspPoint::default())]), ends: &[], legs: &[] });
 			}
 			// Always later in the store than its region.
-			RspLayoutStatement::Spacing { split: Some(id), subtree, ends, legs, .. } => {
+			RspLayoutStatement::Spacing { split: id, subtree, ends, legs, .. } => {
 				if let Some(child) = out.get_mut(id) {
 					(child.subtree, child.ends, child.legs) = (Cow::Borrowed(subtree), ends, legs);
 				}
@@ -583,9 +649,115 @@ fn child_contents<'a>(statements: impl Iterator<Item = &'a RspLayoutStatement>) 
 
 fn convert(id: UnknownId, decision: &LayoutDecision, state: &RspLayoutState, context: &mut LayoutContext) -> LayoutOutcome {
 	match decision {
+		LayoutDecision::Arrangement(arrangement) => convert_arrangement(arrangement, state, context),
 		LayoutDecision::Split(decision) => convert_split(id, decision, state, context),
 		LayoutDecision::Spacing(decision) => convert_spacing(id, decision, state, context),
 	}
+}
+
+/// The arrangement adds the design: its rooms, its design regions with their members and the
+/// separations between them, and its connections, each crossing the design region whose members
+/// it joins and leaving the rooms (and design regions) at its two ends. Each room then splits,
+/// and each design region's spacing waits for its members'.
+fn convert_arrangement(arrangement: &RspArrangement, state: &RspLayoutState, context: &mut LayoutContext) -> LayoutOutcome {
+	let level = context.depth;
+	let member_id = |member: RspGroupMember| match member {
+		RspGroupMember::Room(room) => RspNodeId(room),
+		RspGroupMember::Group(g) => group_id(g),
+	};
+	let rooms: Vec<RspNode> = (0..arrangement.rooms)
+		.map(|r| RspNode { id: RspNodeId(r as u32), level, parent: None, priority: arrangement.priorities[r] })
+		.collect();
+	let connections: Vec<RspConstraint> = arrangement
+		.connections
+		.iter()
+		.map(|c| RspConstraint { reference: RspNodeId(c.reference), subject: RspNodeId(c.subject), angle: c.angle as RspAngle })
+		.collect();
+	let joins = arrangement.connections.iter().filter(|c| c.default).count();
+	let regions: Vec<RspNode> = arrangement
+		.groups
+		.iter()
+		.enumerate()
+		.map(|(g, group)| RspNode { id: group_id(g), level: level + 1, parent: group.parent.map(group_id), priority: arrangement.priorities[group.room as usize] })
+		.collect();
+
+	let mut statements = vec![added(RspLayoutStatement::Design { rooms: rooms.clone(), connections: connections.clone(), joins }, 1.0, Scope::World)];
+	for room in &rooms {
+		let within = arrangement.room_group[room.id.0 as usize].map(group_id);
+		let node = RspNode { parent: within, ..*room };
+		statements.push(added(RspLayoutStatement::Region(node), room.priority, node_scope([room.id].into_iter().chain(within))));
+	}
+	for region in &regions {
+		statements.push(added(RspLayoutStatement::Region(*region), region.priority, node_scope([region.id].into_iter().chain(region.parent))));
+	}
+	for (g, group) in arrangement.groups.iter().enumerate() {
+		let region = &regions[g];
+		let members: Members = group.members.iter().map(|(m, offset)| (member_id(*m), *offset)).collect();
+		let exits: Vec<(usize, RspNodeId)> = group.exits.iter().map(|c| (*c, RspNodeId(group.room))).collect();
+		let source = state.statements.len() + statements.len();
+		statements.push(added(RspLayoutStatement::DesignRegion { region: region.id, members: members.clone(), exits }, region.priority, node_scope([region.id])));
+		// Members sit at their rooms' offsets, so two members whose rooms a connection joins are
+		// separated along it: they take its orientation and exact angle, as a split's children take
+		// their sibling edge's.
+		let member_room = |member: RspGroupMember| match member {
+			RspGroupMember::Room(room) => room,
+			RspGroupMember::Group(g) => arrangement.groups[g].room,
+		};
+		for (i, (a, p)) in group.members.iter().enumerate() {
+			for (b, q) in &group.members[i + 1..] {
+				let (ra, rb) = (member_room(*a), member_room(*b));
+				let (a, b) = (member_id(*a), member_id(*b));
+				let joining = connections.iter().find(|c| [c.reference.0, c.subject.0] == [ra, rb] || [c.reference.0, c.subject.0] == [rb, ra]);
+				let separation = match joining {
+					Some(c) if c.reference.0 == ra => RspSeparation { reference: a, subject: b, angle: c.angle },
+					Some(c) => RspSeparation { reference: b, subject: a, angle: c.angle },
+					None => {
+						let d = *q - *p;
+						RspSeparation { reference: a, subject: b, angle: d.y.atan2(d.x) as RspAngle }
+					}
+				};
+				statements.push(separation_statement(region.id, separation, region.priority, source));
+			}
+		}
+	}
+	for (edge, (c, arranged)) in connections.iter().zip(&arrangement.connections).enumerate() {
+		let within = group_id(arranged.group);
+		let (a, b) = (rooms[c.reference.0 as usize], rooms[c.subject.0 as usize]);
+		context.ends.push([a, b]);
+		let priority = a.priority.min(b.priority);
+		let sides = [c.reference, c.subject].map(|room| member_id(arrangement.member_holding(arranged.group, room.0)));
+		let crossing = RspConstraint { reference: sides[0], subject: sides[1], ..*c };
+		let [edge_statement, ..] = edge_statements(edge, within, &crossing, priority);
+		statements.push(added(edge_statement.0, edge_statement.1, edge_statement.2));
+		let angle = f64::from(c.angle);
+		for (k, room) in [c.reference, c.subject].into_iter().enumerate() {
+			let is_reference = k == 0;
+			let mut leaving = vec![room];
+			if sides[k] != room {
+				leaving.push(sides[k]);
+			}
+			for region in leaving {
+				statements.push(added(RspLayoutStatement::Exit { edge, region, angle, is_reference }, priority, node_scope([region])));
+			}
+		}
+	}
+
+	let first_child = arrangement.rooms as u32;
+	context.next_child = first_child;
+	context.next_added = first_child.saturating_add((arrangement.rooms as u32).saturating_mul(most_splits(level)).saturating_mul(3));
+	let mut unknowns = Vec::new();
+	let next = state.unknowns.len();
+	let mut spacing_of: BTreeMap<RspNodeId, UnknownId> = BTreeMap::new();
+	for room in rooms.iter().filter(|n| n.level > 0) {
+		spacing_of.insert(room.id, post_region(room, next + unknowns.len(), &mut unknowns));
+	}
+	for (g, group) in arrangement.groups.iter().enumerate().rev() {
+		let region = &regions[g];
+		let prerequisites = group.members.iter().filter_map(|(m, _)| spacing_of.get(&member_id(*m)).map(|s| vec![*s])).collect();
+		spacing_of.insert(region.id, next + unknowns.len());
+		unknowns.push(Unknown { kind: RspLayoutUnknown::Spacing(region.id), priority: region.priority, scope: node_scope([region.id]), prerequisites, lends: false });
+	}
+	Outcome { statements, unknowns, ..Outcome::default() }
 }
 
 /// A decided split adds its children as regions, their separations and edges, hands the region's
@@ -593,17 +765,17 @@ fn convert(id: UnknownId, decision: &LayoutDecision, state: &RspLayoutState, con
 /// its other end. The region's spacing now waits for its children's too.
 fn convert_split(id: UnknownId, decision: &SplitDecision, state: &RspLayoutState, context: &mut LayoutContext) -> LayoutOutcome {
 	let SplitDecision { region: parent, split, exits, places, .. } = decision;
-	let within = Some(parent.id);
+	let within = parent.id;
 	let off_route = clamp_off_route_priority(context.subdivision.off_route_priority);
 	let children: BTreeMap<RspNodeId, RspNode> = split.child_nodes(parent, off_route).into_iter().map(|n| (n.id, n)).collect();
 	let first_edge = context.ends.len();
 	let siblings: Vec<usize> = (first_edge..first_edge + split.sibling_edges.len()).collect();
 
 	let source = state.statements.len();
-	let scope = node_scope(split.children.iter().copied().chain(within));
+	let scope = node_scope(split.children.iter().copied().chain([within]));
 	let mut statements = vec![added(RspLayoutStatement::Split { parent: parent.id, split: split.clone(), siblings: siblings.clone() }, parent.priority, scope)];
 	statements.extend(separations_of_split(split).into_iter().map(|s| separation_statement(within, s, parent.priority, source)));
-	statements.extend(children.values().map(|n| added(RspLayoutStatement::Region(*n), n.priority, node_scope([n.id].into_iter().chain(within)))));
+	statements.extend(children.values().map(|n| added(RspLayoutStatement::Region(*n), n.priority, node_scope([n.id, within]))));
 	for (edge, c) in siblings.iter().zip(&split.sibling_edges) {
 		let ends = [children[&c.reference], children[&c.subject]];
 		context.ends.push(ends);
@@ -646,7 +818,7 @@ fn convert_split(id: UnknownId, decision: &SplitDecision, state: &RspLayoutState
 /// two nodes, as leaves of the spacing's subtree.
 fn convert_spacing(id: UnknownId, decision: &SpacingDecision, state: &RspLayoutState, context: &mut LayoutContext) -> LayoutOutcome {
 	let within = decision.within;
-	let scope = || if decision.split.is_none() { Scope::World } else { node_scope(decision.split.into_iter().chain(within)) };
+	let scope = || node_scope([decision.split].into_iter().chain(within));
 	let mut subtree = decision.subtree.clone();
 	let mut legs = decision.legs.clone();
 	let mut turned = Vec::new();
@@ -675,8 +847,8 @@ fn decided_splits(state: &RspLayoutState) -> BTreeMap<RspNodeId, (&RspGraphSplit
 		.collect()
 }
 
-/// Every decided spacing, by split (`None`: the design).
-fn decided_spacings(state: &RspLayoutState) -> BTreeMap<Option<RspNodeId>, f64> {
+/// Every decided spacing, by region.
+fn decided_spacings(state: &RspLayoutState) -> BTreeMap<RspNodeId, f64> {
 	state
 		.statements
 		.iter()
@@ -687,12 +859,81 @@ fn decided_spacings(state: &RspLayoutState) -> BTreeMap<Option<RspNodeId>, f64> 
 		.collect()
 }
 
+/// The design regions as placed, parents first.
+fn decided_design_regions(state: &RspLayoutState) -> Vec<RspDesignRegion> {
+	let spacings = decided_spacings(state);
+	let parents: BTreeMap<RspNodeId, Option<RspNodeId>> = state
+		.statements
+		.iter()
+		.filter_map(|s| match &s.requirement {
+			RspLayoutStatement::Region(node) => Some((node.id, node.parent)),
+			_ => None,
+		})
+		.collect();
+	state
+		.statements
+		.iter()
+		.filter_map(|s| match &s.requirement {
+			RspLayoutStatement::DesignRegion { region, members, .. } => Some(RspDesignRegion {
+				id: *region,
+				parent: parents.get(region).copied().flatten(),
+				members: members.clone(),
+				spacing: spacings.get(region).copied().unwrap_or(0.0),
+			}),
+			_ => None,
+		})
+		.collect()
+}
+
+/// The design's separations, one for each pair of rooms: the one between the members holding
+/// them in the design region where they part. Design region by design region, parents first, in
+/// the order of their members' separations.
+fn design_separations(state: &RspLayoutState, regions: &[RspDesignRegion]) -> Vec<RspSeparation> {
+	let members: BTreeMap<RspNodeId, &RspDesignRegion> = regions.iter().map(|r| (r.id, r)).collect();
+	fn rooms_under(id: RspNodeId, members: &BTreeMap<RspNodeId, &RspDesignRegion>, out: &mut Vec<RspNodeId>) {
+		match members.get(&id) {
+			Some(region) => {
+				for (member, _) in &region.members {
+					rooms_under(*member, members, out);
+				}
+			}
+			None => out.push(id),
+		}
+	}
+	let under = |id: RspNodeId| {
+		let mut out = Vec::new();
+		rooms_under(id, &members, &mut out);
+		out
+	};
+	let mut out = Vec::new();
+	for region in regions {
+		for s in &state.statements {
+			if let RspLayoutStatement::Separation { within, separation } = &s.requirement {
+				if *within == region.id {
+					for reference in under(separation.reference) {
+						for subject in under(separation.subject) {
+							out.push(RspSeparation { reference, subject, angle: separation.angle });
+						}
+					}
+				}
+			}
+		}
+	}
+	out
+}
+
 fn describe_unknown(unknown: &RspLayoutUnknown) -> String {
 	match unknown {
+		RspLayoutUnknown::Arrangement => "arrangement of the design".to_string(),
 		RspLayoutUnknown::Split(region) => format!("split of region {}", region.0),
-		RspLayoutUnknown::Spacing(Some(split)) => format!("spacing of split {}", split.0),
-		RspLayoutUnknown::Spacing(None) => "spacing of the design".to_string(),
+		RspLayoutUnknown::Spacing(split) if split.0 > u32::MAX - MAX_DESIGN_ROOMS as u32 => format!("spacing of design region {}", describe_node(*split)),
+		RspLayoutUnknown::Spacing(split) => format!("spacing of split {}", split.0),
 	}
+}
+
+/// A node's id; a design region's as `D` and its number.
+fn describe_node(id: RspNodeId) -> String {
+	if id.0 > u32::MAX - MAX_DESIGN_ROOMS as u32 { format!("D{}", u32::MAX - id.0) } else { id.0.to_string() }
 }
 
 fn describe_split(split: &RspGraphSplit) -> String {
@@ -700,20 +941,39 @@ fn describe_split(split: &RspGraphSplit) -> String {
 	format!("{:?} at {:.0}°, children {}", split.form, split.rotation.to_degrees(), children.join(", "))
 }
 
+fn describe_requirement(requirement: &RspRequirement) -> String {
+	use crate::design::RspRequirementKind as K;
+	match requirement.kind {
+		K::Rooms(n) => format!("requires {n} rooms"),
+		K::Connected(a, b) => format!("requires rooms {a} and {b} connected"),
+		K::Direction { from, to, angle } => format!("requires room {to} at {:.0}° from room {from}", angle.to_degrees()),
+	}
+}
+
 fn describe_statement(statement: &RspLayoutStatement) -> String {
 	match statement {
-		RspLayoutStatement::Design(s) => format!("design: {} from {} at {:.0}°", s.subject.0, s.reference.0, s.angle.to_degrees()),
-		RspLayoutStatement::Region(node) => format!("region {}, level {}", node.id.0, node.level),
-		RspLayoutStatement::Edge { edge, reference, subject, angle, .. } => {
-			format!("edge [{edge}]: {}–{} at {:.0}°", reference.0, subject.0, angle.to_degrees())
+		RspLayoutStatement::Requirement(requirement) => describe_requirement(requirement),
+		RspLayoutStatement::Design { rooms, connections, joins } => {
+			let connections: Vec<String> =
+				connections.iter().map(|c| format!("{}–{} at {:.0}°", c.reference.0, c.subject.0, c.angle.to_degrees())).collect();
+			let joined = if *joins > 0 { format!(", the last {joins} joining parts nothing else joins") } else { String::new() };
+			format!("design: {} rooms; connections {}{joined}", rooms.len(), if connections.is_empty() { "none".to_string() } else { connections.join(", ") })
 		}
-		RspLayoutStatement::Exit { edge, region, .. } => format!("edge [{edge}] leaves region {}", region.0),
+		RspLayoutStatement::Region(node) => format!("region {}, level {}", describe_node(node.id), node.level),
+		RspLayoutStatement::DesignRegion { region, members, .. } => {
+			let members: Vec<String> = members.iter().map(|(m, _)| describe_node(*m)).collect();
+			format!("design region {}: {}", describe_node(*region), members.join(", "))
+		}
+		RspLayoutStatement::Edge { edge, reference, subject, angle, .. } => {
+			format!("edge [{edge}]: {}–{} at {:.0}°", describe_node(*reference), describe_node(*subject), angle.to_degrees())
+		}
+		RspLayoutStatement::Exit { edge, region, .. } => format!("edge [{edge}] leaves region {}", describe_node(*region)),
 		RspLayoutStatement::Place { edge, region, level, place } => {
 			format!("edge [{edge}] passes region {} at {place:.2}, for level {level}", region.0)
 		}
 		RspLayoutStatement::Split { parent, split, .. } => format!("split {}: {}", parent.0, describe_split(split)),
 		RspLayoutStatement::Separation { separation: s, .. } => {
-			format!("{} separated from {} at {:.0}°", s.subject.0, s.reference.0, s.angle.to_degrees())
+			format!("{} separated from {} at {:.0}°", describe_node(s.subject), describe_node(s.reference), s.angle.to_degrees())
 		}
 		RspLayoutStatement::Spacing { split, binding, subtree, .. } => {
 			format!("{}: {:.2}, {} leaves placed", describe_unknown(&RspLayoutUnknown::Spacing(*split)), binding.spacing, subtree.len())
@@ -724,6 +984,21 @@ fn describe_statement(statement: &RspLayoutStatement) -> String {
 
 fn describe_decision(decision: &LayoutDecision) -> String {
 	let decision = match decision {
+		LayoutDecision::Arrangement(arrangement) => {
+			let regions: Vec<String> = arrangement
+				.groups
+				.iter()
+				.enumerate()
+				.map(|(g, group)| format!("D{g} around room {}", group.room))
+				.collect();
+			let joins = arrangement.connections.iter().filter(|c| c.default).count();
+			return format!(
+				"{} rooms, {} connections ({joins} joining parts); {}",
+				arrangement.rooms,
+				arrangement.connections.len(),
+				if regions.is_empty() { "a single room".to_string() } else { regions.join(", ") }
+			);
+		}
 		LayoutDecision::Split(SplitDecision { split, fits: None, .. }) => return describe_split(split),
 		LayoutDecision::Split(SplitDecision { split, fits: Some((edge, place)), .. }) => {
 			return format!("{}; fits edge [{edge}] at {place:.2}", describe_split(split));
@@ -745,15 +1020,17 @@ fn describe_decision(decision: &LayoutDecision) -> String {
 	}
 }
 
-/// The decision log of a layout resolution as Markdown: one row per decision, the store (given
-/// requirement `[i]` is row i), and the keys.
+/// The decision log of a layout resolution as Markdown: the requirements as they entered, one row
+/// per decision, the store (given requirement `[i]` is row i), and the keys.
 pub fn layout_decisions_markdown(state: &RspLayoutState) -> String {
 	let unknowns = [
+		("arrangement of the design", "How the design's rooms lie around each other: every connection's direction, the design regions, and the connections joining parts nothing else joins."),
 		("split of region *n*", "What region n is made of: its form, how it is turned, and which child carries each of its connections."),
 		("spacing of split *n*", "How far the children of node n sit from its anchor, along their pattern's directions."),
-		("spacing of the design", "How far apart the two design nodes sit."),
+		("spacing of design region D*g*", "How far the members of design region g sit from its anchor, along their directions from it."),
 	];
 	let decisions = [
+		("*n* rooms, *c* connections; D*g* around room *r*", "The design's rooms and connections as arranged, and each design region: a room and what hangs from it."),
 		("*form* at *r*°, children …", "The region splits in that form, turned by r."),
 		("fits edge [*e*] at *p*", "The region at the other end of edge e split first and passes it at p: −1 to 1 across the side, 0 in the middle. This region turns towards passing it at the same place."),
 		("*s*, to separate *a* and *b*", "Spacing s, in gaps: any closer and nodes a and b (or an added node beside one) would break the separation between their sides."),
@@ -763,6 +1040,7 @@ pub fn layout_decisions_markdown(state: &RspLayoutState) -> String {
 	];
 	let key = |rows: &[(&str, &str)]| rows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
 	[
+		entered_markdown(state),
 		decisions_markdown(&state.statements, &state.unknowns, &state.log, describe_unknown),
 		statements_markdown(&state.statements, describe_statement),
 		key_markdown("Column", &columns_key()),
@@ -771,4 +1049,18 @@ pub fn layout_decisions_markdown(state: &RspLayoutState) -> String {
 		key_markdown("Decision", &key(&decisions)),
 	]
 	.join("\n")
+}
+
+/// The requirements in the order they entered, with the conflict that dropped each one that didn't.
+fn entered_markdown(state: &RspLayoutState) -> String {
+	let mut out = String::from("| Requirement | Priority | Outcome |\n| --- | --- | --- |\n");
+	for entered in &state.entered {
+		let outcome = match &entered.conflict {
+			Some(conflict) => format!("dropped: {conflict}"),
+			None => "in force".to_string(),
+		};
+		let requirement = describe_statement(&state.statements[entered.statement].requirement);
+		out.push_str(&format!("| [{}] {requirement} | {:.2} | {outcome} |\n", entered.statement, entered.priority));
+	}
+	out
 }

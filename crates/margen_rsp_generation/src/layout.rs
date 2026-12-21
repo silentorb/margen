@@ -1,10 +1,11 @@
-//! Generating a placed world (`docs/rsp-flow.md`): layout ([`resolve_layout`]) subdivides a design
-//! and places it.
+//! Generating a placed world (`docs/rsp-flow.md`): layout ([`resolve_layout`]) arranges a design,
+//! subdivides it and places it.
 
 use margen_rsp::{RspGraph, RspNode, RspNodeId};
 use mythic_dice::Dice;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::design::RspDesign;
 use crate::distances::{RspDistanceConfig, RspPlacement};
 use crate::graph_subdivision::{RspGraphHistory, RspGraphSubdivisionConfig};
 use crate::layout_decisions::{resolve_layout, RspLayoutDecisions};
@@ -17,37 +18,31 @@ pub struct RspLayout {
 	pub history: RspGraphHistory,
 	pub separations: Vec<RspSeparation>,
 	pub placement: RspPlacement,
+	/// The design's requirements that gave way, by index, each with the conflict that dropped it.
+	pub dropped: Vec<(usize, String)>,
 }
 
-/// An input layout cannot resolve.
+/// An input layout cannot resolve. A design's requirements never stop it: one that can't be
+/// fulfilled gives way ([`RspLayout::dropped`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RspLayoutError {
-	/// Only designs of one or two nodes are supported yet.
-	UnsupportedDesign { nodes: usize },
-	/// Two design nodes are not joined by an edge, so nothing says which side each is on.
-	UnseparatedDesignNodes { a: RspNodeId, b: RspNodeId },
-	/// Two design nodes are joined by edges that point different ways.
-	ConflictingDesignEdges { a: RspNodeId, b: RspNodeId },
-	/// `gap` is not a positive finite number, or a tolerance is outside its range.
+	/// `gap` is not a positive finite number, a tolerance is outside its range, or a requirement's
+	/// priority is outside `[0, 1]`.
 	InvalidConfig,
 	/// The resolution system stopped before every unknown was decided.
 	Unresolved,
 }
 
-/// Subdivide `design` until every node is at level 0, and place it ([`resolve_layout`]).
+/// Arrange `design`, subdivide it until every node is at level 0, and place it ([`resolve_layout`]).
 pub fn generate_layout(
-	design: RspGraph,
+	design: RspDesign,
 	dice: &mut Dice,
 	loop_weight: f32,
 	subdivision: &RspGraphSubdivisionConfig,
 	distance: &RspDistanceConfig,
 ) -> Result<RspLayout, RspLayoutError> {
-	let RspLayoutDecisions { history, separations, placement, .. } = resolve_layout(&design, dice, loop_weight, subdivision, distance)?;
-	Ok(RspLayout {
-		history,
-		separations,
-		placement,
-	})
+	let RspLayoutDecisions { history, separations, placement, dropped, .. } = resolve_layout(&design, dice, loop_weight, subdivision, distance)?;
+	Ok(RspLayout { history, separations, placement, dropped })
 }
 
 /// Whether every node of `graph` can be reached from every other.
@@ -131,15 +126,15 @@ pub fn validate_priorities(history: &RspGraphHistory) -> Result<(), RspPriorityE
 mod tests {
 	use super::*;
 	use crate::distances::{distance_to_segment, validate_placement};
-	use crate::graph_subdivision::{single_node_design, start_end_design};
+	use crate::design::start_end_design;
 	use crate::DEFAULT_LOOP_WEIGHT;
 	use margen_rsp::{cross_point, RspPoint};
 
-	fn layout(design: RspGraph, seed: i32, off_route: f32) -> RspLayout {
+	fn layout(design: RspDesign, seed: i32, off_route: f32) -> RspLayout {
 		layout_with(design, seed, off_route, &RspDistanceConfig::default())
 	}
 
-	fn layout_with(design: RspGraph, seed: i32, off_route: f32, distance: &RspDistanceConfig) -> RspLayout {
+	fn layout_with(design: RspDesign, seed: i32, off_route: f32, distance: &RspDistanceConfig) -> RspLayout {
 		let subdivision = RspGraphSubdivisionConfig {
 			off_route_priority: off_route,
 			..RspGraphSubdivisionConfig::default()
@@ -157,7 +152,7 @@ mod tests {
 		let config = RspDistanceConfig::default();
 		for seed in 0..20 {
 			for depth in 0..=4 {
-				for design in [single_node_design(depth), start_end_design(depth)] {
+				for design in crate::test_designs(depth) {
 					let out = layout(design, seed, 0.6);
 					assert_eq!(validate_priorities(&out.history), Ok(()), "seed {seed} depth {depth}");
 					assert_eq!(
@@ -204,16 +199,18 @@ mod tests {
 		for (off_route, seeds) in [(0.6, 50), (1.0, 20)] {
 			for seed in 0..seeds {
 				for depth in 1..=5 {
-					for design in [single_node_design(depth), start_end_design(depth)] {
+					for design in crate::test_designs(depth) {
 						let out = layout(design, seed, off_route);
 						let last = out.history.graphs.last().unwrap();
 						let at = |id: RspNodeId| out.placement.positions[&id];
 						let side = |a: RspPoint, b: RspPoint, p: RspPoint| cross_point(b - a, p - a);
+						// Rounding grows with the world, as in `validate_clear_paths`.
+						let extent = last.nodes.keys().map(|id| at(*id).x.abs().max(at(*id).y.abs())).fold(1.0f64, f64::max);
 						for (i, c) in last.constraints.iter().enumerate() {
 							let (a, b) = (at(c.reference), at(c.subject));
 							for id in last.nodes.keys().filter(|id| ![c.reference, c.subject].contains(id)) {
 								let distance = distance_to_segment(at(*id), a, b);
-								assert!(distance >= 0.5 - 1e-9, "off-route {off_route} seed {seed} depth {depth} edge {i} node {}: {distance}", id.0);
+								assert!(distance >= 0.5 - 1e-8 * extent, "off-route {off_route} seed {seed} depth {depth} edge {i} node {}: {distance}", id.0);
 							}
 							for d in &last.constraints[i + 1..] {
 								let (p, q) = (at(d.reference), at(d.subject));
@@ -248,7 +245,7 @@ mod tests {
 				let mut slowest = std::time::Duration::ZERO;
 				let seeds = 10;
 				for seed in 0..seeds {
-					for design in [single_node_design(depth), start_end_design(depth)] {
+					for design in crate::test_designs(depth) {
 						let start = std::time::Instant::now();
 						let out = layout_with(design, seed, off_route, &distance);
 						let took = start.elapsed();

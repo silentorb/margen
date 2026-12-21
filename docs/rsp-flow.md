@@ -1,6 +1,6 @@
 # RSP generation flow
 
-RSP generation as a sequence of **data models** and the **transitions** between them, from the design input to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Design input through articulation and a baseline realization are built, including priority and the nodes layout adds where a connection turns; room and connection kinds, sizing and footprints are designed but not yet built.
+RSP generation as a sequence of **data models** and the **transitions** between them, from the design to the engine boundary. [abstract-to-concrete.md](abstract-to-concrete.md) asks for that sequence to be many small steps, each with one concern. Designs through articulation and a baseline realization are built, including priority and the nodes layout adds where a connection turns; room and connection kinds, sizing and footprints are designed but not yet built.
 
 Detail on each built stage lives in [rsp.md](rsp.md). The direction for everything after layout (ownership, features, junctions and output) is in [rsp-realization.md](rsp-realization.md). The flow was agreed in [task 0004](../tasks/0004-rsp-target-flow.md) and replaced the [previous flow](#previous-flow-removed).
 
@@ -15,12 +15,12 @@ Detail on each built stage lives in [rsp.md](rsp.md). The direction for everythi
 - **Forces are a rule, not a solver.** The 2026-11-14 journal's force idea: connected nodes sit as close as they can be, and stretch only as far as needed. Where keeping a connection's direction would stretch them, the connection may turn through added nodes instead. It is the bridge from orientation to distance and gets its own stage. Whatever solves it must be well-posed: deterministic, and always succeeding.
 - Hierarchical uniform passes: coarse levels decide first, and finer levels refine within them.
 - **Requirements and constraints.** Requirements always hold and are built into the algorithms (separations with their gap, connectivity). Constraints are weighed forces defined in data, and weights only combine constraints of the same type.
-- **Priority comes only from design.** Each node has a priority from 0 to 1: the design input sets it, and each pattern gives its children a priority never above the parent's. Priority decides what gives way when constraints compete: weak connections bend further. There are no default priorities outside design.
+- **Priority comes only from design.** Each node has a priority from 0 to 1: the design's requirements set its rooms', and each pattern gives its children a priority never above the parent's. Priority decides what gives way when requirements conflict (the weaker is dropped) and when constraints compete (weak connections bend further). There are no default priorities outside design.
 - **Density.** Space should be varied complexity, not uniform emptiness. A layout shouldn't stretch its strong routes apart to satisfy filler ([brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md)).
 
 ## Direction: one layout stage
 
-RSP's layout-related stages are becoming **one layout stage**: one set of requirements and prioritized unknowns in the [resolution system](resolution.md), so that decisions of different kinds can be weighed against each other. They merge one at a time, with RSP working after every step ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). Graph subdivision, separations and distances have merged. What a region is made of and how far apart its parts sit are both unknowns, and regions are decided in priority order, not level by level. Sizing, and nodes along long connections and in leftover space, are still to come.
+RSP's layout-related stages are **one layout stage**: one set of requirements and prioritized unknowns in the [resolution system](resolution.md), so that decisions of different kinds can be weighed against each other. They merged one at a time, with RSP working after every step ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)): design input, graph subdivision, separations and distances. The design's requirements enter first, the weaker side of each conflict giving way; the world is then one region like any other, which the design's arrangement splits into its rooms. What a region is made of and how far apart its parts sit are both unknowns, and regions are decided in priority order, not level by level.
 
 This is the spirit of RSP, *Relative* Space Partitioning: defer absolutes as late as possible, and rely less on fixed phases. A region is an abstract thing whose boundary is put together one relative fact at a time, in any order ([rsp.md](rsp.md#layout)).
 
@@ -34,8 +34,8 @@ Stages are named, never numbered or lettered in prose: the flow is meant to chan
 
 | Order | Stage | Model | Introduces | Randomness | Status |
 |---|---|---|---|---|---|
-| 1 | Design input (`single_node_design`, `start_end_design`) | Coarse intent graph (`RspGraph`): nodes with levels and priority 1; edges with intended directions (e.g. start → end, end east) | The design's vision | — (designed), or bounded when generated | Built |
-| 2 | Layout (`resolve_layout`; primary and secondary constraints and the forces rule, decided through the [resolution system](resolution.md)) | Hierarchical intent graph (`RspGraphHistory`: one `RspGraph` per level, plus each level's splits): every edge has a frozen direction, every node a priority. `RspSeparation` for the design pair and per child pair of every split, applying to whole subtrees (a relative BSP tree). `RspPlacement`: a position for every node in relative units, plus each split's spacing. The final graph gains two nodes for each connection that turns | Children, sibling edges, loops and priorities; which child carries each edge, and where it passes the region's side; sidedness; relative distance; nodes where a connection turns; clear ways for every path | Bounded pattern orientation jitter; where each level's form sequence starts | Built ([rsp.md](rsp.md#layout)) |
+| 1 | Design (`RspDesign`, `sample_design`) | Prioritized requirements: rooms, connections and directions, and a depth | The design's vision | — (designed), or bounded when generated | Built ([rsp.md](rsp.md#designs)) |
+| 2 | Layout (`resolve_layout`; the design's requirements, its arrangement, primary and secondary constraints and the forces rule, decided through the [resolution system](resolution.md)) | Hierarchical intent graph (`RspGraphHistory`: the arranged design, then one `RspGraph` per level, plus each level's splits): every edge has a frozen direction, every node a priority. `RspSeparation` per pair of design rooms and per child pair of every split, applying to whole subtrees (a relative BSP tree). `RspPlacement`: a position for every node in relative units, plus each split's and design region's spacing. The final graph gains two nodes for each connection that turns. The requirements that gave way | Which requirements hold; the design's arrangement (loop shapes, free directions, connections joining parts); children, sibling edges, loops and priorities; which child carries each edge, and where it passes the region's side; sidedness; relative distance; nodes where a connection turns; clear ways for every path | Free directions of the arrangement; bounded pattern orientation jitter; where each level's form sequence starts | Built ([rsp.md](rsp.md#layout)) |
 | 3 | Absolute scale (`apply_absolute_scale`) | `RspPlacement` in metres, carrying its gap | Absolute scale: one designed unit (the gap in metres, default 10), applied once | — | Built ([rsp.md](rsp.md#absolute-scale)) |
 | 4 | Ownership: atoms | The world divided into convex atoms grown from the hierarchy (`RspClaims`), each owned by a room, a route (a connection whose rooms don't touch) or the split whose spacing stretched that space open ([rsp-realization.md](rsp-realization.md#ownership)) | Every connection's doors and the atoms along its path, then the atoms around them (points → boundaries); not final shape | Bounded (filling, from the generation dice) | Built (`derive_atoms`, [rsp.md](rsp.md#atoms)) |
 | 5 | Junction topology | Per level: junctions where two owners (or an owner and the outside) meet on one line, meeting points, the constraint each final junction realizes, and parents one level up ([rsp-realization.md](rsp-realization.md#junctions)) | Where owners meet: a cell complex of the world | — | Built (`derive_junctions`, [rsp.md](rsp.md#junctions)) |
@@ -46,7 +46,7 @@ Stages are named, never numbered or lettered in prose: the flow is meant to chan
 | 10 | Realization → C ABI | Room features realized by modules from pools inside their floor contracts; forms meshed by their articulations; one scene description (mesh chunks by owner and surface, the player spawn) ([rsp-realization.md](rsp-realization.md)) | Meshing strategy, 3D geometry, engine data | Bounded, per feature path (dice wired; the baseline uses none) | Built, baseline only (`realize_scene`, [rsp.md](rsp.md#baseline-modules-and-scene)) |
 
 ```text
-design input
+RspDesign (requirements)
   ─layout→ RspGraphHistory (with added nodes in its final graph), RspSeparation[], RspPlacement
   ─absolute scale→ RspPlacement (metres)
   ─ownership (atoms)→ RspClaims
@@ -75,20 +75,21 @@ Layout resolves the forces rule by hierarchical compaction:
 - **Constraints:** orientation ranges (cone conditions; each edge's range widens as its priority falls) and separations (half-plane conditions with gaps).
 - **Well-posed:** with sides fixed by the separations, separations and directions are linear in each split's spacing, so their smallest spacing has a closed form.
 - **Clear paths:** the spacing then grows until every path, and every way out of the region, has room for its doors ([rsp.md](rsp.md#clear-paths)).
-- **Turns:** a connection whose direction would stretch its split may turn through two added nodes instead ([rsp.md](rsp.md#turns)). Few connections part at a split, so every choice of which ones turn is compared, each at the smallest spacing where its paths are clear.
+- **Turns:** a connection whose direction would stretch its split may turn through two added nodes instead ([rsp.md](rsp.md#turns)). Few connections part at a split, so every choice of which ones turn is compared, each at the smallest spacing where its paths are clear; at a design region, turns are added one at a time.
 - **Order:** coarse levels resolve their spacing from their already-laid-out children, then positions are placed top-down.
 
 This mirrors compaction in graph drawing's topology → shape → metrics pipeline.
 
-Entry point: `margen_generate_rsp_graph` runs the whole flow (layout through `generate_layout`) and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (CompuQuest's `scenes/rsp_graph_debug.tscn`) draws any level, sizes each node by its priority and colours each edge by how far its drawn direction is from its intended one, relative to its own tolerance.
+Entry point: `margen_generate_rsp_graph` runs the whole flow for a sample design (layout through `generate_layout`) and exports every level's nodes, positions and intended directions ([C ABI](rsp.md#c-abi)). margen-godot's `MargenRspGraphView` (CompuQuest's `scenes/rsp_graph_debug.tscn`) draws any level, sizes each node by its priority and colours each edge by how far its drawn direction is from its intended one, relative to its own tolerance.
 
 ## Open questions
 
-- Priorities come from two built-in rules for now (design nodes 1; the off-route fraction in patterns). How should designs author them, and how should priority weigh constraints of different kinds against each other?
+- Rooms' priorities come from the requirements naming them, and children's from the off-route fraction in patterns. How should priority weigh constraints of different kinds against each other?
+- How should a game write its designs? Hosts choose among sample designs for now.
 - Deep worlds are still mostly unowned space (77% at depth 5). Nodes along long connections and in leftover space are to fill it ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)).
 - Should a turn have to save some minimum distance? A connection now turns for any saving, however small.
 - Interlocking: packing each level loosely and only the last level precisely, so subtrees can nest into each other's gaps ([brainstorm](journal/2026-12-11-rsp-priority-density-brainstorm.md#prototype-results)). It needs leaf spacing that suits atoms first.
-- How should designs of more than two nodes be resolved? Layout supports one or two design nodes for now.
+- Loops are regular polygons, loops at a room add up to at most 180°, and loops must make one convex shape ([rsp.md](rsp.md#arrangement)). Uneven loops, and arrangements such as grids and hubs, would each be one more kind of shape.
 - Each split's spacing is minimal, but children sit only at their pattern directions: the closest layout per pattern, not a global optimum. A global convex solve remains a possible refinement.
 - 3D and elevation remain out of scope.
 
@@ -117,7 +118,7 @@ Why it was replaced ([journal review](journal/2026-12-06-rsp-guideline-review.md
 
 | Previous | Now |
 |---|---|
-| 1 seed cell | One kind of design input |
+| 1 seed cell | Designs as prioritized requirements |
 | 2 cell subdivision | Graph subdivision and layout; ownership derives the polygons (atoms) |
 | 3 metric layout, 4 re-centring | Layout, then absolute scale. No relaxation, clamp, clearance scale-up or re-centring |
 | 5 floor-plan fit | To become room and connection kinds (including composites), sizing (radii no longer in subdivision) and footprints (constructive fit at a fixed scale) |

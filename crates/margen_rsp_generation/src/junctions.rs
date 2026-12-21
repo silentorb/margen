@@ -528,7 +528,7 @@ pub fn validate_junctions(
 mod tests {
 	use super::*;
 	use crate::{
-		apply_absolute_scale, derive_atoms, generate_layout, single_node_design, start_end_design, RspAtomConfig,
+		apply_absolute_scale, derive_atoms, generate_layout, start_end_design, RspAtomConfig,
 		RspDistanceConfig, RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
 	};
 	use mythic_dice::Dice;
@@ -539,7 +539,7 @@ mod tests {
 		junctions: RspJunctions,
 	}
 
-	fn run(design: margen_rsp::RspGraph, seed: i32) -> Run {
+	fn run(design: crate::RspDesign, seed: i32) -> Run {
 		let mut dice = Dice::new(seed);
 		let (subdivision, distance) = (RspGraphSubdivisionConfig::default(), RspDistanceConfig::default());
 		let layout = generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &subdivision, &distance).expect("layout");
@@ -578,7 +578,7 @@ mod tests {
 	fn junctions_are_valid_across_seeds_designs_and_depths() {
 		for depth in 0..=4 {
 			for seed in 0..50 {
-				for design in [single_node_design(depth), start_end_design(depth)] {
+				for design in crate::test_designs(depth) {
 					let r = run(design.clone(), seed);
 					validate_junctions(&r.history, &r.claims, &r.junctions)
 						.unwrap_or_else(|e| panic!("depth {depth} seed {seed}: {e:?}"));

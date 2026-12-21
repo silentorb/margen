@@ -274,32 +274,6 @@ fn voronoi(world: &RspRegion, sites: &[RspPoint], cell_size: f64) -> Vec<(RspReg
 		.collect()
 }
 
-/// One site's atom: its Voronoi cell among `sites`, clipped to `world`, with near-coincident
-/// corners merged. Edges are tagged with the world edge or the neighbouring site
-/// (`Atom(neighbour)`, until [`atom_walls`] remaps them to wall indices). For callers that decide
-/// atoms one at a time; [`derive_atoms`] computes all cells at once.
-pub fn atom_cell(world: &RspRegion, sites: &[RspPoint], i: usize) -> (RspRegion, Vec<RspEdgeSource>) {
-	let mut cell = (world.clone(), (0..world.points.len()).map(RspEdgeSource::World).collect::<Vec<_>>());
-	let site = sites[i];
-	for (j, other) in sites.iter().enumerate() {
-		if j == i || cell.0.is_empty() {
-			continue;
-		}
-		let d = *other - site;
-		let len = length_point(d);
-		if len < 1e-12 {
-			continue;
-		}
-		let normal = d * (1.0 / len);
-		let offset = dot_point((site + *other) * 0.5, normal);
-		cell = clip_half_plane_tagged(&cell.0, &cell.1, normal, offset, RspEdgeSource::Atom(j));
-	}
-	let (min, max) = bounds(world);
-	let scale = (max.x - min.x).max(max.y - min.y).max(1.0);
-	drop_tiny_edges(&mut cell, 1e-9 * scale);
-	cell
-}
-
 /// The walls between atoms, one per neighbouring pair (ascending), each on the pair's bisector.
 /// Retags every `RspEdgeSource::Atom(neighbour)` edge of `cells` with its wall's index, and
 /// returns the walls with each wall's length (the shorter of its two sides).
@@ -448,7 +422,7 @@ pub fn derive_atoms(
 	let final_level = history.graphs.len() - 1;
 	let rooms: Vec<RspPoint> = ids.iter().map(|id| placement.positions[id]).collect();
 	let connections: Vec<[usize; 2]> = last.constraints.iter().map(|c| [index[&c.reference], index[&c.subject]]).collect();
-	let world = world_outline(history, placement, placement.gap / 2.0);
+	let world = world_outline(history, placement);
 	let (min, max) = bounds(&world);
 	let scale = (max.x - min.x).max(max.y - min.y).max(1.0);
 
@@ -775,11 +749,11 @@ mod tests {
 		RspGraphSubdivisionConfig, DEFAULT_LOOP_WEIGHT,
 	};
 
-	fn run(design: margen_rsp::RspGraph, seed: i32) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
+	fn run(design: crate::RspDesign, seed: i32) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
 		run_with(design, seed, 10.0, &RspAtomConfig::default())
 	}
 
-	fn run_with(design: margen_rsp::RspGraph, seed: i32, gap: f64, config: &RspAtomConfig) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
+	fn run_with(design: crate::RspDesign, seed: i32, gap: f64, config: &RspAtomConfig) -> (RspGraphHistory, Result<RspClaims, RspAtomsError>) {
 		let mut dice = Dice::new(seed);
 		let layout = generate_layout(
 			design,
@@ -820,7 +794,7 @@ mod tests {
 		let mut failures = Vec::new();
 		for depth in depths {
 			for seed in 0..50 {
-				for design in [single_node_design(depth as i32), start_end_design(depth as i32)] {
+				for design in crate::test_designs(depth as i32) {
 					let (history, atoms) = run(design, seed);
 					match atoms.and_then(|a| validate_atoms(&history, &a).map(|()| a)) {
 						Ok(a) => {
@@ -842,7 +816,7 @@ mod tests {
 	fn every_setting_keeps_every_door() {
 		for seed in 0..6 {
 			for depth in 0..=3 {
-				for design in [single_node_design(depth), start_end_design(depth)] {
+				for design in crate::test_designs(depth) {
 					for (gap, door_span) in [(3.2 / crate::MAX_DOOR + 1e-9, 3.2), (10.0, 3.2), (10.0, 0.4), (40.0, 3.2)] {
 						for spacing in [0.15 * gap, 6.0 * gap / 10.0, 1.5 * gap] {
 							let atoms = [1, 4, 9][seed as usize % 3];
@@ -870,7 +844,9 @@ mod tests {
 	fn a_gap_too_small_for_the_door_is_refused() {
 		let config = RspAtomConfig::default();
 		assert_eq!(config.door_share(0.5), Err(RspAtomsError::DoesNotFit));
-		let (history, placement) = (RspGraphHistory { graphs: vec![single_node_design(0)], splits: Vec::new() }, RspPlacement { gap: 7.0, ..RspPlacement::default() });
+		let room = margen_rsp::RspNode { id: margen_rsp::RspNodeId(0), level: 0, parent: None, priority: 1.0 };
+		let graph = margen_rsp::RspGraph { nodes: [(room.id, room)].into(), constraints: Vec::new() };
+		let (history, placement) = (RspGraphHistory { graphs: vec![graph], splits: Vec::new() }, RspPlacement { gap: 7.0, ..RspPlacement::default() });
 		assert_eq!(derive_atoms(&history, &placement, &config, &mut Dice::new(1)), Err(RspAtomsError::DoesNotFit));
 	}
 
@@ -893,7 +869,7 @@ mod tests {
 				(Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
 			let (mut direct, mut routed) = (0usize, 0usize);
 			for seed in 0..25 {
-				for design in [single_node_design(depth), start_end_design(depth)] {
+				for design in crate::test_designs(depth) {
 					let (_, claims) = run(design, seed);
 					let claims = claims.expect("atoms");
 					let layout = &claims.atoms;

@@ -5,12 +5,11 @@
 //! relative BSP tree. Any two nodes are separated by the one made where their ancestry parted.
 //! Layout adds them with each split it decides ([`crate::resolve_layout`]).
 
-use margen_rsp::{RspAngle, RspConstraint, RspGraph, RspNodeId};
+use margen_rsp::{RspAngle, RspNodeId};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use crate::graph_subdivision::{pattern_for, sibling_angle, wrap_angle, RspGraphHistory, RspGraphSplit};
-use crate::layout::RspLayoutError;
+use crate::graph_subdivision::{pattern_for, sibling_angle, RspGraphHistory, RspGraphSplit};
 use crate::RspSplitForm;
 
 /// Everything under `subject` (the node and its descendants) lies on the `angle` side of a
@@ -21,38 +20,6 @@ pub struct RspSeparation {
 	pub reference: RspNodeId,
 	pub subject: RspNodeId,
 	pub angle: RspAngle,
-}
-
-/// Angle difference below which two design edges count as the same direction.
-const SAME_DIRECTION_EPS: f64 = 1e-6;
-
-/// The separation between the two design nodes, taken from the edge that joins them (`None` for
-/// a single node). Larger designs aren't supported yet.
-pub(crate) fn design_separation(design: &RspGraph) -> Result<Option<RspSeparation>, RspLayoutError> {
-	let ids: Vec<RspNodeId> = design.nodes.keys().copied().collect();
-	let (a, b) = match ids.as_slice() {
-		[] | [_] => return Ok(None),
-		[a, b] => (*a, *b),
-		_ => return Err(RspLayoutError::UnsupportedDesign { nodes: ids.len() }),
-	};
-	let joining: Vec<&RspConstraint> = design
-		.constraints
-		.iter()
-		.filter(|c| (c.reference, c.subject) == (a, b) || (c.reference, c.subject) == (b, a))
-		.collect();
-	let Some(first) = joining.first() else {
-		return Err(RspLayoutError::UnseparatedDesignNodes { a, b });
-	};
-	// Direction of b relative to a, for each joining edge.
-	let toward_b = |c: &RspConstraint| {
-		let angle = f64::from(c.angle);
-		if c.reference == a { angle } else { angle + PI }
-	};
-	let direction = toward_b(first);
-	if joining.iter().any(|c| wrap_angle(toward_b(c) - direction).abs() > SAME_DIRECTION_EPS) {
-		return Err(RspLayoutError::ConflictingDesignEdges { a, b });
-	}
-	Ok(Some(RspSeparation { reference: first.reference, subject: first.subject, angle: first.angle }))
 }
 
 /// The separations of one split, one per pair of its children. The pairs are the pattern's sides
@@ -76,11 +43,11 @@ pub(crate) fn pattern_separations(form: RspSplitForm, rotation: f64, children: &
 		.collect()
 }
 
-/// Every separation read straight from the history, the design's first, then each split's in pass
-/// order. Line-cut claims index into this order.
-pub(crate) fn derive_separations(history: &RspGraphHistory) -> Result<Vec<RspSeparation>, RspLayoutError> {
-	let design = history.graphs.first().map_or(Ok(None), design_separation)?;
-	Ok(design.into_iter().chain(history.splits.iter().flatten().flat_map(|(_, split)| separations_of_split(split))).collect())
+/// Every separation: the design's (one per pair of design rooms, from layout's arrangement), then
+/// each split's read straight from the history, in pass order. Line-cut claims index into this
+/// order.
+pub(crate) fn derive_separations(history: &RspGraphHistory, design: &[RspSeparation]) -> Vec<RspSeparation> {
+	design.iter().copied().chain(history.splits.iter().flatten().flat_map(|(_, split)| separations_of_split(split))).collect()
 }
 
 /// Lookup structure for [`separating_direction`].
@@ -159,23 +126,23 @@ pub fn separating_direction(index: &RspSeparationIndex, a: RspNodeId, b: RspNode
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::graph_subdivision::{
-		single_node_design, start_end_design, RspGraphSubdivisionConfig,
-	};
+	use crate::graph_subdivision::{wrap_angle, RspGraphSubdivisionConfig};
 	use crate::{resolve_layout, RspDistanceConfig};
 	use crate::DEFAULT_LOOP_WEIGHT;
 	use mythic_dice::Dice;
 
-	fn histories() -> Vec<RspGraphHistory> {
+	/// Worlds of both designs, each with its separations.
+	fn histories() -> Vec<(RspGraphHistory, Vec<RspSeparation>)> {
 		let mut out = Vec::new();
 		for seed in 0..25 {
 			for levels in 0..=3 {
 				for loop_weight in [0.0, 0.5, DEFAULT_LOOP_WEIGHT, 1.0] {
-					for design in [single_node_design(levels), start_end_design(levels)] {
+					for design in crate::test_designs(levels) {
 						let mut dice = Dice::new(seed);
 						let straight = RspDistanceConfig { turns: false, ..RspDistanceConfig::default() };
 						let layout = resolve_layout(&design, &mut dice, loop_weight, &RspGraphSubdivisionConfig::default(), &straight);
-						out.push(layout.unwrap().history);
+						let layout = layout.unwrap();
+						out.push((layout.history, layout.separations));
 					}
 				}
 			}
@@ -189,8 +156,7 @@ mod tests {
 
 	#[test]
 	fn one_separation_per_child_pair_and_design_pair() {
-		for history in histories() {
-			let separations = derive_separations(&history).expect("designs are separable");
+		for (history, separations) in histories() {
 			let expected = pairs(history.graphs[0].nodes.len())
 				+ history
 					.splits
@@ -204,8 +170,7 @@ mod tests {
 
 	#[test]
 	fn every_pair_of_final_nodes_is_separated_symmetrically() {
-		for history in histories() {
-			let separations = derive_separations(&history).unwrap();
+		for (history, separations) in histories() {
 			let index = index_separations(&history, &separations);
 			let ids: Vec<RspNodeId> = history.graphs.last().unwrap().nodes.keys().copied().collect();
 			for (k, a) in ids.iter().enumerate() {
@@ -221,8 +186,7 @@ mod tests {
 
 	#[test]
 	fn every_edge_matches_its_separation_exactly() {
-		for history in histories() {
-			let separations = derive_separations(&history).unwrap();
+		for (history, separations) in histories() {
 			let index = index_separations(&history, &separations);
 			for graph in &history.graphs {
 				for edge in &graph.constraints {
@@ -237,8 +201,7 @@ mod tests {
 
 	#[test]
 	fn open_drop_pairs_are_separated_and_binary_matches_its_edge() {
-		for history in histories() {
-			let separations = derive_separations(&history).unwrap();
+		for (history, separations) in histories() {
 			let index = index_separations(&history, &separations);
 			for (pass, splits) in history.splits.iter().enumerate() {
 				let graph = &history.graphs[pass + 1];
@@ -266,8 +229,7 @@ mod tests {
 
 	#[test]
 	fn pattern_positions_satisfy_their_separations() {
-		for history in histories() {
-			let separations = derive_separations(&history).unwrap();
+		for (history, separations) in histories() {
 			for split in history.splits.iter().flat_map(|pass| pass.values()) {
 				let pattern = pattern_for(split.form);
 				let position = |id: RspNodeId| {
@@ -284,47 +246,5 @@ mod tests {
 				}
 			}
 		}
-	}
-
-	#[test]
-	fn design_inputs_must_be_separable() {
-		let empty = |graph: RspGraph| RspGraphHistory {
-			graphs: vec![graph],
-			splits: Vec::new(),
-		};
-		assert_eq!(derive_separations(&empty(single_node_design(2))), Ok(Vec::new()));
-
-		let mut unjoined = start_end_design(1);
-		unjoined.constraints.clear();
-		assert_eq!(
-			derive_separations(&empty(unjoined)),
-			Err(RspLayoutError::UnseparatedDesignNodes {
-				a: RspNodeId(0),
-				b: RspNodeId(1),
-			})
-		);
-
-		let mut conflicting = start_end_design(1);
-		conflicting.constraints.push(RspConstraint {
-			subject: RspNodeId(1),
-			angle: 2.0,
-			reference: RspNodeId(0),
-		});
-		assert_eq!(
-			derive_separations(&empty(conflicting)),
-			Err(RspLayoutError::ConflictingDesignEdges {
-				a: RspNodeId(0),
-				b: RspNodeId(1),
-			})
-		);
-
-		// The same direction stated from the other end is not a conflict.
-		let mut restated = start_end_design(1);
-		restated.constraints.push(RspConstraint {
-			subject: RspNodeId(0),
-			angle: PI as RspAngle,
-			reference: RspNodeId(1),
-		});
-		assert_eq!(derive_separations(&empty(restated)).map(|s| s.len()), Ok(1));
 	}
 }

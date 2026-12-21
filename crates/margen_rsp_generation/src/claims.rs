@@ -55,13 +55,13 @@ pub struct RspClaims {
 }
 
 /// The world: the hull of every leaf, each widened to a regular octagon whose inscribed circle
-/// has radius `margin`, so every leaf lies at least `margin` inside the world. One node, two
-/// nodes or collinear nodes still give a proper region.
-pub fn world_outline(history: &RspGraphHistory, placement: &RspPlacement, margin: f64) -> RspRegion {
+/// has a radius of half the gap, so every leaf lies at least half a gap inside the world. One
+/// node, two nodes or collinear nodes still give a proper region.
+pub fn world_outline(history: &RspGraphHistory, placement: &RspPlacement) -> RspRegion {
 	let Some(last) = history.graphs.last() else {
 		return RspRegion::default();
 	};
-	let radius = margin / (PI / 8.0).cos();
+	let radius = placement.gap / 2.0 / (PI / 8.0).cos();
 	let corners: Vec<RspPoint> = last
 		.nodes
 		.keys()

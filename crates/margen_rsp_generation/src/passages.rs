@@ -75,7 +75,7 @@ impl RspDoorFit {
 
 /// Whether `other` would cut a door `(start, end)` of the atom with site `owner`: it would be
 /// nearer to either end than the owner is. The owner's cell is convex, so the two ends decide it.
-pub fn cuts_segment(other: RspPoint, owner: RspPoint, start: RspPoint, end: RspPoint) -> bool {
+pub(crate) fn cuts_segment(other: RspPoint, owner: RspPoint, start: RspPoint, end: RspPoint) -> bool {
 	let tolerance = 1e-9 * (1.0 + length_point(start).max(length_point(end)));
 	length_point(start - other) < length_point(start - owner) - tolerance || length_point(end - other) < length_point(end - owner) - tolerance
 }

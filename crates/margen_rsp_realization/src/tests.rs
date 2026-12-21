@@ -122,7 +122,7 @@ struct Run {
 const GAP: f64 = 10.0;
 
 /// The stages through junctions.
-fn run(design: margen_rsp::RspGraph, seed: i32) -> Result<Run, RspAtomsError> {
+fn run(design: margen_rsp_generation::RspDesign, seed: i32) -> Result<Run, RspAtomsError> {
 	let mut dice = Dice::new(seed);
 	let (subdivision, distance) = (RspGraphSubdivisionConfig::default(), RspDistanceConfig::default());
 	let layout = generate_layout(design, &mut dice, DEFAULT_LOOP_WEIGHT, &subdivision, &distance).expect("layout");
@@ -170,7 +170,9 @@ fn sweep(depths: Vec<i32>) {
 	let (mut triangles, mut rooms): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
 	for depth in depths {
 		for seed in 0..50 {
-			for design in [single_node_design(depth), start_end_design(depth)] {
+			// Every sample design up to depth 2; deeper, only the two smallest (as margen_rsp_generation's tests).
+			let designs = if depth <= 2 { margen_rsp_generation::sample_designs(depth) } else { vec![single_node_design(depth), start_end_design(depth)] };
+			for design in designs {
 				let r = match run(design, seed) {
 					Ok(r) => r,
 					Err(e) => {

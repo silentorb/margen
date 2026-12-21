@@ -2,7 +2,7 @@
 
 The resolution system resolves a **problem**: a set of **requirements** and **unknowns**. Every requirement is meant to be fulfilled; the unknowns are the questions generation answers, and once all are answered the world is generated. A configured table of **solvers** takes each unknown in turn, with its relevant requirements and what is already known, and returns a **decision**. A separate **conversion** turns each decision into new knowns and unknowns. The whole process is gradual definition: every known is a requirement narrowed further, down to an exact value.
 
-It is its own crate, `margen_resolution`, with no margen types, so other layers can use it. It has two domains: the [requirements prototype](requirements-prototype.md), and RSP's [layout](rsp.md#layout), which RSP's layout-related stages are merging into ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). See the [brainstorm](journal/2026-12-12-resolution-system-brainstorm.md) and [task 0012](../tasks/0012-resolution-system.md).
+It is its own crate, `margen_resolution`, with no margen types, so other layers can use it. Its domain is RSP's [layout](rsp.md#layout): the design's requirements, and unknowns for its arrangement, each region's split and each region's spacing. It was first built for a separate requirements prototype, which RSP replaced ([task 0014](../tasks/0014-rsp-layout-on-the-decision-system.md)). See the [brainstorm](journal/2026-12-12-resolution-system-brainstorm.md) and [task 0012](../tasks/0012-resolution-system.md).
 
 ## Vocabulary
 
@@ -49,7 +49,7 @@ Each decision logs:
 - a summary of the decision;
 - what conversion added, posted and dropped.
 
-Each solver also carries a one-line description. `decisions_markdown` writes the decisions as a Markdown table, naming given requirements by their input number and counting decided ones. `columns_key` and `solvers_key` (built from the solver table) give key tables, and the domain adds keys for its unknown and decision terms. `statements_markdown` writes the whole store, for when the details matter. The prototype writes one file per ladder step and conflict scenario, beside its drawings.
+Each solver also carries a one-line description. `decisions_markdown` writes the decisions as a Markdown table, naming given requirements by their input number and counting decided ones. `columns_key` and `solvers_key` (built from the solver table) give key tables, and the domain adds keys for its unknown and decision terms. `statements_markdown` writes the whole store, for when the details matter. RSP's layout tests write one per sample design, beside its drawing.
 
 ## Watch items
 

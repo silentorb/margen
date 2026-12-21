@@ -1,7 +1,7 @@
 ---
 id: 11
 title: Prototype worlds generated from requirements, with a traceable ladder of design steps
-status: in-progress
+status: done
 area: requirements-prototype
 created: 2026-12-12
 related:
@@ -39,3 +39,4 @@ The RSP flow is a pipeline of uniform stages, so priority can't cut across stage
 - 2026-12-12: atoms and a heterogeneous queue ([atoms brainstorm](../docs/journal/2026-12-12-requirements-atoms-brainstorm.md)). Atoms are power-diagram cells tiling the world outline. A room is one atom; a connection with a gap becomes a pathway node, a chain of disc atoms; space is one node whose atoms are Poisson-filled. Door edges are locked first, at the connection's priority, and placement only offers positions where doors fit, so passages exist by construction. Decisions of every kind wait in one list with prerequisites and inherited priority. New ladder steps two-rooms-touching and two-rooms-corridor.
 - 2026-12-12: nested requirements ([nesting brainstorm](../docs/journal/2026-12-12-requirements-nesting-brainstorm.md)). A requirement may refine a parent: it waits on it, is capped by its priority and is dropped with it. The first child, `Approach`, refines `Connected(a, b)` with a range for the angle between the path's arrival at b and the vector a→b (also given as dot products). The path winds round b through waypoint nodes, each one atom, with every bend at least a right angle so the doors fit. New ladder steps two-rooms-right-angle and two-rooms-reversed, and two conflict scenarios.
 - 2026-12-12: the decision queue became the general resolution system ([task 0012](0012-resolution-system.md), [resolution.md](../docs/resolution.md)). Patterns are now solvers, selected per unknown from a table, and each ladder step and conflict scenario writes a decision log beside its drawing.
+- 2026-12-21: **closed.** RSP's layout now takes prioritized requirements itself (rooms, connections and directions, the weaker side of a conflict giving way), and the prototype crate and its doc were deleted ([task 0014](0014-rsp-layout-on-the-decision-system.md)). Its last version is margen commit `61c907e`. What RSP didn't take over (sizes, minimum distances, approach angles) is in [ideas.md](ideas.md).

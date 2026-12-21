@@ -17,10 +17,9 @@ use margen_generation_structure::{
 use margen_generation_surfacing::{generate_render_faces, RenderFaces, UsedMaterials};
 use margen_rsp::{RspNodeId, RspPoint};
 use margen_rsp_generation::{
-	apply_absolute_scale, clamp_off_route_priority, derive_atoms, generate_layout, single_node_design,
-	start_end_design, validate_atoms, validate_clear_paths, validate_junctions, validate_placement, validate_priorities,
-	RspAtomConfig, derive_junctions, RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig,
-	RspJunctionOwner, DEFAULT_LOOP_WEIGHT,
+	apply_absolute_scale, clamp_off_route_priority, derive_atoms, generate_layout, sample_design, validate_atoms,
+	validate_clear_paths, validate_junctions, validate_placement, validate_priorities, RspAtomConfig, derive_junctions, RspClaimOwner, RspDistanceConfig, RspEdgeSource, RspGraphSubdivisionConfig,
+	RspJunctionOwner, DEFAULT_LOOP_WEIGHT, SAMPLE_DESIGNS,
 };
 use margen_rsp_realization::{
 	articulate, baseline_modules, baseline_pool, realize_scene, validate_articulation, validate_scene,
@@ -920,9 +919,10 @@ pub struct MargenRspMeetingPoint {
 /// graph subdivision, layout and absolute scale). Values that are not finite or
 /// are out of range fall back to their defaults.
 ///
-/// - `design`: 0 = a single node, 1 = start → end (the end east of the start); anything
-///   else is an error.
-/// - `subdivisions`: level of the design nodes (clamped to `>= 0`).
+/// - `design`: a sample design, by its index in [`margen_rsp_generation::SAMPLE_DESIGNS`]: 0 =
+///   a single room, 1 = start → end (the end east of the start), 2 = branching, 3 = loop,
+///   4 = loops, 5 = conflict; anything else is an error.
+/// - `subdivisions`: level of the design rooms (clamped to `>= 0`).
 /// - `loop_weight`: TernaryClosed share of each per-level form pool (default 2/3).
 /// - `orientation_jitter`: largest random pattern turn, radians (default 15°, `>= 0`).
 /// - `gap`: metres between the two sides of every separation (absolute scale; default 10,
@@ -985,6 +985,8 @@ pub struct MargenRspGraph {
 	scene_indices: Vec<u32>,
 	scene_chunks: Vec<MargenRspChunk>,
 	spawn: Option<MargenVec3>,
+	/// How many of the design's requirements gave way.
+	dropped_requirements: usize,
 }
 
 /// [`margen_rsp_graph_claims`] owner kind: a node of any level (`owner_id` = node id).
@@ -997,7 +999,7 @@ pub const MARGEN_RSP_OUTSIDE: u32 = 2;
 /// [`margen_rsp_graph_claims`] owner kind: a route realizing a final-graph connection
 /// (`owner_id` = its index in the final level's constraints).
 pub const MARGEN_RSP_CLAIM_ROUTE: u32 = 3;
-/// [`margen_rsp_graph_claims`] owner kind: space between the design nodes, owned by
+/// [`margen_rsp_graph_claims`] owner kind: space between the design rooms, owned by
 /// the design (`owner_id` = 0).
 pub const MARGEN_RSP_CLAIM_DESIGN: u32 = 4;
 /// [`MargenRspJunction`] source kind: an edge of the world outline.
@@ -1055,11 +1057,10 @@ const RSP_DEFAULT_GAP_METRES: f64 = 10.0;
 
 fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<MargenRspGraph, String> {
 	let levels = config.subdivisions.max(0);
-	let design = match config.design {
-		0 => single_node_design(levels),
-		1 => start_end_design(levels),
-		other => return Err(format!("unknown RSP design {other} (0 = single, 1 = start-end)")),
-	};
+	let design = u32::try_from(config.design).ok().and_then(|index| sample_design(index, levels)).ok_or_else(|| {
+		let names: Vec<String> = SAMPLE_DESIGNS.iter().enumerate().map(|(i, name)| format!("{i} = {name}")).collect();
+		format!("unknown RSP design {} ({})", config.design, names.join(", "))
+	})?;
 	let loop_weight = if config.loop_weight.is_finite() {
 		config.loop_weight.clamp(0.0, 1.0)
 	} else {
@@ -1108,6 +1109,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 	let mut dice = Dice::new(seed);
 	let layout = generate_layout(design, &mut dice, loop_weight, &subdivision, &distance)
 		.map_err(|e| format!("RSP layout failed: {e:?}"))?;
+	let dropped_requirements = layout.dropped.len();
 	let (history, separations, relative) = (layout.history, layout.separations, layout.placement);
 	debug_assert_eq!(validate_priorities(&history), Ok(()));
 	debug_assert_eq!(validate_placement(&history, &separations, &relative, &distance), Ok(()));
@@ -1150,6 +1152,7 @@ fn rsp_graph_from_config(seed: i32, config: &MargenRspGraphConfig) -> Result<Mar
 		levels: Vec::with_capacity(nodes.len()),
 		positions: Vec::with_capacity(nodes.len()),
 		priorities: Vec::with_capacity(nodes.len()),
+		dropped_requirements,
 		layer_node_offsets: Vec::new(),
 		layer_node_counts: Vec::new(),
 		layer_node_ids: Vec::new(),
@@ -1323,7 +1326,7 @@ pub unsafe extern "C" fn margen_generate_rsp_graph(
 		}
 		Err(message) => {
 			set_last_error(&message);
-			if (*config).design != 0 && (*config).design != 1 {
+			if !(0..SAMPLE_DESIGNS.len() as i32).contains(&(*config).design) {
 				MARGEN_ERR_INVALID_ARGUMENT
 			} else {
 				MARGEN_ERR_GENERATION_FAILED
@@ -1387,6 +1390,18 @@ pub unsafe extern "C" fn margen_rsp_graph_node_priorities(
 	let target = &*handle;
 	*out_priorities = target.priorities.as_ptr();
 	*out_count = target.priorities.len();
+	MARGEN_OK
+}
+
+/// How many of the design's requirements gave way to stronger ones they conflict with.
+#[no_mangle]
+pub unsafe extern "C" fn margen_rsp_graph_dropped_requirements(handle: *const MargenRspGraph, out_count: *mut usize) -> MargenStatus {
+	clear_last_error();
+	if handle.is_null() || out_count.is_null() {
+		set_last_error("null pointer in margen_rsp_graph_dropped_requirements");
+		return MARGEN_ERR_INVALID_ARGUMENT;
+	}
+	*out_count = (*handle).dropped_requirements;
 	MARGEN_OK
 }
 
@@ -1620,7 +1635,7 @@ mod tests {
 				let target = &*handle;
 				assert!(target.priorities.iter().all(|p| *p == 1.0));
 
-				let graph_design = if design == 0 { single_node_design(3) } else { start_end_design(3) };
+				let graph_design = sample_design(design as u32, 3).unwrap();
 				let subdivision = RspGraphSubdivisionConfig {
 					off_route_priority: 1.0,
 					..RspGraphSubdivisionConfig::default()
@@ -1641,7 +1656,7 @@ mod tests {
 	#[test]
 	fn ffi_rsp_graph_smoke() {
 		unsafe {
-			for design in [0, 1] {
+			for design in 0..SAMPLE_DESIGNS.len() as i32 {
 				let config = MargenRspGraphConfig {
 					design,
 					subdivisions: 3,
@@ -1679,7 +1694,12 @@ mod tests {
 				assert_eq!(priority_count, count);
 				let priorities = slice::from_raw_parts(priorities, priority_count);
 				assert!(priorities.iter().all(|p| (0.0..=1.0).contains(p)));
-				assert!(parents.iter().zip(priorities).filter(|(p, _)| **p == RSP_NO_PARENT).all(|(_, q)| *q == 1.0));
+				if design < 2 {
+					assert!(parents.iter().zip(priorities).filter(|(p, _)| **p == RSP_NO_PARENT).all(|(_, q)| *q == 1.0));
+				}
+				let mut dropped = usize::MAX;
+				assert_eq!(margen_rsp_graph_dropped_requirements(handle, &mut dropped), MARGEN_OK);
+				assert_eq!(dropped, if SAMPLE_DESIGNS[design as usize] == "conflict" { 2 } else { 0 });
 				assert!(priorities.iter().any(|p| *p < 1.0), "default off-route priority is 0.6");
 
 				let mut layer_count = 0usize;
@@ -1703,7 +1723,7 @@ mod tests {
 					MARGEN_OK
 				);
 				assert_eq!(layer_count, 4);
-				assert_eq!(*node_counts, if design == 0 { 1 } else { 2 });
+				assert_eq!(*node_counts, [1, 2, 7, 8, 9, 2][design as usize], "rooms of design {design}");
 				let node_offsets = slice::from_raw_parts(node_offsets, layer_count);
 				let node_counts = slice::from_raw_parts(node_counts, layer_count);
 				let constraint_offsets = slice::from_raw_parts(constraint_offsets, layer_count);
