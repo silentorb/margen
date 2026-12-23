@@ -19,6 +19,8 @@ Measuring is still useful for:
 
 It never replaces a reason why something works.
 
+For RSP, [rsp-reasoning.md](rsp-reasoning.md) lists every guarantee with the kind of reason it has today, and which features make reasons hard to give.
+
 ## Thresholds that are fine
 
 - **Congruency:** sizes that must fit together, such as a door and its wall. State the relation, check it up front and report a violation, as `RspArticulationConfig::check_fit` does.

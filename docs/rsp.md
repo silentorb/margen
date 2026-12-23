@@ -4,6 +4,8 @@ Experimental parallel path beside the hex-grid generation pipeline. Intent comes
 
 The end-to-end flow (data models and transitions, seed to C ABI) is in [rsp-flow.md](rsp-flow.md).
 
+How each guarantee below is justified (proved, argued, evaluated, searched or sampled), and features rated by how easy they are to reason about, is in [rsp-reasoning.md](rsp-reasoning.md).
+
 ## Crates
 
 | Crate | Role |

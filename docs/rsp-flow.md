@@ -104,6 +104,8 @@ Entry point: `margen_generate_rsp_graph` runs the whole flow for a sample design
 
 Each is a later task.
 
+Before them, [rsp-reasoning.md](rsp-reasoning.md) maps which guarantees are provable on paper and which rest on search or sweeps, rates the features by how easy they are to reason about, and lists candidates to simplify or remove. What is restructured comes from there.
+
 1. **Room and connection kinds** ([task 0003](../tasks/0003-rsp-modular-space-between-nodes.md)), and where they belong in the flow.
 2. **Footprints:** constructive fit inside each room's atoms at a fixed scale.
 3. **Realization:** alternative modules and articulations, one at a time ([rsp-realization.md](rsp-realization.md) build step 4).
