@@ -57,7 +57,7 @@ Every guarantee RSP's docs claim, stage by stage, with how it is justified today
 
 ## Directions for the middle
 
-These are principles, each with what it would replace. None is designed in detail yet.
+These are principles, each with what it would replace. [rsp-cells.md](rsp-cells.md) designs the first of them, cells and containment, for the simplest configurations with doors, with its proofs.
 
 - **Induction over splits.** State a few invariants that hold for a region, and show that one split keeps them in its children. The split tree then carries the proof to every depth, and no depth sweep is needed to believe it.
 - **Cells and containment, not points and clearance.** Every node owns a convex cell, and its children's cells divide it exactly. Things in different cells can't cross or crowd each other, by containment alone, so the pairwise "keeps half a gap from everything" conditions go away. This is the relative BSP that separations already are, given sides.
@@ -127,11 +127,12 @@ These come from the bottom of the order. For each, what removing or cutting it b
 | **Turns** (as a mechanism; the need for regular nodes on hard links stays) | Layouts stretch where an edge's ends sit far sideways inside their subtrees | The combinatorial choice and its informal case go; a node added on a long link could come from subdivision instead, as a regular node, before distances |
 | **The clear-path search** | Work: each condition solved for the spacing directly (where they change are roots of low-degree polynomials), or a conservative closed form | The search goes; the spacing becomes a formula |
 | **The sampled atom fill** | Work: a constructive fill, or a subdivision of each room's cell | The fill becomes constructed; with cells, one piece and door-wide follow from the subdivision |
+| **A door on every connection** (doors become a requirement with a priority; connections are open by default) | Fewer doors, except where designs ask for them, which is what games want anyway | Where a connection is open, the door fit's angles and atom spacing don't apply, so clear paths and atoms have fewer and looser conditions; in cells, a door is one length condition on one side ([rsp-cells.md](rsp-cells.md#rooms-and-doors)) |
 
 ## Open questions
 
-- **Routing through cells.** A connection crossing a high split enters a child's cell through a window and must reach its room further down. How it is routed through the cells below, without crossing other routes, is the hard part of the cells model. Passing it down as a window on each child's side, as exits pass down today, is the likely start.
+- **Routing through cells.** A connection crossing a high split enters a child's cell through a window and must reach its room further down. How it is routed through the cells below, without crossing other routes, is the hard part of the cells model. Passing it down as a window on each child's side, as exits pass down today, is the likely start. [rsp-cells.md](rsp-cells.md#connections-need-no-routing) shows that this needs no routing at all: the window stays whole down to both rooms.
 - **Reach in cells.** Does reach become a cell's minimum extent per side?
 - **Turns.** Do they survive as a mechanism, or become regular nodes made in subdivision?
 - **Density.** How much do conservative closed-form sizes cost, and can a provable tightening step win it back?
-- **Doors from the start.** Should the simplest configuration already have doors, so that every step of the continuum is a playable world?
+- **Doors from the start.** Should the simplest configuration already have doors, so that every step of the continuum is a playable world? In cells, step 1 has them ([rsp-cells.md](rsp-cells.md#continuum)).
