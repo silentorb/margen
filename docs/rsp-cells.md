@@ -12,7 +12,8 @@ The scope is the simplest configurations with doors: graph subdivision by Binary
 2. **Every split can be made as a cut of a convex cell into convex children**, with every connection on a side the two cells share, by one straight cut (Binary) or three cuts from a point inside (Ternary). Proved, by induction, from four invariants of a cell.
 3. **Connections need no routing.** A connection between rooms deep in different subtrees is one stretch of the side made at the split where they part, and it stays whole on both rooms' boundaries all the way down. Proved.
 4. **Rooms are one convex piece, and every connection fits once the world is scaled.** Every length condition is "at least a constant", the configuration has every length positive, and one closed-form scale meets them all. Proved. How dense that leaves the world is Open.
-5. **Doors become a requirement with a priority.** A connection is open by default, and only needs a passable opening. A door is one more length condition on one side, never a condition between pairs, and when it doesn't fit it gives way.
+5. **The design's rooms get their cells from the same cuts**, under one new rule on designs: a loop with k sides shares at most k − 3 of them with other loops. Proved; the rule is what limits it, not convex cells.
+6. **Doors become a requirement with a priority.** A connection is open by default, and only needs a passable opening. A door is one more length condition on one side, never a condition between pairs, and when it doesn't fit it gives way.
 
 ## Planarity
 
@@ -118,6 +119,31 @@ A connection between two rooms deep in different subtrees is a sibling edge wher
 
 The connection reaches its rooms by **containment**: no path, no clearance and no route are needed. Each side is cut independently, and neither side's cuts can cross the other, since each is inside its own cell.
 
+### Cells for the design's rooms
+
+The design's rooms get their cells from the same two cuts, so the four invariants hold for every design room before graph subdivision starts. That needs one new rule on designs.
+
+**The rule: a loop with k sides shares at most k − 3 of them with other loops.** A triangle shares none, a square one, a pentagon two. A loop that would share more gives way as it enters, like a loop group that wouldn't make one convex shape. This is a new conflict, to be added to the [design conflicts](rsp.md#designs) when cells are built. All seven sample designs keep it. In `loops`, each square shares one side, and the triangle shares only room 5.
+
+**The construction** has three steps:
+
+1. **Collapse every shared side.** Each side two loops share is merged into one room, from its two ends. The design becomes a tree of single loops and branches meeting at rooms.
+2. **Build that tree from the centre outward.** The world starts as the centre room's cell, with no windows. Each block hanging from a room `v` is cut from `v`'s cell, in the stretch of wall where the block's directions fall among `v`'s windows:
+   - a **branch**: one straight cut, where the new room's run is empty (the Binary lemma);
+   - a **loop of k rooms**: three cuts from a point inside, where `v` keeps every window and both new rooms' runs are empty (the Ternary lemma). Then k − 3 straight cuts follow, each splitting a room of the loop that has two windows into two rooms with one window each (the Binary lemma, with both runs non-empty). Each such cut lengthens the loop by one.
+3. **Split the merged rooms back, in reverse order.** Each is one straight cut, which gives each end its own connections and puts the shared side's window on the cut. Both runs are non-empty, since every room of a loop has at least two connections (the Binary lemma).
+
+**Proved:**
+- **Each step is one of the two cuts,** so every cell keeps the four invariants.
+- **Order.** A collapse merges a room's neighbours as two contiguous runs, in the order the planar arrangement gives ([planarity](#the-design-level)), and splitting the room back gives the same runs. So the windows round each room stay in the order of its connections' directions.
+- **No two connections between one pair of rooms.** Two convex cells can share only one side, so this has to hold. Collapsing a shared side would join two connections into one pair only if both of its ends have a common neighbour, which in a loop group means a triangle on that side. With the rule, a loop with c shared sides still has k − c ≥ 3 sides once all of them are collapsed. So while one of its shared sides is still uncollapsed, it has at least four, and it is never a triangle on a shared side.
+- **Each collapse leaves single loops.** A loop group's graph stays outerplanar under collapsing, where every triangle is a loop of its own. Once every shared side is collapsed, the loops meet only at rooms.
+
+**What the rule limits.** It limits the construction, not what convex cells can represent. A strip of three squares, or a triangle on the side of a square, can be drawn as convex cells with one connection per side, as two rows of rectangles for instance. But neither can be built one room at a time. Building them would mean cutting between groups of rooms, whose cells, until the build is finished, have several connections on one side. Three ways round this were explored, and none is proved:
+- **A rule based on directions in place of one connection per side.** It requires every connection's direction to be within 90° of its side's outward direction, turning with the sides round the boundary. It keeps both cuts possible, which is proved. But a new cut can't always keep it for its own connection: there are cells where every cut separating the two children faces more than 90° away from the direction between them. Tightening the bound makes this more common.
+- **Voronoi cells of the arranged design rooms.** These are convex, with one neighbour per side and in order, whenever no other room lies inside the circle whose diameter is a connection. Within a loop of regular sides that is proved. Across a design it is a condition between pairs of rooms, which scaling doesn't change, and nothing in the arrangement keeps it.
+- **A loop group's cells built from its own drawing:** cuts from each loop's centre to its sides' midpoints, continued outward at right angles. Each cell is then convex and each connection its own side. But an outer room is left only the region between its two outward cuts, while its other blocks may leave it as little as 60° from the group. Fitting the two together isn't proved.
+
 ### Directions
 
 The intended directions decide everything combinatorial: which child gets each exit, and the order of windows round every cell. The cells keep that order exactly.
@@ -171,10 +197,10 @@ The construction gives every length positive (invariant 4). Scaling the whole wo
 | The clear-path search, and the Poisson fill | Scaling by a closed-form factor |
 | Node positions as the main output | Cells as the output; a room's point (for example, its centroid) is derived from its cell |
 
-**Unchanged:** designs and their requirements, the arrangement, graph subdivision's patterns and assignment, priorities and the order regions split in, junctions, articulation and the scene.
+**Unchanged:** designs and their requirements (with one new conflict, the [loop rule](#cells-for-the-designs-rooms)), the arrangement, graph subdivision's patterns and assignment, priorities and the order regions split in, junctions, articulation and the scene.
 
 **Deferred:**
-- **The design level's cells.** A design region is a room in the middle with its members round it. Cutting its cell into a fan of convex cells, one per member, with every design connection on a shared side, is not designed yet. **Open.** `single` needs no cut. `start_end`, and a design that is one loop of three, have the shape of a Binary or a Ternary Closed split, so the same cuts apply.
+- **Loop groups beyond the rule** (a strip of squares, a triangle on a square's side). See [what the rule limits](#cells-for-the-designs-rooms). **Open.**
 - **Reach:** would become a cell's minimum extent per side, as a length condition. **Open.**
 - **Turns:** not needed. A connection never has to bend round anything, because it doesn't travel.
 - **Wide bending:** has no meaning here. Directions decide order, not angles.
@@ -191,6 +217,8 @@ Each step of the arguments above is one obligation. When this is built, each get
 - A window placed at a split is whole on both leaves at the bottom.
 - The scale factor meets every condition.
 - A low-priority door that doesn't fit gives way to an open connection.
+- A loop that would share more than k − 3 sides gives way.
+- Collapsing the shared sides of `loops` gives single loops, and splitting them back gives its connections, in order.
 
 A small smoke sweep over sample designs stays, to catch wiring mistakes, not to establish truths.
 
@@ -198,5 +226,5 @@ A small smoke sweep over sample designs stays, to catch wiring mistakes, not to 
 
 Read against [the continuum](rsp-reasoning.md#the-continuum-of-configurations):
 - **Step 1, with doors:** Binary and Ternary splits, open connections, and doors of high priority. Playable and proved, which today's step 1 isn't.
-- **Step 2:** design loops and directions, once the design level's cells exist.
+- **Step 2:** design loops (within the rule) and directions. Proved.
 - **Later steps:** reach as minimum extents, density, and shape bounds, each added as its own length or angle condition, which keeps each a local, single-side or single-cell condition.
