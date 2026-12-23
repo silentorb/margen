@@ -173,6 +173,17 @@ The construction gives every length positive (invariant 4). Scaling the whole wo
 
 **Rooms.** At the bottom, a room is its leaf cell: one convex piece, by construction. It needs no atoms for that, and its floor is one convex prism. Junctions take the shared sides by provenance, as now. A room's walls are its sides apart from its windows. Two neighbouring rooms with no connection between them share only wall.
 
+**Concave rooms.** As set out so far, every room is convex. Today's rooms can be concave, since a room is a union of convex atoms: wedges round its point, and chains along its reach. Cells can bring that back without changing any proof, because every proof is about cells, not rooms:
+- **A room is a group of cells with one owner.** Each cell keeps the four invariants, and only the label saying which room owns it changes. An L-shaped room, for example, is two cells.
+- **Its convex hull is already in the tree.** Cells are nested, so the lowest cell that contains all of a room's cells is convex and contains its hull. The room is concave where that cell's other descendants belong to other rooms.
+- **Downstream already handles it.** Junctions skip walls between atoms of one owner, and articulation gives those walls no inset. Leaf cells handed on as atoms with one room owner read as one space.
+
+**Open:** where concave rooms come from. Two ways fit the model:
+- **A room that owns a subtree.** A node above the bottom is the room, and its descendants' cells are its parts. Deciding which node is the room becomes a choice in layout.
+- **Open connections that take a whole side.** Two cells joined along all of their shared side read as one space, even when they are two rooms. This is the same open question as how wide an open connection should be.
+
+Which shapes are worth aiming for is a design choice, not a proof obligation.
+
 **Connections are open by default.** Today every connection has a 3.2 m door. Those doors are what set the clearance angles, atom spacing and much of the gap. Here an **open** connection is a wide opening in the side two rooms share, at least passable width and as much of the side as the design wants. It always fits once the world is scaled.
 
 **Doors by priority.** A **door** is a requirement with a priority, like the others in a design.
